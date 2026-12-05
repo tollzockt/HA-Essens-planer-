@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.7.0
+
+Kurzfassung (ausführliche Notizen und README folgen).
+
+- **Einkauf:** Anzahl je Artikel („2 ×“), gleiche Artikel werden zusammengefasst.
+- **Ganze Packungen:** Die Planung bevorzugt Gerichte, die Packungen aufbrauchen – vor allem
+  bei schnell Verderblichem; Hinweise im Wochenplan, im Gericht und im Einkauf.
+- **Vorrat:** Bestand mit Lagerort und Haltbarkeit; die Einkaufsliste zieht ihn ab, Abhaken
+  füllt ihn, „Gekocht“ verbraucht ihn (abschaltbar). Sprachsätze für den Vorrat.
+- **Personen:** Jeder legt seinen Geschmack selbst fest; Kassenzettel für alle Nutzer.
+- **Einstellungen:** neu gegliedert, Profil (Ernährung, Allergien, Küchen, Geräte, Kochtage).
+- **KI:** Anbieter über Home Assistant einrichten (z. B. Anthropic mit Claude Haiku).
+
 ## 1.5.1
 
 Rezepte nach Art und „Für einen weiteren Tag mitkochen“ (Kurzfassung, ausführliche Notizen
