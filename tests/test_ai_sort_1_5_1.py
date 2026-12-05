@@ -614,3 +614,52 @@ async def test_cut_off_answers_are_asked_again_with_fewer(
     assert [len(_data(c)["products"]) for c in calls] == [8, 4]
     assert result["products"]["code"] == "ai_too_long"
     assert "8000" in result["products"]["errors"][0]
+
+
+async def test_limit_per_run_and_stop(
+    hass: HomeAssistant, bare: MockConfigEntry, monkeypatch, hass_ws_client
+) -> None:
+    """1.7.2: the panel says how many articles one run takes (0: all that are open – beyond
+    MAX_REQUESTS); "Stopp" ends the run after its current request, the rest stays open."""
+    monkeypatch.setattr(ai_sort, "BATCH_SIZE", 10)
+    monkeypatch.setattr(ai_sort, "MAX_REQUESTS", 2)
+    every = _answer_all(category="Backen & Süßes", kind="food", keys=[], confidence=0.9)
+    seen: dict[str, Any] = {"stop_at": None, "progress": []}
+
+    async def answer(call: ServiceCall) -> dict[str, Any]:
+        manager = bare.runtime_data
+        seen["progress"].append(dict(ai_sort.sort_status(manager)["running"] or {}))
+        if seen["stop_at"] == len(seen["progress"]):
+            assert ai_sort.request_stop(manager)
+        return await every(call)
+
+    calls, manager = await _with_ai(hass, bare, answer)
+    for n in range(57):
+        _unknown(manager, f"mg_u{n}", f"Knusperding {n:02d}", brand="Sonnenhof")
+    assert ai_sort.allowed(None, 2, 57) == 20 and ai_sort.allowed(0, 2, 57) == 57
+    assert ai_sort.allowed(15, 2, 57) == 15 and ai_sort.allowed(900, 2, 57) == 57
+    # a number: that many, the last request smaller
+    result = await ai_sort.async_sort(hass, manager, "products", limit=15)
+    assert [len(_data(c)["products"]) for c in calls] == [10, 5]
+    assert result["checked"] == 15 and result["products"]["remaining"] == 42
+    assert seen["progress"][1]["done"] == 10 and seen["progress"][1]["total"] == 15
+    # all that are open, stopped during the second request
+    calls.clear()
+    seen.update(stop_at=len(seen["progress"]) + 2)
+    client = await hass_ws_client(hass)
+    await client.send_json(
+        {"id": 1, "type": "essensplaner/ai_sort", "target": "products", "limit": 0}
+    )
+    msg = await client.receive_json()
+    assert msg["success"] and msg["result"]["stopped"] is True
+    assert [len(_data(c)["products"]) for c in calls] == [10, 10]
+    assert msg["result"]["products"]["remaining"] == 22
+    assert msg["result"]["status"]["running"] is None
+    # nothing running: nothing to stop; the next run takes the rest
+    await client.send_json({"id": 2, "type": "essensplaner/ai_sort_stop"})
+    assert (await client.receive_json())["result"] == {"stopping": False}
+    seen["stop_at"] = None
+    calls.clear()
+    result = await ai_sort.async_sort(hass, manager, "products", limit=0)
+    assert [len(_data(c)["products"]) for c in calls] == [10, 10, 2]
+    assert result["stopped"] is False and product_counts(manager)["unsorted"] == 0

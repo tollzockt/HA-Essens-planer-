@@ -451,6 +451,8 @@ const ENTITY_CHOICES = {
 const SELECT_CHOICES = { default_meal: "meals", plan_strategy: "strategies", store_split_mode: "split_modes", offers_source: "offers_sources", diet: "diets", p_diet: "diets" };
 const MULTI_CHOICES = { enabled_meals: "meals", offer_stores: "stores", ai_features: "ai_features", allergies: "allergens", liked_cuisines: "cuisines", liked_flavors: "flavors", kitchen: "devices", cook_days: "weekdays", p_allergies: "allergens", p_cuisines: "cuisines", p_flavors: "flavors" };
 const AI_KIND_LABELS = { ai_task: "KI-Aufgabe", conversation: "Gesprächsagent" };
+// how many articles one "🤖 Artikel sortieren" takes (0: all that are open)
+const AI_SORT_LIMITS = [["300", "300 Artikel"], ["1000", "1.000 Artikel"], ["3000", "3.000 Artikel"], ["0", "alle offenen"]];
 /* 1.5.1: the profile – emojis of the choices, the diets explained, list fields as chips */
 const PROFILE_EMOJI = {
   diet: { alles: "🍽️", flexitarisch: "🥗", pescetarisch: "🐟", vegetarisch: "🥕", vegan: "🌱" },
@@ -1113,6 +1115,7 @@ const STYLE = `
   .prcats .chip { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 13px; padding: 6px 11px; min-height: 36px; }
   .prcount { margin-bottom: 8px; }
   .praisort { margin: 2px 0 8px; }
+  .ailimit select { font-size: 12.5px; padding: 3px 6px; min-height: 30px; width: auto; }
   .praisort:empty { display: none; }
   .prcard { position: relative; }
   .prcard .sotop { cursor: pointer; padding-right: 46px; border-radius: var(--ep-radius) var(--ep-radius) 0 0; }
@@ -3467,6 +3470,8 @@ class EssensplanerPanel extends HTMLElement {
     try {
       if (kind === "toggle-item") {
         await this._todo("update_item", { item: t.dataset.uid, status: t.checked ? "completed" : "needs_action" });
+      } else if (kind === "ai-sort-limit") {
+        this._setPref("ai-sort-limit", t.value);
       } else if (kind === "sort") {
         this._sort = t.value;
         this._setPref("sort", t.value);
@@ -4036,6 +4041,10 @@ class EssensplanerPanel extends HTMLElement {
         break;
       case "pr-new":
         this._openProductForm({});
+        break;
+      case "ai-sort-stop":
+        el.disabled = true;
+        await this._hass.callWS({ type: `${DOMAIN}/ai_sort_stop` });
         break;
       case "ai-sort":
         await this._aiSort(d.target, el);
@@ -7099,7 +7108,12 @@ class EssensplanerPanel extends HTMLElement {
     const what = named ? `${target === "products" ? "Artikel" : "Rezepte"}: ` : "";
     if (!info.enabled) return named ? `${what}aus` : "";
     const run = sort.running;
-    if (run && run.target === target) return `<span class="meta">🤖 ${what}${esc(this._aiName())} sortiert … (Anfrage ${run.request} von höchstens ${run.requests})</span>`;
+    if (run && run.target === target) {
+      const noun = target === "products" ? "Artikeln" : "Rezepten";
+      const prog = run.total ? `${Math.min(run.done || 0, run.total)} von ${run.total} ${noun} fertig` : `Anfrage ${run.request} von höchstens ${run.requests}`;
+      const stop = named ? "" : run.stopping ? ` <span class="meta">– hört nach dieser Anfrage auf …</span>` : ` <button class="btn small" data-action="ai-sort-stop" title="Nach der laufenden Anfrage aufhören – was sortiert ist, bleibt">⏹ Stopp</button>`;
+      return `<span class="meta">🤖 ${what}${esc(this._aiName())} sortiert … ${prog}</span>${stop}`;
+    }
     const parts = [];
     const res = info.result || {};
     if (info.last_run) {
@@ -7113,7 +7127,16 @@ class EssensplanerPanel extends HTMLElement {
     if (target === "recipes" && info.pending) parts.push(`${info.pending} nach Regeln`);
     if (sort.next_run) parts.push(`nächste Kontrolle ${esc(weekdayTime(sort.next_run))}`);
     const warn = info.last_ok === false && (res.errors || []).length ? `<br><span class="bdg warn">⚠️ ${esc(res.errors[0])}</span> <span class="meta">Es bleibt bei den Regeln.</span>` : "";
-    return `<span class="meta">🤖 ${what}${parts.join(" · ")}</span>${warn}`;
+    // how much one press of "🤖 Artikel sortieren" takes (per device; 0: all that are open)
+    const limit = this._aiSortLimit();
+    const amount = named || target !== "products" ? "" : ` <label class="meta ailimit">· je Durchlauf <select data-change="ai-sort-limit" aria-label="Wie viele Artikel die KI je Durchlauf sortiert">${AI_SORT_LIMITS.map(([v, l]) => `<option value="${v}" ${limit === v ? "selected" : ""}>${l}</option>`).join("")}</select></label>`;
+    return `<span class="meta">🤖 ${what}${parts.join(" · ")}</span>${amount}${warn}`;
+  }
+
+  /** The articles one sorting run takes: "300" (default), "1000", "3000" or "0" (all). */
+  _aiSortLimit() {
+    const v = this._pref("ai-sort-limit", "300");
+    return AI_SORT_LIMITS.some(([k]) => k === v) ? v : "300";
   }
 
   /** Start the AI sorting (target products | recipes) and show what it did. */
@@ -7125,16 +7148,20 @@ class EssensplanerPanel extends HTMLElement {
       el.disabled = true;
       el.innerHTML = `<span class="spin">⏳</span> sortiert …`;
     }
-    this._toast(`🤖 ${this._aiName()} sortiert die ${target === "products" ? "Artikel" : "Rezepte"} – das kann ein paar Minuten dauern.`);
+    const limit = target === "products" ? Number(this._aiSortLimit()) : null;
+    const long = limit != null && (limit === 0 || limit >= 1000);
+    this._toast(`🤖 ${this._aiName()} sortiert die ${target === "products" ? "Artikel" : "Rezepte"} – ${long ? "das dauert eine Weile. Es läuft in Home Assistant weiter, auch wenn du die App schließt." : "das kann ein paar Minuten dauern."}`);
     try {
-      const res = await this._hass.callWS({ type: `${DOMAIN}/ai_sort`, target });
+      const msg = { type: `${DOMAIN}/ai_sort`, target };
+      if (limit != null) msg.limit = limit;
+      const res = await this._hass.callWS(msg);
       const part = res?.[target] || res || {};
       if (part.ok === false && !part.checked) {
         this._toast(`🤖 ${(part.errors || res?.errors || [])[0] || "Die KI hat nicht geantwortet."} Es bleibt bei den Regeln.`);
       } else {
         const bits = [`${part.checked || 0} geprüft`, `${part.changed || 0} geändert`];
         if (part.removed) bits.push(`${part.removed} Non-Food entfernt`);
-        if (part.remaining) bits.push(`${part.remaining} noch offen – einfach noch mal drücken`);
+        if (part.remaining) bits.push(`${part.remaining} noch offen – ${res?.stopped ? "gestoppt" : "einfach noch mal drücken"}`);
         this._toast(`🤖 ${target === "products" ? "Artikel" : "Rezepte"} sortiert: ${bits.join(", ")}`);
       }
     } catch (err) {

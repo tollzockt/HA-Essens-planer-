@@ -1530,6 +1530,8 @@ def ws_product_classify(
     {
         vol.Required("type"): f"{DOMAIN}/ai_sort",
         vol.Optional("target", default="all"): vol.In(["products", "recipes", "all"]),
+        # 1.7.2: how many this run takes (0: all that are open); without it the default
+        vol.Optional("limit"): vol.Any(None, vol.All(vol.Coerce(int), vol.Range(min=0, max=20000))),
     }
 )
 @websocket_api.async_response
@@ -1545,7 +1547,26 @@ async def ws_ai_sort(
         return
     from .ai_sort import async_sort
 
-    connection.send_result(msg["id"], await async_sort(hass, manager, msg["target"]))
+    connection.send_result(
+        msg["id"], await async_sort(hass, manager, msg["target"], limit=msg.get("limit"))
+    )
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/ai_sort_stop"})
+@callback
+def ws_ai_sort_stop(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """ "Stopp" of a running sort (1.7.2): it ends after its current request, what is sorted
+    stays. Result {stopping} (False: nothing was running)."""
+    if (manager := _loaded_manager(hass, connection, msg)) is None:
+        return
+    from .ai_sort import request_stop
+
+    stopping = request_stop(manager)
+    if stopping:
+        hass.bus.async_fire(EVENT_UPDATED, {"change": "ai_sort"})
+    connection.send_result(msg["id"], {"stopping": stopping})
 
 
 @websocket_api.websocket_command(
@@ -1973,6 +1994,7 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_product_delete)
     websocket_api.async_register_command(hass, ws_product_classify)
     websocket_api.async_register_command(hass, ws_ai_sort)
+    websocket_api.async_register_command(hass, ws_ai_sort_stop)
     websocket_api.async_register_command(hass, ws_product_favorite)
     websocket_api.async_register_command(hass, ws_product_alternatives)
     websocket_api.async_register_command(hass, ws_product_to_recipe)

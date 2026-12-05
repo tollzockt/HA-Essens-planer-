@@ -74,6 +74,9 @@ BATCH_SIZE = 30
 MIN_BATCH = 5
 MAX_REQUESTS = 10  # articles per run (the button continues with the rest)
 RECIPE_MAX_REQUESTS = 6
+# 1.7.2: the panel may ask for more per run (limit: how many articles / recipes; 0 = all
+# that are open) – never more than this, and a run can be stopped (request_stop())
+LIMIT_MAX = 20000
 TOO_LONG = "ai_too_long"
 # the JSON of one request stays below the cap of ai.py (nothing is cut off)
 PAYLOAD_LIMIT = PAYLOAD_MAX - 500
@@ -191,7 +194,7 @@ def _runtime(manager: EssensplanerManager) -> dict[str, Any]:
     """The running sort of a manager (not stored): {task, targets, progress}."""
     runtime = manager.__dict__.get("_ai_sort_runtime")
     if runtime is None:
-        runtime = {"task": None, "targets": (), "progress": None}
+        runtime = {"task": None, "targets": (), "progress": None, "stop": False}
         manager.__dict__["_ai_sort_runtime"] = runtime
     return runtime
 
@@ -219,10 +222,34 @@ def _day(value: Any) -> date | None:
         return None
 
 
+def allowed(limit: int | None, requests: int, total: int) -> int:
+    """How many of total candidates one run takes: limit None – the default (requests ×
+    BATCH_SIZE); 0 or less – all of them; else limit. Never more than LIMIT_MAX."""
+    if limit is None:
+        most = requests * BATCH_SIZE
+    elif limit <= 0:
+        most = LIMIT_MAX
+    else:
+        most = min(int(limit), LIMIT_MAX)
+    return min(total, most)
+
+
+def request_stop(manager: EssensplanerManager) -> bool:
+    """Stop the running sort after its current request (True if one is running). What is
+    sorted so far stays; the rest stays open."""
+    runtime = _runtime(manager)
+    task = runtime.get("task")
+    if task is None or task.done():
+        return False
+    runtime["stop"] = True
+    return True
+
+
 def sort_status(manager: EssensplanerManager, now: datetime | None = None) -> dict[str, Any]:
     """The AI sorting for the panel (⚙️ KI, "📦 Artikel", recipes): {products: {enabled,
     last_run, last_ok, last_auto, result: {checked, changed, removed, skipped, errors,
-    code, remaining}, pending}, recipes: {…}, running: {target, request, requests} | None,
+    code, remaining}, pending}, recipes: {…}, running: {target, request, requests, done,
+    total, stopping} | None,
     next_run (the next weekly check, None when no feature is on)}. No prompts, no answers."""
     runtime = _runtime(manager)
     task = runtime.get("task")
@@ -245,7 +272,7 @@ def sort_status(manager: EssensplanerManager, now: datetime | None = None) -> di
             )
         result[target] = info
     weekly = any(result[t]["enabled"] for t in SORT_TARGETS)
-    result["running"] = dict(running) if running else None
+    result["running"] = {**running, "stopping": bool(runtime.get("stop"))} if running else None
     result["next_run"] = next_weekly_run(manager, now).isoformat() if weekly else None
     return result
 
@@ -533,7 +560,11 @@ def apply_products(
 
 
 async def _async_products(
-    hass: HomeAssistant, manager: EssensplanerManager, auto: bool, report: Callable[..., None]
+    hass: HomeAssistant,
+    manager: EssensplanerManager,
+    auto: bool,
+    report: Callable[..., None],
+    limit: int | None = None,
 ) -> dict[str, Any]:
     from .catalog import KeyMatcher, all_keys
     from .products import _store_of
@@ -547,14 +578,18 @@ async def _async_products(
     matcher = KeyMatcher(all_keys(manager))
     position = 0
     size = BATCH_SIZE
-    while position < len(candidates) and part["requests"] < MAX_REQUESTS:
-        if manager.unloaded or store.unloaded:
+    total = allowed(limit, MAX_REQUESTS, len(candidates))
+    runtime = _runtime(manager)
+    # cut-off answers are asked again with fewer: more requests than total / BATCH_SIZE
+    most_requests = 2 * (total // max(1, MIN_BATCH) + 2)
+    while position < total and part["requests"] < most_requests:
+        if manager.unloaded or store.unloaded or runtime.get("stop"):
             break
-        payload, ids = product_batch(candidates[position:], matcher, size)
+        payload, ids = product_batch(candidates[position:], matcher, min(size, total - position))
         if not ids:
             break
         part["requests"] += 1
-        report(TARGET_PRODUCTS, part["requests"])
+        report(TARGET_PRODUCTS, part["requests"], position, total)
         try:
             answer = await async_ai_json(
                 hass, manager, AI_FEATURE_PRODUCTS, PRODUCT_TASK, PRODUCT_INSTRUCTIONS, payload
@@ -696,21 +731,28 @@ def apply_recipes(
 
 
 async def _async_recipes(
-    hass: HomeAssistant, manager: EssensplanerManager, auto: bool, report: Callable[..., None]
+    hass: HomeAssistant,
+    manager: EssensplanerManager,
+    auto: bool,
+    report: Callable[..., None],
+    limit: int | None = None,
 ) -> dict[str, Any]:
     part = _part()
     candidates = recipe_candidates(manager, auto)
     position = 0
     size = BATCH_SIZE
     changed = False
-    while position < len(candidates) and part["requests"] < RECIPE_MAX_REQUESTS:
-        if manager.unloaded:
+    total = allowed(limit, RECIPE_MAX_REQUESTS, len(candidates))
+    runtime = _runtime(manager)
+    most_requests = 2 * (total // max(1, MIN_BATCH) + 2)
+    while position < total and part["requests"] < most_requests:
+        if manager.unloaded or runtime.get("stop"):
             break
-        payload, ids = recipe_batch(candidates[position:], size)
+        payload, ids = recipe_batch(candidates[position:], min(size, total - position))
         if not ids:
             break
         part["requests"] += 1
-        report(TARGET_RECIPES, part["requests"])
+        report(TARGET_RECIPES, part["requests"], position, total)
         try:
             answer = await async_ai_json(
                 hass, manager, AI_FEATURE_RECIPES, RECIPE_TASK, RECIPE_INSTRUCTIONS, payload
@@ -773,11 +815,16 @@ def _off_part(code: str, **placeholders: Any) -> dict[str, Any]:
 
 
 async def _async_run(
-    hass: HomeAssistant, manager: EssensplanerManager, targets: tuple[str, ...], auto: bool
+    hass: HomeAssistant,
+    manager: EssensplanerManager,
+    targets: tuple[str, ...],
+    auto: bool,
+    limit: int | None = None,
 ) -> dict[str, Any]:
     from .ai import FEATURE_LABELS_DE
 
     runtime = _runtime(manager)
+    runtime["stop"] = False
     started = dt_util.utcnow().isoformat(timespec="seconds")
     result: dict[str, Any] = {
         "targets": list(targets),
@@ -792,11 +839,13 @@ async def _async_run(
         TARGET_RECIPES: None,
     }
 
-    def report(target: str, request: int) -> None:
+    def report(target: str, request: int, done: int = 0, total: int = 0) -> None:
         runtime["progress"] = {
             "target": target,
             "request": request,
-            "requests": MAX_REQUESTS if target == TARGET_PRODUCTS else RECIPE_MAX_REQUESTS,
+            "requests": max(request, -(-total // max(1, BATCH_SIZE))),
+            "done": done,
+            "total": total,
             "started": started,
         }
         if not manager.unloaded:
@@ -809,11 +858,12 @@ async def _async_run(
         elif not ai_enabled(manager, feature):
             part = _off_part("ai_feature_off", feature=FEATURE_LABELS_DE.get(feature, feature))
         elif target == TARGET_PRODUCTS:
-            part = await _async_products(hass, manager, auto, report)
+            part = await _async_products(hass, manager, auto, report, limit)
         else:
-            part = await _async_recipes(hass, manager, auto, report)
+            part = await _async_recipes(hass, manager, auto, report, limit)
         if manager.unloaded:
             break
+        part["stopped"] = bool(runtime.get("stop"))
         result[target] = part
         _remember(manager, target, part, auto, started)
         for key in ("checked", "changed", "removed", "skipped"):
@@ -821,6 +871,8 @@ async def _async_run(
         result["errors"] += [e for e in part["errors"] if e not in result["errors"]]
         result["ok"] = result["ok"] and part["ok"]
     runtime["progress"] = None
+    result["stopped"] = bool(runtime.get("stop"))
+    runtime["stop"] = False
     if not manager.unloaded:
         hass.bus.async_fire(EVENT_UPDATED, {"change": "products"})
         hass.bus.async_fire(EVENT_UPDATED, {"change": "ai_sort"})
@@ -837,14 +889,19 @@ async def _async_run(
 
 
 async def async_sort(
-    hass: HomeAssistant, manager: EssensplanerManager, target: str = TARGET_ALL, auto: bool = False
+    hass: HomeAssistant,
+    manager: EssensplanerManager,
+    target: str = TARGET_ALL,
+    auto: bool = False,
+    limit: int | None = None,
 ) -> dict[str, Any]:
     """Sort articles and/or recipes with the AI (target products | recipes | all; "all"
     leaves out a target whose feature is off). One run per manager: a call for targets the
     running one covers joins it, another waits for it. Returns the summary {targets, auto,
     ok, checked, changed, removed, skipped, errors: [German messages], products: part |
-    None, recipes: part | None} – part {ok, checked, changed, removed, skipped, errors,
-    code, requests, remaining} – plus status (sort_status())."""
+    None, recipes: part | None, stopped} – part {ok, checked, changed, removed, skipped,
+    errors, code, requests, remaining, stopped} – plus status (sort_status()). limit: how
+    many articles / recipes this run takes (allowed(): None the default, 0 all open)."""
     if target == TARGET_ALL:
         targets = tuple(t for t in SORT_TARGETS if ai_enabled(manager, FEATURES[t]))
         targets = targets or (SORT_TARGETS if auto else (TARGET_PRODUCTS,))
@@ -860,7 +917,7 @@ async def async_sort(
         except Exception:  # the other run reported its own failure
             _LOGGER.debug("The previous AI sorting failed")
     task = manager.entry.async_create_background_task(
-        hass, _async_run(hass, manager, targets, auto), "essensplaner_ai_sort"
+        hass, _async_run(hass, manager, targets, auto, limit), "essensplaner_ai_sort"
     )
     runtime["task"] = task
     runtime["targets"] = targets
@@ -911,9 +968,11 @@ async def async_weekly_check(
 __all__ = [
     "ALLOWED_TAGS",
     "TARGETS",
+    "allowed",
     "async_sort",
     "async_weekly_check",
     "migrate_features",
     "next_weekly_run",
+    "request_stop",
     "sort_status",
 ]

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.2
+
+- **KI sortieren – Menge je Durchlauf:** Bei „🤖 Artikel sortieren“ lässt sich wählen, wie
+  viele Artikel ein Durchlauf nimmt (300, 1.000, 3.000 oder alle offenen). Der Fortschritt
+  zeigt „x von y Artikeln fertig“, „⏹ Stopp“ beendet den Lauf nach der laufenden Anfrage –
+  was sortiert ist, bleibt. Der Lauf geht in Home Assistant weiter, auch wenn die App zu ist.
+
 ## 1.7.1
 
 - **Vorrat per Foto:** „📷 Foto“ im Vorrat – ein Foto vom Regal, vom Kühlschrank oder vom
