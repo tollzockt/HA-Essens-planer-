@@ -300,7 +300,10 @@ async def test_suggestion_weights(hass: HomeAssistant, setup_integration: MockCo
         assert ctx["season"] > 0, strategy
         assert manager._suggest_weight(soup, ctx) > manager._suggest_weight(asparagus, ctx)
 
-    manager = await _use(hass, setup_integration, **{CONF_SEASON_AWARE: False})
+    # (whole packs off: their bonus of 1.5.1 is no matter of the season)
+    manager = await _use(
+        hass, setup_integration, **{CONF_SEASON_AWARE: False, "whole_packs": False}
+    )
     soup = manager.get_recipe_by_name("Kürbissuppe")
     asparagus = manager.get_recipe_by_name("Spargel mit Sauce Hollandaise und Kartoffeln")
     ctx = manager._suggest_context(TODAY)

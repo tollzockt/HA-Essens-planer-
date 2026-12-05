@@ -13,7 +13,9 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .entity import EssensplanerEntity
+from .ingredients import fold
 from .manager import EssensplanerManager
+from .quantity import parse_count_text, quantity
 
 
 def _status(status: TodoItemStatus | str | None) -> str | None:
@@ -53,7 +55,8 @@ class ShoppingListEntity(EssensplanerEntity, TodoListEntity):
         return [
             TodoItem(
                 uid=item["uid"],
-                summary=item["summary"],
+                # 1.5.1: with the count ("2 × Spaghetti 500 g")
+                summary=quantity(item)["text"],
                 status=TodoItemStatus(item.get("status", "needs_action")),
                 description=item.get("description") or None,
             )
@@ -71,9 +74,21 @@ class ShoppingListEntity(EssensplanerEntity, TodoListEntity):
     async def async_update_todo_item(self, item: TodoItem) -> None:
         """Update an item."""
         assert item.uid
+        summary = item.summary
+        current = next((i for i in self.manager.shopping if i.get("uid") == item.uid), None)
+        if current is not None and summary is not None:
+            # 1.5.1: the shown text carries the count – unchanged it is no new name, and
+            # another number in front of it ("3 × Spaghetti 500 g") is the new count
+            qty = quantity(current)
+            known = {fold(qty["full"].split(" × ", 1)[-1]), fold(qty["name"])}
+            if summary.strip() == qty["text"]:
+                summary = None
+            elif (counted := parse_count_text(summary)) and fold(counted[1]) in known:
+                self.manager.shopping_set_count(item.uid, counted[0])
+                summary = None
         self.manager.shopping_update(
             item.uid,
-            summary=item.summary,
+            summary=summary,
             status=_status(item.status),
             description=item.description,
         )

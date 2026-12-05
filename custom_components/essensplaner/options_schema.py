@@ -56,12 +56,15 @@ from .const import (
     CONF_SPLIT_MODE,
     CONF_SPLIT_OFFER_MIN,
     CONF_SPLIT_TRIP_MIN,
+    CONF_STOCK_FROM_COOKING,
+    CONF_STOCK_FROM_SHOPPING,
     CONF_STORES,
     CONF_STRATEGY,
     CONF_SYNC_TODO,
     CONF_WATCHLIST,
     CONF_WEEKDAY_TIME,
     CONF_WEEKEND_TIME,
+    CONF_WHOLE_PACKS,
     CONF_ZIP,
     DEFAULT_AI_FEATURES,
     DEFAULT_ALDI_ONLINE,
@@ -84,6 +87,9 @@ from .const import (
     DEFAULT_SPLIT_MODE,
     DEFAULT_SPLIT_OFFER_MIN,
     DEFAULT_SPLIT_TRIP_MIN,
+    DEFAULT_STOCK_FROM_COOKING,
+    DEFAULT_STOCK_FROM_SHOPPING,
+    DEFAULT_WHOLE_PACKS,
     MEAL_LABELS,
     OFFERS_MARKTGURU,
     OFFERS_OFF,
@@ -246,6 +252,8 @@ FIELDS: tuple[Field, ...] = (
     Field(CONF_SEASON_AWARE, SECTION_PLANNING, BOOL, DEFAULT_SEASON_AWARE),
     Field(CONF_OCCASIONS_IN_BUDGET, SECTION_PLANNING, BOOL, DEFAULT_OCCASIONS_IN_BUDGET),
     Field(CONF_DRINKS_ALCOHOL, SECTION_PLANNING, BOOL, DEFAULT_DRINKS_ALCOHOL),
+    # 1.5.1: whole packs of perishable food (packs.py)
+    Field(CONF_WHOLE_PACKS, SECTION_PLANNING, BOOL, DEFAULT_WHOLE_PACKS),
     # Angebote & Preisquellen
     Field(CONF_OFFERS_SOURCE, SECTION_OFFERS, SELECT, OFFERS_OFF, choices=tuple(OFFERS_SOURCES)),
     Field(CONF_ZIP, SECTION_OFFERS, TEXT, ""),
@@ -274,6 +282,9 @@ FIELDS: tuple[Field, ...] = (
         *ROUTE_RADIUS_M,
         50,
     ),
+    # 1.5.1: the pantry stock keeps itself up to date (inventory.py)
+    Field(CONF_STOCK_FROM_SHOPPING, SECTION_STORES, BOOL, DEFAULT_STOCK_FROM_SHOPPING),
+    Field(CONF_STOCK_FROM_COOKING, SECTION_STORES, BOOL, DEFAULT_STOCK_FROM_COOKING),
     # Kassenzettel (photos: an AI Task; empty = the AI entity of "KI" if it is an AI Task)
     Field(CONF_RECEIPT_AI, SECTION_RECEIPTS, ENTITY, None, domain="ai_task", optional=True),
     # KI (1.5): an AI Task or a conversation agent of Home Assistant, and what it is used for

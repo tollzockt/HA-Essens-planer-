@@ -245,6 +245,19 @@ SERVICE_DELETE_OCCASION: Final = "delete_occasion"
 SERVICE_GET_OCCASIONS: Final = "get_occasions"
 SERVICE_SUGGEST_OCCASION_MENU: Final = "suggest_occasion_menu"
 SERVICE_SUGGEST_DRINKS: Final = "suggest_drinks"
+# 1.5.1: counts on the shopping list, whole packs (packs.py), pantry stock (inventory.py)
+SERVICE_SET_SHOPPING_COUNT: Final = "set_shopping_count"
+SERVICE_INVENTORY_GET: Final = "inventory_get"
+SERVICE_INVENTORY_ADD: Final = "inventory_add"
+SERVICE_INVENTORY_UPDATE: Final = "inventory_update"
+SERVICE_INVENTORY_REMOVE: Final = "inventory_remove"
+SERVICE_INVENTORY_CONSUME: Final = "inventory_consume"
+CONF_WHOLE_PACKS: Final = "whole_packs"
+DEFAULT_WHOLE_PACKS: Final = True
+CONF_STOCK_FROM_SHOPPING: Final = "stock_from_shopping"
+DEFAULT_STOCK_FROM_SHOPPING: Final = True
+CONF_STOCK_FROM_COOKING: Final = "stock_from_cooking"
+DEFAULT_STOCK_FROM_COOKING: Final = True
 # sources of refresh_prices
 PRICE_SOURCE_OFFERS: Final = "offers"
 PRICE_SOURCE_REWE: Final = "rewe"

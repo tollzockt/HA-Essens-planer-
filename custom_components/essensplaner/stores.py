@@ -87,6 +87,7 @@ from .pricing import (
     piece_weight_known,
     unit_price,
 )
+from .quantity import counted
 from .retailers import (
     ALDI_NORD,
     ALDI_SUED,
@@ -2568,7 +2569,7 @@ class StoresMixin:
             nonlocal best, best_specific
             if entry is None:
                 return None
-            cost = item_cost(amounts, key, entry, category, as_packs)
+            cost = counted(item, item_cost(amounts, key, entry, category, as_packs))
             if cost is None:
                 return None
             option = {
@@ -3070,7 +3071,7 @@ class StoresMixin:
             product = store.get(chosen.get("product_id"))
             if product is None or product["retailer"] != retailer:
                 return None, None, None
-            new = item_cost(amounts, key, picked, category, as_packs)
+            new = counted(item, item_cost(amounts, key, picked, category, as_packs))
             return product, REASON_MANUAL, (new, picked) if new else None
         view = {
             "key": key,
@@ -3089,12 +3090,16 @@ class StoresMixin:
                     cost = self.price_at(item, retailer, branch_id, day)
                 return self._product_behind(item, retailer, branch_id, cost, day)
             entry = product_entry(own, day, branch_id)
-            new = item_cost(amounts, key, entry, category, as_packs) if entry else None
+            new = (
+                counted(item, item_cost(amounts, key, entry, category, as_packs)) if entry else None
+            )
             return own, REASON_MANUAL, (new, entry) if new and entry else None
         product, reason = choose_for_item(self, view, retailer, branch_id, day)
         if product is not None and reason not in (REASON_OFFER, REASON_CHEAPEST):
             entry = product_entry(product, day, branch_id)
-            new = item_cost(amounts, key, entry, category, as_packs) if entry else None
+            new = (
+                counted(item, item_cost(amounts, key, entry, category, as_packs)) if entry else None
+            )
             return product, reason, (new, entry) if new and entry else None
         if cost is _UNSET:
             cost = self.price_at(
@@ -3139,7 +3144,7 @@ class StoresMixin:
         if product is None:
             return None, None, None
         entry = product_entry(product, day, branch_id)
-        new = item_cost(amounts, key, entry, category, as_packs) if entry else None
+        new = counted(item, item_cost(amounts, key, entry, category, as_packs)) if entry else None
         if new is None or entry is None:
             if cost is None and entry is not None:
                 # no price for the item at all (e.g. "Petersilie" without amount): the

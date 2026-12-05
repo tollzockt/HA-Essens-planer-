@@ -235,6 +235,21 @@ MANUAL_ITEMS = [
     {"item": "Bananen"},
     {"item": "Toilettenpapier"},
 ]
+# the pantry (1.5.1): (text, place | None: guessed, best before | None, note)
+STOCK = [
+    ("1 kg Langkornreis", None, None, ""),
+    ("500 g Spaghetti", None, None, ""),
+    ("3 Dosen gehackte Tomaten", None, "2027-08-31", ""),
+    ("1 Glas Erdbeermarmelade", None, None, "selbst gekocht"),
+    ("250 g Tortellini", "kuehlschrank", "2026-11-12", ""),
+    ("200 ml Schlagsahne", "kuehlschrank", "2026-11-06", ""),
+    ("150 g Joghurt", "kuehlschrank", "2026-11-02", ""),
+    ("6 Eier", "kuehlschrank", "2026-11-20", ""),
+    ("150 g Parmesan", "kuehlschrank", None, "am Stück"),
+    ("400 g TK-Erbsen", "gefrierschrank", None, ""),
+    ("2 Pizzateig", "gefrierschrank", None, "vom letzten Mal"),
+    ("4 Zwiebeln", "sonstiges", None, ""),
+]
 ARTICLE_QUERIES = [
     "milch",
     "butter",
@@ -524,6 +539,25 @@ async def _fill(hass: Any, manager: Any, rec: Recorder) -> None:
 
 async def _fill_extra(hass: Any, manager: Any, rec: Recorder) -> None:
     """Data of features that come later (kept apart so that the base fill stays stable)."""
+    # 1.5.1: the pantry – what is at home already, some of it has to go soon
+    for text, location, best_before, note in STOCK:
+        data: dict[str, Any] = {"item": text}
+        if location:
+            data["location"] = location
+        if best_before:
+            data["best_before"] = best_before
+        if note:
+            data["note"] = note
+        await rec.service("inventory_add", record=False, **data)
+    # the list again: what the pantry covers is taken off it
+    await rec.service("generate_shopping_list", record=False, start_date="2026-11-04", days=7)
+    await hass.async_block_till_done()
+    # counts: two packs of butter, and coffee put on the list twice
+    for name, count in (("Butter", 2), ("Zahnpasta", 3)):
+        item = next((i for i in manager.shopping if i.get("name") == name), None)
+        if item is not None and item.get("status") != "completed":
+            await rec.service("set_shopping_count", record=False, item=item["uid"], count=count)
+    await rec.service("add_shopping_item", record=False, item="Kaffee")
 
 
 async def _record(hass: Any, manager: Any, rec: Recorder) -> None:
@@ -613,6 +647,9 @@ async def _record(hass: Any, manager: Any, rec: Recorder) -> None:
 
 async def _record_extra(hass: Any, manager: Any, rec: Recorder, data: dict[str, Any]) -> None:
     """Commands of features that come later."""
+    await rec.ws_call("inventory")
+    await rec.service("inventory_get")
+    await rec.service("find_by_ingredients", count=8)
 
 
 async def _record_changes(hass: Any, manager: Any, rec: Recorder) -> None:

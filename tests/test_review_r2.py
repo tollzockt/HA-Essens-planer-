@@ -320,11 +320,14 @@ async def test_spoken_quantities_on_the_list(
     assert item["packs"] == 3
 
     one = manager.shopping_add("1 l Milch")
+    price = one["price"]
     two = manager.shopping_add("zwei Liter Milch")
     assert two["key"] == "milch"
-    assert two["price"] == pytest.approx(2 * one["price"])
+    # 1.5.1: the same article again is one row ("3 l Milch")
+    assert two is one and two["summary"] == "3 l Milch"
+    assert two["price"] == pytest.approx(3 * price)
     speech = await _speech(hass, "essensplaner_add_shopping_item", item="einen Liter Milch")
-    assert speech.startswith("Ich habe 1 Liter Milch auf die Einkaufsliste gesetzt")
+    assert speech.startswith("4 l Milch steht jetzt auf der Einkaufsliste")  # one more litre
     assert manager.shopping[-1]["key"] == "milch"
     assert manager.compare_prices("zwei Liter Milch")["amount"] == "2000 ml"
 

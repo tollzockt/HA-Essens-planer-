@@ -19,6 +19,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from . import inventory, packs
 from .articles import ArticlesMixin, parse_pack_text
 from .const import (
     ALL_MEALS,
@@ -55,6 +56,7 @@ from .ingredients import (
     aggregate,
     category_rank,
     fold,
+    format_amount,
     format_ingredient,
     guess_category,
     ingredient_key,
@@ -82,6 +84,7 @@ from .kinds import (
     resolve_kind,
     set_kind,
 )
+from .packs import shelf as pack_shelf
 from .pricing import (
     COUNT_UNITS,
     LOOSE_CATEGORY,
@@ -104,6 +107,16 @@ from .profile import (
     profile_from_options,
     profile_score,
     recipe_minutes,
+)
+from .quantity import (
+    MAX_COUNT,
+    item_count,
+    item_pack,
+    natural_count,
+    parse_count_text,
+    quantity,
+    text as quantity_text,
+    user_count,
 )
 from .stores import REMATCH_CHANGES, StoresMixin
 
@@ -360,6 +373,13 @@ ERROR_MESSAGES_DE = {
     "ai_invalid": (
         "Die KI {entity} hat keine verwertbare Antwort (JSON) geliefert – bitte erneut versuchen."
     ),
+    # the stock (1.5.1, inventory.py)
+    "inventory_item_not_found": "„{name}“ ist nicht im Vorrat.",
+    "inventory_name_required": "Was soll in den Vorrat? Bitte einen Namen angeben.",
+    "inventory_amount_invalid": "Die Menge muss größer als 0 sein.",
+    "inventory_location_invalid": "Unbekannter Lagerort „{location}“ – möglich sind Vorratsraum, Kühlschrank, Gefrierschrank und Sonstiges.",
+    "inventory_date_invalid": "„{date}“ ist kein gültiges Datum (z. B. 2026-12-24 oder 24.12.).",
+    "inventory_full": "Der Vorrat ist voll ({count} Einträge) – bitte erst etwas entfernen.",
     "ai_feature_off": (
         "Die KI ist für „{feature}“ ausgeschaltet (Essensplaner-Panel → Einstellungen → 🤖 KI)."
     ),
@@ -464,6 +484,12 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         # AI sorting of articles and recipes (1.5.1, ai_sort.py): last runs per target,
         # stored in the main file
         self.ai_sort_state: dict[str, Any] = {}
+        # the stock at home (1.5.1, inventory.py) and what the last shopping list left out
+        # because it is in stock; both stored in the main file
+        self.inventory: list[dict[str, Any]] = []
+        self.shopping_stock: list[dict[str, Any]] = []
+        # shopping_add(): the article was on the list already and got one more (1.5.1)
+        self.last_add_merged = False
         self._init_store_data()
         self._init_article_data()
 
@@ -611,6 +637,11 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
 
         self.occasions = load_occasions(data.get("occasions"))
         self.ai_sort_state = dict(data["ai_sort"]) if isinstance(data.get("ai_sort"), dict) else {}
+        self.inventory = inventory.load(data.get("inventory"))
+        stocked = data.get("shopping_stock")
+        self.shopping_stock = [
+            dict(i) for i in (stocked if isinstance(stocked, list) else []) if isinstance(i, dict)
+        ]
         pruned_occasions = prune_occasions(self)
         self._load_store_data(data)
         await self.catalog.async_load()
@@ -676,6 +707,8 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             "offers_meta": self.offers_meta,
             "occasions": self.occasions,
             "ai_sort": self.ai_sort_state,
+            "inventory": self.inventory,
+            "shopping_stock": self.shopping_stock,
             **self._store_data(),
         }
 
@@ -1060,15 +1093,31 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             assert slot is not None
             if (source := self.leftover_source(day, slot, entry)) is not None:
                 # leftovers (1.5.1): the cooking day counts (once), the leftovers never
-                src_day, _src_meal, src_entry = source
+                src_day, src_meal, src_entry = source
                 already = bool(src_entry.get("cooked"))
                 src_entry["cooked"] = True
                 src_entry.pop("auto_cooked", None)
                 count_day = src_day
+                self._stock_cooked(src_day, src_meal, src_entry)
+            else:
+                self._stock_cooked(day, slot, entry)
+        elif recipe is not None:
+            # cooked without being planned: its own servings leave the stock (1.5.1)
+            inventory.cooked(self, self._scaled_ingredients(recipe, None))
         if recipe is not None and not already:
             self._count_cooked(recipe, count_day)
         self._changed("cooked")
         return recipe
+
+    def _stock_cooked(self, day: date, meal: str, entry: dict[str, Any]) -> None:
+        """A cooked plan entry takes its ingredients out of the stock – once (1.5.1,
+        option "Gekochte Gerichte vom Vorrat abziehen")."""
+        if entry.get("stock_used") or not inventory.stock_from_cooking(self):
+            return
+        entry["stock_used"] = True
+        if self.inventory:
+            found, _without, _counted = self.entry_ingredients(day, meal, entry)
+            inventory.cooked(self, found)
 
     @staticmethod
     def _count_cooked(recipe: dict[str, Any], day: date) -> None:
@@ -1098,6 +1147,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
                 marked = True
                 if self.leftover_source(date.fromisoformat(key), slot, entry) is not None:
                     continue  # leftovers: their cooking day counted (1.5.1)
+                self._stock_cooked(date.fromisoformat(key), slot, entry)
                 self._count_cooked(recipe, date.fromisoformat(key))
                 count += 1
         if marked:
@@ -1163,6 +1213,8 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             # the same dish changed (servings, note, drinks – e.g. "Getränk hinzufügen" in
             # the panel, 1.5): it stays cooked and keeps when it was planned
             entry["cooked"] = bool(previous.get("cooked"))
+            if previous.get("stock_used"):
+                entry["stock_used"] = True  # its ingredients left the stock already
             entry["added"] = previous.get("added") or entry["added"]
             if isinstance(previous.get("leftover_of"), dict):
                 entry["leftover_of"] = dict(previous["leftover_of"])  # still the leftovers
@@ -1491,6 +1543,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
                     "added": dt_util.utcnow().isoformat(),
                 }
                 new_entry.pop("auto_cooked", None)
+                new_entry.pop("stock_used", None)
                 self._copy_leftover_link(new_entry, source, target, days)
                 self.plan.setdefault(dst_day.isoformat(), {})[meal] = new_entry
                 copied.append(self.entry_view(dst_day, meal, new_entry))
@@ -1785,12 +1838,16 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         servings: int | None = None,
         budget: bool = True,
         variety: bool = True,
+        meal: str | None = None,
     ) -> dict[str, Any]:
         """What the suggestion weights of one day depend on (computed once per day):
         recipes planned nearby, the budget target, the median cost (strategy cheap), the
         dishes of the neighbouring days and how much the season counts (1.5,
         season.season_weight()). budget / variety False: no budget target / no variety
-        penalty (occasions: a party menu is no everyday meal)."""
+        penalty (occasions: a party menu is no everyday meal). 1.5.1, everyday meals only:
+        the opened packs of fresh food around the day (packs.context()) and the stock
+        that is not spoken for (inventory.context()); meal: the slot that is planned – what
+        is planned there does not count."""
         from .season import season_weight
 
         recently_planned: set[str] = set()
@@ -1800,7 +1857,10 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
                     recently_planned.add(entry["recipe_id"])
         if target_cost is None and budget and self.weekly_budget:
             target_cost = self.budget_target(around)
+        slot = (around.isoformat(), meal) if meal else None
         return {
+            "packs": packs.context(self, around, slot) if variety else None,
+            "stock": inventory.context(self, around, slot) if variety else None,
             "around": around,
             "recent": recently_planned,
             "strategy": strategy,
@@ -1851,6 +1911,11 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             weight *= season_factor(self, recipe, around, ctx["season"])
         # 1.5.1: liked cuisines and flavours, flexitarian (profile.profile_score())
         weight *= profile_score(recipe, self.profile)
+        # 1.5.1: it uses up an opened pack of fresh food / what is in stock
+        if ctx.get("packs") is not None:
+            weight *= packs.factor(self, recipe, ctx["servings"], ctx["packs"])
+        if ctx.get("stock") is not None:
+            weight *= inventory.factor(self, recipe, ctx["servings"], ctx["stock"])
         return weight
 
     def suggest(
@@ -1890,7 +1955,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             else:
                 slow = {r["id"] for r in candidates} - {r["id"] for r in fitting}
         ctx = self._suggest_context(
-            around, strategy=strategy, target_cost=target_cost, servings=servings
+            around, strategy=strategy, target_cost=target_cost, servings=servings, meal=meal
         )
         weights = [
             self._suggest_weight(recipe, ctx) * (0.3 if recipe["id"] in slow else 1.0)
@@ -2212,11 +2277,37 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
                     shares.setdefault(share["key"], {})[occasion["id"]] = dict(share["amounts"])
 
         aggregated = aggregate(entries, self.pantry)
-        self.price_shopping_items(aggregated, start)
         weekly = [
             i for i in self.shopping if i.get("source") == "plan" and not i.get("occasion_id")
         ]
         previous = {i.get("key"): i for i in weekly}
+        # 1.5.1: what is in stock is not bought again. Not handed out: what the ticked-off
+        # items of this list put there (it was bought for them: they stay ticked off);
+        # the items of occasions are bought anyway
+        in_stock: list[dict[str, Any]] = []
+        if self.inventory:
+            held = {
+                key: old["stocked"]
+                for key, old in previous.items()
+                if old.get("status") == "completed" and isinstance(old.get("stocked"), dict)
+            }
+            kept, in_stock = inventory.subtract(
+                self, aggregated, start, list(held.values()), set(shares)
+            )
+            still = {i["key"]: i["summary"] for i in kept}
+            changed = [
+                k for k, old in previous.items() if k in held and still.get(k) != old["summary"]
+            ]
+            if changed:
+                # the plan needs something else now: what was bought for it is handed out
+                for key in changed:
+                    del held[key]
+                kept, in_stock = inventory.subtract(
+                    self, aggregated, start, list(held.values()), set(shares)
+                )
+            aggregated = kept
+        self.shopping_stock = in_stock if replace else [*self.shopping_stock, *in_stock]
+        self.price_shopping_items(aggregated, start)
         if replace:
             absorbed_ids = {o["id"] for o in absorbed}
             drop = {id(i) for i in weekly}
@@ -2239,6 +2330,8 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             "stores": self.stores_summary(),
             # 1.5.1: what whole packs leave over ("↪ 200 g übrig – z. B. für …")
             "leftovers": leftovers,
+            # 1.5.1: what the stock covers ("🏠 Im Vorrat vorhanden")
+            "in_stock": in_stock,
         }
         if absorbed or separate:
             result["occasions"] = [
@@ -2290,6 +2383,10 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             }
             if old and old.get("store_override"):
                 shopping_item["store_override"] = old["store_override"]
+            if item.get("stock_note"):
+                shopping_item["stock_note"] = item["stock_note"]  # "300 g im Vorrat" (1.5.1)
+            if status == "completed" and old and isinstance(old.get("stocked"), dict):
+                shopping_item["stocked"] = dict(old["stocked"])  # what it put into the stock
             # 1.5: the recipe's product, else the product picked for the item before
             # ("Produkt wechseln" on the previous list)
             product_id = item.get("product_id") or (old or {}).get("product_id")
@@ -2303,10 +2400,37 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         if not self.assign_stores(new_items, day):
             # no store split: the products of the main store (or of the priced offer)
             self.attach_products(new_items, day)
+        for shopping_item in new_items:
+            self._keep_count(shopping_item, previous.get(shopping_item["key"]))
         total_price = round(sum(i["price"] for i in new_items if i.get("price") is not None), 2)
         for shopping_item in new_items:
             self.update_shopping_description(shopping_item)
         return new_items, total_price
+
+    @staticmethod
+    def _keep_count(item: dict[str, Any], old: dict[str, Any] | None) -> None:
+        """The count the user set on the item of the previous list (1.5.1) stays on the new
+        one: more packs than the plan needs, or fewer while the plan needs no more than
+        when it was set – a plan that needs more now gets what it needs. The price follows
+        (count × pack price)."""
+        kept = user_count(old) if old else None
+        if not kept or old is None:
+            return
+        natural = natural_count(item, item_pack(item))
+        base = old.get("count_base") if isinstance(old.get("count_base"), int) else natural
+        if kept == natural or (kept < natural and natural > base):
+            return
+        item["count"], item["count_base"] = kept, base if kept < natural else natural
+        packs, price = item.get("packs"), item.get("price")
+        if not packs or price is None or packs == kept:
+            return
+        factor = kept / packs
+        item["price"], item["packs"] = round(price * factor, 2), kept
+        if item.get("saving"):
+            item["saving"] = round(item["saving"] * factor, 2)
+        for alternative in item.get("alternatives") or []:
+            if alternative.get("price") is not None:
+                alternative["price"] = round(alternative["price"] * factor, 2)
 
     @staticmethod
     def _shopping_result_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2314,6 +2438,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         return [
             {
                 "summary": i["summary"],
+                "text": quantity_text(i),
                 "category": i["category"],
                 "description": i["description"],
                 "status": i["status"],
@@ -2359,8 +2484,8 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         amounts = item.get("amounts") or {}
         if not packs or item.get("price") is None or not amounts:
             return None
-        if item.get("status") == "completed":
-            return None
+        if item.get("status") == "completed" or user_count(item):
+            return None  # bought, or the user's own count (1.5.1)
         name = str(item.get("name") or "")
         category = item.get("category") or guess_category(name)
         if category not in PACK_LEFTOVER_CATEGORIES:
@@ -2401,6 +2526,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             "unit": pack_unit,
             "text": pack_text(left, pack_unit),
             "recipes": self._leftover_recipes(item),
+            "freeze": pack_shelf(name, category).freeze,
         }
 
     def _leftover_recipes(self, item: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2511,7 +2637,10 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         else:
             self.shopping = []
         removed = before - len(self.shopping)
-        if removed:
+        cleared = mode not in ("completed",) and bool(self.shopping_stock)
+        if cleared:
+            self.shopping_stock = []  # the "🏠 Im Vorrat vorhanden" line of that list
+        if removed or cleared:
             self._changed("shopping")
         return removed
 
@@ -2544,6 +2673,8 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
 
             product = require_product(self, product_id)
         summary = normalize_spoken_quantity(str(summary or "").strip())
+        if counted := parse_count_text(summary):
+            summary = f"{counted[0]} {counted[1]}"  # "3 × Butter" is "3 Butter" (1.5.1)
         if not summary and product is not None:
             from .products import product_title
 
@@ -2574,10 +2705,22 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
                 raise _error("branch_not_found", branch=store)
             retailer = self.require_retailer(store)  # no branches: that retailer's prices
         if product is not None:
+            self._product_key(item, product)
+        self.last_add_merged = False
+        if self.shopping_stock:
+            # "trotzdem kaufen": it is on the list now, not in the in-stock line (1.5.1)
+            self.shopping_stock = [i for i in self.shopping_stock if i.get("key") != item["key"]]
+        if status != "completed" and not description and price is None and not pack:
+            # 1.5.1: the same article again is one more of it, not a second row
+            target = self._same_article(item, product, offer_id, branch if store else None)
+            if target is not None:
+                self.last_add_merged = True
+                self.remember_article(item["summary"], item["key"], target.get("retailer"))
+                return self._add_to_item(target, amounts)
+        if product is not None:
             if offer is None and price is None and not pack:
                 return self._add_product_item(item, product, store, branch, retailer)
             item["product_id"] = product["id"]
-            self._product_key(item, product)
             if offer is None and not store:
                 # an own price of the product: at its chain
                 branch = self._product_branch(product, None)
@@ -2622,6 +2765,126 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
                 chosen["product_id"] = product["id"]
             record_pick(self, item["key"], product["id"], PICK_PICKED)
         return self._append_item(item, retailer, branch)
+
+    def _same_article(
+        self,
+        item: dict[str, Any],
+        product: dict[str, Any] | None,
+        offer_id: str | None,
+        branch: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        """The open article added by hand that a new one is the same as (1.5.1): the same
+        product (product_id), the same offer, else the same ingredient under the same name;
+        with a store only an item bought there. Items of the plan are never merged (the
+        next list would drop what was added)."""
+        name = fold(str(item.get("name") or ""))
+        for other in self.shopping:
+            if (
+                other.get("status") == "completed"
+                or other.get("source") != "manual"
+                or other.get("occasion_id")
+                or "amounts" not in other
+            ):
+                continue
+            chosen = other.get("chosen") if isinstance(other.get("chosen"), dict) else {}
+            if product is not None:
+                if product["id"] not in (other.get("product_id"), chosen.get("product_id")):
+                    continue
+            elif offer_id:
+                if chosen.get("offer_id") != offer_id:
+                    continue
+            elif (
+                other.get("key") != item.get("key")
+                or fold(self._item_name(other)) != name
+                or not self._same_form(other, item.get("amounts") or {})
+            ):
+                continue
+            if branch is not None and branch.get("id") not in (
+                other.get("store_override"),
+                other.get("branch_id"),
+            ):
+                continue
+            return other
+        return None
+
+    @staticmethod
+    def _same_form(item: dict[str, Any], amounts: dict[str, float]) -> bool:
+        """Whether a further amount adds to an article added by hand: counts to counts
+        ("Butter", "2 Butter"), a weight to the same kind of weight ("500 g" and "1 kg").
+        "Kaffee" and "500 g Kaffee" stay two rows."""
+        old = item.get("amounts") if isinstance(item.get("amounts"), dict) else {}
+        plain = not amounts or set(amounts) <= COUNT_UNITS
+        if not old or set(old) <= COUNT_UNITS:
+            return plain
+        if user_count(item) is not None:
+            return amounts == old  # "2 × 500 g Hackfleisch" and one more of it
+        return not plain and len(amounts) == 1 and set(amounts) == set(old)
+
+    def _add_to_item(self, item: dict[str, Any], amounts: dict[str, float]) -> dict[str, Any]:
+        """One more of an article that is on the list already: weights add up ("500 g
+        Hackfleisch" twice is 1 kg), everything else counts ("Butter" twice is 2)."""
+        old = item.get("amounts") if isinstance(item.get("amounts"), dict) else {}
+        plain = not amounts or set(amounts) <= COUNT_UNITS
+        if (
+            not plain
+            and len(amounts) == 1
+            and set(amounts) == set(old)
+            and user_count(item) is None
+        ):
+            unit = next(iter(amounts))
+            total = old[unit] + amounts[unit]
+            item["amounts"] = {unit: total}
+            item["summary"] = f"{format_amount(total, unit)} {self._item_name(item)}"
+            self._reprice_after_change(item)
+            return item
+        more = max(1, int(sum(amounts.values()) + 0.999)) if amounts and plain else 1
+        return self.shopping_set_count(item["uid"], item_count(item) + more)
+
+    def shopping_set_count(self, uid: str, count: int | None) -> dict[str, Any]:
+        """Set how many of a shopping item are bought (1.5.1, the − / + of the row); the
+        price follows (count × pack price). An article added by hand without a weight
+        becomes "3 Butter"; other items keep what the recipes need and get the count
+        ("count", with "count_base": the packs needed now). None / 0: the packs the
+        amounts need again. Errors shopping_item_not_found."""
+        item = next((i for i in self.shopping if i.get("uid") == uid), None)
+        if item is None:
+            raise _error("shopping_item_not_found")
+        amounts = item.get("amounts") if isinstance(item.get("amounts"), dict) else None
+        wanted = min(MAX_COUNT, max(0, int(count or 0)))
+        plain = (
+            amounts is not None
+            and item.get("source") != "plan"
+            and len(amounts) <= 1
+            and set(amounts) <= COUNT_UNITS
+        )
+        if plain and amounts is not None:
+            unit = next(iter(amounts), "")
+            wanted = wanted or 1
+            name = self._item_name(item)
+            item.pop("count", None)
+            item.pop("count_base", None)
+            if unit or wanted > 1:
+                item["amounts"] = {unit: float(wanted)}
+                item["summary"] = f"{format_amount(wanted, unit)} {name}"
+            else:
+                item["amounts"], item["summary"] = {}, name
+        else:
+            had = user_count(item)
+            base = item.get("count_base") if had and isinstance(item.get("count_base"), int) else 0
+            if not base:
+                bare = {k: v for k, v in item.items() if k != "count"}
+                base = natural_count(bare, item_pack(item))
+            if not wanted or wanted == base:
+                item.pop("count", None)
+                item.pop("count_base", None)
+            else:
+                item["count"], item["count_base"] = wanted, base
+        self._reprice_after_change(item)
+        return item
+
+    def shopping_view(self, item: dict[str, Any]) -> dict[str, Any]:
+        """A shopping item for the panel: with its quantity ("qty", quantity.quantity())."""
+        return {**item, "qty": quantity(item)}
 
     def _append_item(
         self,
@@ -2958,12 +3221,16 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             if item["uid"] == uid:
                 renamed = summary is not None and summary.strip() != item.get("summary")
                 bought = status == "completed" and item.get("status") != "completed"
+                reopened = status == "needs_action" and item.get("status") == "completed"
                 if summary is not None:
                     item["summary"] = summary
                 if status is not None:
                     item["status"] = status
                 if bought:
                     self._product_bought(item)
+                    inventory.bought(self, item)  # 1.5.1: into the stock
+                elif reopened:
+                    inventory.unbought(self, item)
                 if description is not None:
                     item["description"] = description
                 if renamed and "amounts" in item:
@@ -3098,7 +3365,8 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             if item.get("status") == "completed":
                 done += 1
                 continue
-            groups.setdefault(item.get("category") or "Sonstiges", []).append(item["summary"])
+            # 1.5.1: with the count ("2 × Spaghetti 500 g")
+            groups.setdefault(item.get("category") or "Sonstiges", []).append(quantity_text(item))
             if item.get("price") is not None:
                 total += item["price"]
                 priced += 1
@@ -3133,7 +3401,15 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         return {
             "recipes": sorted(self.recipes.values(), key=lambda r: fold(r["name"])),
             "plan": self.plan,
-            "shopping": self.shopping,
+            # 1.5.1: every item with its quantity ("qty": 2 × Spaghetti 500 g)
+            "shopping": [self.shopping_view(i) for i in self.shopping],
+            # 1.5.1: the stock at home and what the shopping list left out because of it
+            "inventory": inventory.view(self),
+            "shopping_stock": self.shopping_stock,
+            # 1.5.1 "Ganze Packungen nutzen": per planned meal what it uses up, what it
+            # should use whole and what is left ({"<date>|<meal>": {uses, whole, rests}})
+            "whole_packs": packs.enabled(self),
+            "pack_hints": packs.plan_hints(self, self.today() - timedelta(days=7), 35),
             "meals": [
                 {
                     "id": meal,

@@ -373,7 +373,6 @@ copy_plan:
 find_by_ingredients:
   fields:
     ingredients:
-      required: true
       example: "Hähnchen, Reis, Paprika"
       selector:
         text:
@@ -1001,6 +1000,98 @@ set_shopping_product:
             - none
             - pick
             - favorite
+
+set_shopping_count:
+  fields:
+    item:
+      required: true
+      example: "Spaghetti"
+      selector:
+        text:
+    count:
+      example: 2
+      selector:
+        number:
+          min: 0
+          max: 99
+          mode: box
+
+inventory_get:
+  fields:
+    item:
+      example: "Reis"
+      selector:
+        text:
+
+inventory_add:
+  fields:
+    item:
+      example: "2 Dosen Tomaten"
+      selector:
+        text:
+    amount: &stock_amount
+      example: 2
+      selector:
+        number:
+          min: 0
+          max: 100000
+          step: any
+          mode: box
+    unit: &stock_unit
+      example: "Dose"
+      selector:
+        text:
+    product_id:
+      example: "rewe:s1a2b3c4d5"
+      selector:
+        text:
+    location: &stock_location
+      example: "Vorratsraum"
+      selector:
+        text:
+    best_before: &stock_best_before
+      example: "2026-12-24"
+      selector:
+        text:
+    note: &stock_note
+      example: "angebrochen"
+      selector:
+        text:
+
+inventory_update:
+  fields:
+    item:
+      required: true
+      example: "Reis"
+      selector:
+        text:
+    name:
+      example: "Basmati Reis"
+      selector:
+        text:
+    amount: *stock_amount
+    unit: *stock_unit
+    location: *stock_location
+    best_before: *stock_best_before
+    note: *stock_note
+
+inventory_remove:
+  fields:
+    item:
+      required: true
+      example: "Milch"
+      selector:
+        text:
+
+inventory_consume:
+  fields:
+    ingredient:
+      required: true
+      example: "200 g Reis"
+      selector:
+        text:
+    amount: *stock_amount
+    unit: *stock_unit
 
 get_leaflets:
   fields:

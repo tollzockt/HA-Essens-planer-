@@ -248,6 +248,24 @@
     "shopping_item_not_found": {
       "message": "Shopping list item not found."
     },
+    "inventory_item_not_found": {
+      "message": "\"{name}\" is not in stock."
+    },
+    "inventory_name_required": {
+      "message": "A name is required for a stock entry."
+    },
+    "inventory_amount_invalid": {
+      "message": "The amount has to be greater than 0."
+    },
+    "inventory_location_invalid": {
+      "message": "Unknown location \"{location}\" – use Vorratsraum, Kühlschrank, Gefrierschrank or Sonstiges."
+    },
+    "inventory_date_invalid": {
+      "message": "\"{date}\" is not a valid date (e.g. 2026-12-24)."
+    },
+    "inventory_full": {
+      "message": "The stock is full ({count} entries) – please remove something first."
+    },
     "meal_not_planned": {
       "message": "Nothing is planned for this meal on {date}."
     },
@@ -920,7 +938,7 @@
       "fields": {
         "ingredients": {
           "name": "Ingredients",
-          "description": "What you have, e.g. 'chicken, rice, peppers'."
+          "description": "What you have, e.g. 'chicken, rice, peppers'. Empty: what is in stock."
         },
         "count": {
           "name": "Count",
@@ -1499,6 +1517,126 @@
         "remember": {
           "name": "Remember",
           "description": "Remember the choice: not at all, as picked product or as ⭐ favourite product of the ingredient (binds the store)."
+        }
+      }
+    },
+    "set_shopping_count": {
+      "name": "Set item count",
+      "description": "Sets how many of a shopping list item are bought (e.g. 2 packs) – the price follows.",
+      "fields": {
+        "item": {
+          "name": "Item",
+          "description": "Item of the shopping list (name or UID), e.g. \"Spaghetti\"."
+        },
+        "count": {
+          "name": "Count",
+          "description": "How many packs or pieces; empty or 0: as many as the recipes need again."
+        }
+      }
+    },
+    "inventory_get": {
+      "name": "Get stock",
+      "description": "Returns what is in stock – by location and with what has to be used soon.",
+      "fields": {
+        "item": {
+          "name": "Ingredient",
+          "description": "Optional: only this ingredient, e.g. \"Reis\"."
+        }
+      }
+    },
+    "inventory_add": {
+      "name": "Add to stock",
+      "description": "Puts something into the stock (pantry, fridge, freezer) – equal entries add up.",
+      "fields": {
+        "item": {
+          "name": "What",
+          "description": "What goes into the stock, optionally with an amount, e.g. \"2 Dosen Tomaten\" or \"1 kg Reis\"."
+        },
+        "amount": {
+          "name": "Amount",
+          "description": "Optional: amount (else from the text, else 1)."
+        },
+        "unit": {
+          "name": "Unit",
+          "description": "Optional: unit of the amount, e.g. g, kg, ml, l, Dose or Pck."
+        },
+        "product_id": {
+          "name": "Product",
+          "description": "Optional: ID of a product of the product database – without an amount one pack of it."
+        },
+        "location": {
+          "name": "Location",
+          "description": "Optional: Vorratsraum, Kühlschrank, Gefrierschrank or Sonstiges (else by the kind of food)."
+        },
+        "best_before": {
+          "name": "Best before",
+          "description": "Optional: best-before date, e.g. 2026-12-24."
+        },
+        "note": {
+          "name": "Note",
+          "description": "Optional: a note."
+        }
+      }
+    },
+    "inventory_update": {
+      "name": "Change stock",
+      "description": "Changes a stock entry: amount, location, best-before date, name or note. An amount of 0 removes it.",
+      "fields": {
+        "item": {
+          "name": "Entry",
+          "description": "Stock entry (name or ID), e.g. \"Reis\"."
+        },
+        "name": {
+          "name": "Name",
+          "description": "Optional: new name."
+        },
+        "amount": {
+          "name": "Amount",
+          "description": "Optional: new amount; 0 removes the entry."
+        },
+        "unit": {
+          "name": "Unit",
+          "description": "Optional: unit of the amount, e.g. g, kg, ml, l, Dose or Pck."
+        },
+        "location": {
+          "name": "Location",
+          "description": "Optional: Vorratsraum, Kühlschrank, Gefrierschrank or Sonstiges."
+        },
+        "best_before": {
+          "name": "Best before",
+          "description": "Optional: best-before date, e.g. 2026-12-24; empty: no date."
+        },
+        "note": {
+          "name": "Note",
+          "description": "Optional: a note."
+        }
+      }
+    },
+    "inventory_remove": {
+      "name": "Remove from stock",
+      "description": "Removes an entry from the stock (it is empty).",
+      "fields": {
+        "item": {
+          "name": "Entry",
+          "description": "Stock entry (name or ID), e.g. \"Milch\"."
+        }
+      }
+    },
+    "inventory_consume": {
+      "name": "Consume from stock",
+      "description": "Takes an ingredient out of the stock – an amount or (without one) all of it. Never below zero.",
+      "fields": {
+        "ingredient": {
+          "name": "Ingredient",
+          "description": "Ingredient, optionally with an amount, e.g. \"200 g Reis\" or \"Milch\"."
+        },
+        "amount": {
+          "name": "Amount",
+          "description": "Optional: amount (else from the text, else everything)."
+        },
+        "unit": {
+          "name": "Unit",
+          "description": "Optional: unit of the amount, e.g. g, ml or Dose."
         }
       }
     },

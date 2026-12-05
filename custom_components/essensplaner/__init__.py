@@ -41,6 +41,7 @@ from .const import (
 )
 from .edeka import SOURCE_EDEKA, async_refresh_edeka_offers, edeka_enabled
 from .intents import async_register_intents, async_remove_intents
+from .inventory import async_setup_inventory_websocket
 from .manager import EssensplanerManager
 from .online_prices import STATUS_BLOCKED, STATUS_ERROR, OnlinePriceSource
 from .panel import (
@@ -73,6 +74,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up services and websocket commands."""
     async_setup_services(hass)
     async_setup_websocket(hass)
+    async_setup_inventory_websocket(hass)  # the stock at home (1.5.1)
     # receipt photos: upload and (signed) image links of the panel
     async_register_views(hass)
     # article search: REWE online shop and ALDI SÜD (experimental, only while their option

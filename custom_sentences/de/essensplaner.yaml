@@ -114,6 +114,14 @@ intents:
           - "was (kann|könnte|soll) ich aus {ingredients} (kochen|machen)"
           - "was (können|könnten|sollen) wir mit {ingredients} (kochen|machen)"
           - "ich habe [noch] {ingredients} [da|übrig] was (kann|soll) ich (damit|daraus) (kochen|machen)"
+          - "wir haben [noch] {ingredients} [da|übrig] was (können|sollen) wir (damit|daraus) (kochen|machen)"
+      # ohne Zutaten: mit dem, was im Vorrat ist
+      - sentences:
+          - "was (kann|könnte) ich [heute] kochen"
+          - "was (können|könnten) wir [heute] kochen"
+          - "was (kann|könnte) ich [heute] (mit|aus) (dem|meinem|unserem) vorrat (kochen|machen)"
+          - "was (können|könnten) wir [heute] (mit|aus) (dem|unserem) vorrat (kochen|machen)"
+          - "was (kann ich|können wir) [heute] mit dem kochen was (wir|ich) [noch] da (haben|habe)"
   essensplaner_get_shopping_list:
     data:
       - sentences:
@@ -182,6 +190,35 @@ intents:
           - "{item} [(zu|zur)] <ep_liste_dat> hinzufügen"
           - "{item} [(zu|zum)] <ep_einkauf_dat> hinzufügen"
           - "{item} [(auf|in)] <ep_liste_akk> hinzufügen"
+  essensplaner_inventory_get:
+    data:
+      - sentences:
+          - "was (haben|hätten) wir [noch] [alles] <ep_im_vorrat> [da]"
+          - "was (habe|hab) ich [noch] [alles] <ep_im_vorrat> [da]"
+          - "was ist [noch] [alles] <ep_im_vorrat>"
+          - "(lies|sag) [mir] den vorrat [vor]"
+          - "was (haben wir|habe ich|hab ich) noch [alles] (da|zu hause|zuhause|daheim)"
+      - sentences:
+          - "(haben|hätten) wir noch {item} [da|im vorrat|zu hause|zuhause|daheim]"
+          - "(habe|hab) ich noch {item} [da|im vorrat|zu hause|zuhause|daheim]"
+          - "(ist|sind) noch {item} (da|im vorrat)"
+          - "wie viel {item} (haben wir|habe ich|hab ich|ist|sind) noch (da|im vorrat|zu hause|zuhause)"
+  essensplaner_inventory_add:
+    data:
+      - sentences:
+          - "wir haben noch {item} [da|im vorrat|zu hause|zuhause|daheim]"
+          - "ich (habe|hab) noch {item} (da|im vorrat|zu hause|zuhause|daheim)"
+          - "<ep_legen> {item} in den vorrat"
+          - "{item} (in den|zum) vorrat [(legen|packen|hinzufügen|aufnehmen)]"
+          - "(füge|füg) {item} [(zum|dem)] vorrat hinzu"
+          - "<ep_legen> {item} (in den|in die|ins) {stock_location:location}"
+  essensplaner_inventory_remove:
+    data:
+      - sentences:
+          - "{item} (ist|sind) (leer|alle|aufgebraucht|verbraucht)"
+          - "wir haben (kein|keine|keinen) {item} mehr"
+          - "ich (habe|hab) (kein|keine|keinen) {item} mehr"
+          - "(nimm|streiche|streich|lösche|entferne) {item} aus dem vorrat"
   essensplaner_move_meal:
     data:
       - sentences:
@@ -314,6 +351,8 @@ expansion_rules:
   ep_liste_dat: "[(meiner|unserer|der) ][einkaufs[ ]]liste"
   ep_einkauf_dat: "[(meinem|unserem|dem) ]einkauf"
   ep_personen: "(personen|leute|gäste)"
+  ep_im_vorrat: "(im vorrat|im vorratsraum|in der vorratskammer|in der speisekammer)"
+  ep_legen: "(lege|leg|legt|pack|packe|packt|tu|tue|stell|stelle)"
   ep_personen_dat: "(personen|leuten|gästen)"
 lists:
   date:
@@ -546,6 +585,25 @@ lists:
       - "oktober"
       - "november"
       - "dezember"
+  stock_location:
+    values:
+      - "vorratsraum"
+      - in: "vorratskammer"
+        out: "vorratsraum"
+      - in: "speisekammer"
+        out: "vorratsraum"
+      - in: "keller"
+        out: "vorratsraum"
+      - "kühlschrank"
+      - "gefrierschrank"
+      - in: "gefriertruhe"
+        out: "gefrierschrank"
+      - in: "gefrierfach"
+        out: "gefrierschrank"
+      - in: "tiefkühler"
+        out: "gefrierschrank"
+      - in: "tiefkühlfach"
+        out: "gefrierschrank"
   store_name:
     wildcard: true
   item:

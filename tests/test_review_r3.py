@@ -547,11 +547,13 @@ async def test_trip_min_keeps_offers_of_a_visited_store(
         "offer",
         1.29,
     )
-    more = manager.shopping_add("2 Butter")
+    more = manager.shopping_add("2 Butter")  # 1.5.1: two more of the same row
+    assert more is butter and butter["summary"] == "3 Butter"
     assert (more["branch_id"], more["store_reason"]) == (lidl["id"], "offer")
 
     # "immer hier" counts as well
-    manager.shopping_delete([milk["uid"], more["uid"]])
+    manager.shopping_set_count(butter["uid"], 1)
+    manager.shopping_delete([milk["uid"]])
     manager.assign_shopping_stores()
     assert butter["branch_id"] == aldi["id"]
     manager.set_shopping_store("Kaffee", "Lidl", always=True)

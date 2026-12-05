@@ -610,10 +610,11 @@ async def test_trip_minimum(hass: HomeAssistant, config_entry: MockConfigEntry, 
     assert butter["price"] == 1.99
     manager.shopping_add("1 l Milch")
     assert _store_of(manager, "1 l Milch") == ("aldi-sued", "main")
-    manager.shopping_add("2 l Milch")  # 1,00 € at REWE: worth the trip
-    assert _store_of(manager, "2 l Milch") == ("rewe", "cheaper")
+    # 1.5.1: the same article again is one row; 1,50 € at REWE: worth the trip
+    manager.shopping_add("2 l Milch")
+    assert _store_of(manager, "3 l Milch") == ("rewe", "cheaper")
     manager.assign_shopping_stores()
-    assert _store_of(manager, "1 l Milch") == ("rewe", "cheaper")  # 1,50 € in total
+    assert _store_of(manager, "3 l Milch") == ("rewe", "cheaper")
     assert _store_of(manager, "250 g Butter") == ("aldi-sued", "main")
 
 

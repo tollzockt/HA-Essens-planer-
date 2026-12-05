@@ -208,6 +208,24 @@
     "set_shopping_product": {
       "service": "mdi:swap-horizontal-circle-outline"
     },
+    "set_shopping_count": {
+      "service": "mdi:counter"
+    },
+    "inventory_get": {
+      "service": "mdi:warehouse"
+    },
+    "inventory_add": {
+      "service": "mdi:archive-plus-outline"
+    },
+    "inventory_update": {
+      "service": "mdi:archive-edit-outline"
+    },
+    "inventory_remove": {
+      "service": "mdi:archive-remove-outline"
+    },
+    "inventory_consume": {
+      "service": "mdi:archive-minus-outline"
+    },
     "get_leaflets": {
       "service": "mdi:newspaper-variant-multiple-outline"
     },

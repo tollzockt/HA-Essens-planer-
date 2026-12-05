@@ -82,7 +82,8 @@ def test_panel_tabs_and_search_scope() -> None:
     tabs = re.findall(r'<button class="tab" data-tab="(\w+)"', PANEL)
     assert tabs == ["plan", "recipes", "shopping", "products", "offers", "stores"]
     searches = re.findall(r"type: `\$\{DOMAIN\}/article_search`[^}]*\}", PANEL)
-    assert len(searches) == 2 and all('scope: "all"' in s for s in searches)
+    # (the third search is the "＋ Vorrat" dialog of 1.5.1)
+    assert len(searches) == 3 and all('scope: "all"' in s for s in searches)
     assert "data.product_id = productId" in PANEL
     assert "product_id: p.id }, true)" in PANEL  # "➕" of a product card
 

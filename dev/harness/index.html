@@ -194,6 +194,38 @@
       const uid = () => `harness-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
       const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
+      /* a count on a shopping row: the price follows (count × pack price) */
+      const setCount = (item, count, user) => {
+        const q = (item.qty ||= { count: 1, product: false, counted: true, pack: null, name: item.summary, need: null });
+        if (item.price != null && q.count) item.price = Math.round((item.price / q.count) * count * 100) / 100;
+        Object.assign(q, { count, user: user || q.user || false, full: `${count} × ${q.name}${q.pack ? ` ${q.pack}` : ""}` });
+        q.text = q.full;
+        if (!q.product) item.summary = count > 1 ? `${count} ${q.name}` : q.name;
+      };
+      /* the pantry: the fields the backend adds to an item, and the counts of the places */
+      const STOCK_PLACES = { vorratsraum: "Vorratsraum", kuehlschrank: "Kühlschrank", gefrierschrank: "Gefrierschrank", sonstiges: "Sonstiges" };
+      const stockView = (item) => {
+        const number = String(Math.round(item.amount * 100) / 100).replace(".", ",");
+        const days = item.best_before ? Math.round((new Date(item.best_before) - new Date(live().today)) / 86400000) : null;
+        return Object.assign(item, {
+          amount_text: item.unit ? `${number} ${item.unit}` : number,
+          text: `${number}${item.unit ? ` ${item.unit}` : ""} ${item.name}`,
+          location_label: STOCK_PLACES[item.location] || item.location,
+          days_left: days,
+          state: days == null ? "ok" : days < 0 ? "expired" : days <= 3 ? "urgent" : days <= 7 ? "soon" : "ok",
+          step: ["g", "ml"].includes(item.unit) ? (item.amount <= 250 ? 50 : item.amount <= 1000 ? 100 : 250) : 1,
+        });
+      };
+      const stockChanged = () => {
+        const inv = live().inventory;
+        const order = Object.keys(STOCK_PLACES);
+        inv.items.sort((a, b) => order.indexOf(a.location) - order.indexOf(b.location));
+        for (const place of inv.locations || []) place.count = inv.items.filter((i) => i.location === place.id).length;
+        inv.count = inv.items.length;
+        inv.soon = inv.items.filter((i) => i.state !== "ok").length;
+        harness.fire("inventory");
+      };
+
       /* services changed in memory where that is cheap; others only answer what was recorded.
        * A handler returns the response (or undefined: the recorded one / an empty one). */
       const SERVICE_HANDLERS = {
@@ -209,10 +241,54 @@
           return { removed: [] };
         },
         add_shopping_item(data) {
+          // the same article again: one more of it (like the backend)
+          const same = live().shopping.find((i) => i.status !== "completed" && i.source === "manual" && (i.qty?.name || i.summary) === data.item);
+          if (same) {
+            setCount(same, (same.qty?.count || 1) + 1, false);
+            harness.fire("shopping");
+            return { item: same, merged: true };
+          }
           const item = { uid: uid(), summary: data.item, name: data.item, status: "needs_action", description: "", source: "manual", key: data.item.toLowerCase(), category: "Sonstiges" };
+          item.qty = { count: 1, user: false, product: false, counted: true, pack: null, name: data.item, need: null, full: `1 × ${data.item}`, text: data.item };
           live().shopping.push(item);
           harness.fire("shopping");
+          return { item, merged: false };
+        },
+        set_shopping_count(data) {
+          const item = live().shopping.find((i) => i.uid === data.item);
+          if (!item) return undefined;
+          setCount(item, data.count || 1, true);
+          harness.fire("shopping");
           return { item };
+        },
+        inventory_add(data) {
+          const m = /^\s*(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l|Dosen?|Gläser|Glas|Pck\.?|Becher|Flaschen?|Bund)?\s+(\S.*)$/i.exec(data.item || "");
+          let amount = data.amount ?? (m ? Number(m[1].replace(",", ".")) : 1);
+          let unit = data.amount != null ? data.unit || "" : m?.[2] || "";
+          const name = (data.amount != null || !m ? data.item : m[3]).trim();
+          if (unit === "kg" || unit === "l") [amount, unit] = [amount * 1000, unit === "kg" ? "g" : "ml"];
+          unit = { Dosen: "Dose", Gläser: "Glas", Flaschen: "Flasche" }[unit] || unit;
+          const item = stockView({ id: uid(), name, key: name.toLowerCase(), amount, unit, product_id: data.product_id || null, location: data.location || "vorratsraum", best_before: data.best_before || null, note: data.note || "" });
+          live().inventory.items.push(item);
+          stockChanged();
+          return { item };
+        },
+        inventory_update(data) {
+          const inv = live().inventory;
+          const item = inv.items.find((i) => i.id === data.item);
+          if (!item) return undefined;
+          if (data.amount === 0) return SERVICE_HANDLERS.inventory_remove(data) && { item, removed: true };
+          for (const key of ["name", "amount", "unit", "location", "best_before", "note"]) if (key in data) item[key] = data[key];
+          stockView(item);
+          stockChanged();
+          return { item, removed: false };
+        },
+        inventory_remove(data) {
+          const inv = live().inventory;
+          const removed = inv.items.find((i) => i.id === data.item);
+          inv.items = inv.items.filter((i) => i.id !== data.item);
+          stockChanged();
+          return { removed };
         },
         clear_shopping_list(data) {
           const d = live();

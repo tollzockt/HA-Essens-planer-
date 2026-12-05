@@ -19,6 +19,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, intent
 import voluptuous as vol
 
+from . import inventory
 from .ai import AI_ACTIVE, AI_REFUSED_DE
 from .const import DOMAIN, MEAL_LABELS, MEAL_SNACK, SPLIT_OFF
 from .dates import describe_date
@@ -26,6 +27,7 @@ from .ingredients import fold, strip_article
 from .manager import EssensplanerManager, error_message
 from .offers import parse_pack_text, split_pack
 from .pricing import format_eur, pack_text
+from .quantity import text as quantity_text
 from .recipe_import import async_fetch_recipe
 from .retailers import retailer_name
 from .services import (
@@ -71,6 +73,9 @@ INTENT_EDIT_OCCASION = "essensplaner_edit_occasion"
 INTENT_SUGGEST_DRINKS = "essensplaner_suggest_drinks"
 INTENT_GET_SEASON = "essensplaner_get_season"
 INTENT_PLAN_LEFTOVER = "essensplaner_plan_leftover"
+INTENT_INVENTORY_GET = "essensplaner_inventory_get"
+INTENT_INVENTORY_ADD = "essensplaner_inventory_add"
+INTENT_INVENTORY_REMOVE = "essensplaner_inventory_remove"
 
 _DATE_DESC = (
     "Tag/day: 'heute', 'morgen', 'übermorgen', Wochentag wie 'Freitag', "
@@ -692,22 +697,38 @@ class CookWithIntent(_EssensplanerIntent):
     description = (
         "Essensplaner: findet Rezepte aus der Sammlung, die vorhandene Zutaten verwenden "
         "('Was kann ich mit Hähnchen, Reis und Paprika kochen?', 'Ich habe noch Zucchini, "
-        "was mache ich damit?'). Sagt auch, was noch fehlt. Finds recipes using given ingredients."
+        "was mache ich damit?'). Sagt auch, was noch fehlt. Ohne Zutaten nimmt er, was im "
+        "Vorrat ist ('Was kann ich kochen?'). Finds recipes using given ingredients (or the "
+        "stock at home)."
     )
     slot_schema = {
-        vol.Required(
-            "ingredients", description="Vorhandene Zutaten, kommagetrennt (z. B. 'Hähnchen, Reis')"
+        vol.Optional(
+            "ingredients",
+            description=(
+                "Vorhandene Zutaten, kommagetrennt (z. B. 'Hähnchen, Reis'). Leer = was im "
+                "Vorrat ist."
+            ),
         ): cv.string,
         vol.Optional("meal", description=_MEAL_DESC): cv.string,
     }
 
     async def _async_handle(self, hass, manager, values):
         meal = resolve_meal(manager, values.get("meal"), None, default=False)
-        wanted = split_list(values["ingredients"])
+        wanted = split_list(values.get("ingredients") or "")
+        from_stock = not wanted or all(fold(w).split()[-1] in _STOCK_WORDS for w in wanted)
+        if from_stock:
+            # 1.5.1: nothing named – what is in stock
+            wanted = inventory.names(manager)
+            if not wanted:
+                raise _SpokenError(
+                    "Im Vorrat ist noch nichts eingetragen. Sag mir, was du da hast – zum "
+                    "Beispiel: Was kann ich mit Reis und Paprika kochen?"
+                )
         results = manager.find_by_ingredients(wanted, 3, meal)
-        data = {"recipes": results}
+        data = {"recipes": results, "from_stock": from_stock}
         if not results:
-            return f"Mit {_join(wanted)} habe ich leider kein passendes Rezept.", data
+            what = "dem, was im Vorrat ist," if from_stock else _join(wanted)
+            return f"Mit {what} habe ich leider kein passendes Rezept.", data
         best = results[0]
         speech = f"Mit {_join(best['uses'])} kannst du {best['name']} kochen"
         missing = best["missing"]
@@ -1493,7 +1514,11 @@ class AddShoppingItemIntent(_EssensplanerIntent):
         ):
             text, store = match[1].strip(), match[2].strip()
         item = manager.shopping_add(text, store=store)
-        speech = f"Ich habe {item['summary']} auf die Einkaufsliste gesetzt"
+        if manager.last_add_merged:
+            # 1.5.1: it was on the list already – one more of it
+            speech = f"{_cap(quantity_text(item))} steht jetzt auf der Einkaufsliste"
+        else:
+            speech = f"Ich habe {quantity_text(item)} auf die Einkaufsliste gesetzt"
         price = item.get("price")
         # 1.5: the product of the product database (the ⭐ favourite, a pick, the cheapest)
         product = ""
@@ -1515,7 +1540,153 @@ class AddShoppingItemIntent(_EssensplanerIntent):
             speech += (
                 f" Gerade im Angebot bei {offer.get('store')} für {format_eur(offer.get('price'))}."
             )
-        return speech, {"item": item}
+        return speech, {"item": item, "merged": manager.last_add_merged}
+
+
+# ----------------------------------------------------------------------
+# The stock at home (1.5.1, inventory.py)
+# ----------------------------------------------------------------------
+
+_STOCK_WORDS = frozenset({"vorrat", "vorraete", "vorratsraum", "vorratskammer", "speisekammer"})
+_LOCATION_DESC = (
+    "Lagerort/location: 'Vorratsraum', 'Kühlschrank', 'Gefrierschrank' oder 'Sonstiges'. "
+    "Leer = nach Art der Ware."
+)
+# "Erbsen in den Gefrierschrank" -> ("Erbsen", "Gefrierschrank")
+_INTO_PLACE_RE = re.compile(r"^(.+?)\s+(?:im|in den|in die|in der|ins)\s+(\S+)$", re.IGNORECASE)
+_STOCK_INTO = {
+    inventory.LOCATION_PANTRY: "in den Vorratsraum",
+    inventory.LOCATION_FRIDGE: "in den Kühlschrank",
+    inventory.LOCATION_FREEZER: "in den Gefrierschrank",
+    inventory.LOCATION_OTHER: "in den Vorrat",
+}
+_STOCK_LIST_MAX = 8
+
+
+def _stock_texts(texts: list[str]) -> str:
+    """'Reis, Nudeln und 3 weitere'."""
+    if len(texts) <= _STOCK_LIST_MAX:
+        return _join(texts)
+    more = len(texts) - _STOCK_LIST_MAX
+    return f"{', '.join(texts[:_STOCK_LIST_MAX])} und {more} weitere"
+
+
+class InventoryGetIntent(_EssensplanerIntent):
+    """What is in stock at home?"""
+
+    intent_type = INTENT_INVENTORY_GET
+    description = (
+        "Essensplaner: sagt, was im Vorrat ist ('Was haben wir noch im Vorrat?') oder ob eine "
+        "Zutat noch da ist ('Haben wir noch Reis?') – mit Menge, Lagerort und dem, was bald "
+        "weg muss. Reads the stock at home, optionally for one ingredient."
+    )
+    slot_schema = {
+        vol.Optional(
+            "item", description="Zutat, z. B. 'Reis'. Leer = der ganze Vorrat."
+        ): cv.string,
+    }
+
+    async def _async_handle(self, hass, manager, values):
+        name = strip_article(str(values.get("item") or "")).strip()
+        if fold(name) in _STOCK_WORDS:
+            name = ""
+        overview = inventory.overview(manager, name or None)
+        if name:
+            if not overview["count"]:
+                return f"Nein, {_cap(name)} ist nicht im Vorrat.", overview
+            parts = []
+            for item in overview["items"]:
+                part = f"{item['text']} ({item['location']}"
+                if until := item.get("best_before"):
+                    part += f", haltbar bis {until[8:10]}.{until[5:7]}."
+                parts.append(part + ")")
+            return f"Ja, im Vorrat: {_join(parts)}.", overview
+        if not overview["count"]:
+            return "Der Vorrat ist leer – es ist noch nichts eingetragen.", overview
+        count = overview["count"]
+        speech = f"Im Vorrat {'ist ein Eintrag' if count == 1 else f'sind {count} Einträge'}."
+        for label, texts in overview["groups"].items():
+            speech += f" {label}: {_stock_texts(texts)}."
+        if overview["soon"]:
+            speech += f" Bald weg muss: {_stock_texts(overview['soon'])}."
+        return speech, overview
+
+
+class InventoryAddIntent(_EssensplanerIntent):
+    """Put something into the stock."""
+
+    intent_type = INTENT_INVENTORY_ADD
+    response_type = intent.IntentResponseType.ACTION_DONE
+    description = (
+        "Essensplaner: legt etwas in den Vorrat ('Wir haben noch 2 Dosen Tomaten', 'Lege 1 kg "
+        "Reis in den Vorrat', 'Pack die Erbsen in den Gefrierschrank'). Gleiches wird "
+        "zusammengezählt. Adds something to the stock at home."
+    )
+    slot_schema = {
+        vol.Required(
+            "item",
+            description="Was, optional mit Menge, z. B. '2 Dosen Tomaten' oder '1 kg Reis'",
+        ): cv.string,
+        vol.Optional("location", description=_LOCATION_DESC): cv.string,
+        vol.Optional(
+            "best_before",
+            description="Mindesthaltbarkeitsdatum, z. B. '24.12.' oder ISO 'YYYY-MM-DD'. Optional.",
+        ): cv.string,
+    }
+
+    async def _async_handle(self, hass, manager, values):
+        text, location = strip_article(str(values["item"])), values.get("location") or None
+        if (
+            location is None
+            and (match := _INTO_PLACE_RE.match(text))
+            and inventory.location_of(match[2])
+        ):
+            text, location = strip_article(match[1].strip()), match[2]
+        item = inventory.add(
+            manager, text, location=location, best_before=values.get("best_before") or None
+        )
+        name, amount, unit = inventory.parse_text(text)
+        said = inventory.item_text({"name": name, "amount": amount or 1.0, "unit": unit})
+        speech = f"Alles klar, ich habe {said} {_STOCK_INTO[item['location']]} gelegt"
+        if item["updated"] != item["added"]:
+            speech += f" – jetzt sind es {inventory.amount_text(item)}"
+        return speech + ".", {"item": inventory.item_view(manager, item)}
+
+
+class InventoryRemoveIntent(_EssensplanerIntent):
+    """Something in stock is used up (or a part of it)."""
+
+    intent_type = INTENT_INVENTORY_REMOVE
+    response_type = intent.IntentResponseType.ACTION_DONE
+    description = (
+        "Essensplaner: nimmt etwas aus dem Vorrat – alles ('Die Milch ist leer', 'Wir haben "
+        "keinen Reis mehr') oder eine Menge ('Nimm 200 g Reis aus dem Vorrat'). Takes "
+        "something out of the stock at home."
+    )
+    slot_schema = {
+        vol.Required(
+            "item",
+            description="Zutat, optional mit Menge: 'Milch' (alles davon) oder '200 g Reis'",
+        ): cv.string,
+    }
+
+    async def _async_handle(self, hass, manager, values):
+        text = strip_article(str(values["item"]))
+        result = inventory.consume(manager, text)
+        name = _cap(result["ingredient"])
+        _name, amount, _unit = inventory.parse_text(text)
+        if amount is None:
+            return f"Alles klar, {name} ist nicht mehr im Vorrat.", result
+        used = _join([u["text"] for u in result["used"]]) or "nichts"
+        speech = f"Ich habe {used} {name} aus dem Vorrat genommen"
+        if result["items"]:
+            left = _join([i["amount_text"] for i in result["items"]])
+            speech += f" – jetzt {'ist' if len(result['items']) == 1 else 'sind'} noch {left} da"
+        else:
+            speech += " – damit ist nichts mehr davon da"
+        if result["missing"]:
+            speech += f" (es fehlten {result['missing']})"
+        return speech + ".", result
 
 
 # ----------------------------------------------------------------------
@@ -2062,6 +2233,9 @@ INTENT_HANDLERS: list[type[_EssensplanerIntent]] = [
     SuggestDrinksIntent,
     GetSeasonIntent,
     PlanLeftoverIntent,
+    InventoryGetIntent,
+    InventoryAddIntent,
+    InventoryRemoveIntent,
 ]
 
 

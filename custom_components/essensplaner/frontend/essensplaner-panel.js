@@ -326,8 +326,8 @@ const drinkItem = (d) => {
 const SETTINGS_GROUPS = [
   ["Dein Geschmack", ["flavors", "cuisines", "dislikes"]],
   ["Essen", ["diet", "allergies", "kitchen", "pantry"]],
-  ["Dein Plan", ["household", "meals", "days", "time", "budget", "strategy", "season", "drinks", "cooked"]],
-  ["Einkauf", ["mainstore", "split", "branches", "todo"]],
+  ["Dein Plan", ["household", "meals", "days", "time", "budget", "strategy", "season", "packs", "drinks", "cooked"]],
+  ["Einkauf", ["mainstore", "split", "branches", "stock", "todo"]],
   ["Angebote & Preise", ["sources", "zip", "chains", "watch"]],
   ["KI", ["ai", "receipts"]],
   ["System & Hilfe", ["voice", "sidebar", "about"]],
@@ -347,11 +347,13 @@ const SETTINGS_PAGES = {
   budget: { emoji: "💰", title: "Wochenbudget", fields: ["weekly_budget", "occasions_in_budget"] },
   strategy: { emoji: "⚖️", title: "Planungsart", fields: ["plan_strategy"] },
   season: { emoji: "🍂", title: "Saison", fields: ["season_aware"] },
+  packs: { emoji: "📦", title: "Ganze Packungen nutzen", fields: ["whole_packs"] },
   drinks: { emoji: "🍷", title: "Getränke", fields: ["drinks_alcohol"] },
   cooked: { emoji: "✅", title: "Automatisch als gekocht", fields: ["auto_mark_cooked"] },
   mainstore: { emoji: "🛒", title: "Einkauf bei", fields: [] },
   split: { emoji: "🏪", title: "Aufteilung auf Läden", fields: ["store_split_mode", "store_split_min_saving", "store_split_min_percent", "store_split_offer_min", "store_split_trip_min"] },
   branches: { emoji: "📍", title: "Filialen finden", fields: ["branch_zones", "branch_radius_km", "branch_route", "branch_route_radius_m"] },
+  stock: { emoji: "🏠", title: "Vorrat pflegen", fields: ["stock_from_shopping", "stock_from_cooking"] },
   todo: { emoji: "📋", title: "Einkaufsliste kopieren nach", fields: ["shopping_sync_entity"] },
   sources: { emoji: "🏷️", title: "Angebotsquellen", fields: ["offers_source", "all_leaflets", "edeka_offers", "aldi_online_prices", "rewe_online_prices"] },
   zip: { emoji: "📮", title: "Postleitzahl", fields: ["zip_code"] },
@@ -386,6 +388,9 @@ const SETTING_INFO = {
   excluded: ["Das magst du nicht", "Vorschläge und automatische Planung meiden Rezepte mit diesen Zutaten oder Tags, z. B. „Pilze“, „Kokos“, „Fisch“."],
   auto_mark_cooked: ["Automatisch als gekocht markieren", "Nach Ablauf des Tages zählen geplante Rezepte als gekocht (bessere Vorschläge)."],
   shopping_sync_entity: ["Einkaufsliste kopieren nach", "Optional: eine weitere To-do-Liste (z. B. Bring!), die die Einträge ebenfalls bekommt."],
+  whole_packs: ["Ganze Packungen nutzen", "Vorschläge und der Auto-Plan bevorzugen Rezepte, die angebrochene frische Packungen aufbrauchen (♻️ Sahne, Schmand, Hackfleisch …). Bleibt wenig übrig, kommt der Tipp „ganze Packung verwenden“, bei einem großen Rest ein Hinweis mit passenden Rezepten."],
+  stock_from_shopping: ["Abgehakte Einkäufe in den Vorrat legen", "Was du auf der Einkaufsliste abhakst, liegt danach im 🏠 Vorrat (Einkauf → Vorrat). Haken wieder raus: Der Vorrat wird zurückgenommen."],
+  stock_from_cooking: ["Gekochte Gerichte vom Vorrat abziehen", "Ist ein Gericht gekocht, werden seine Zutaten vom Vorrat abgezogen. Vorratszutaten wie Salz und Öl bleiben unberührt."],
   register_intents: ["Sprachbefehle registrieren", "Damit Assist, Jarvis und andere Sprachassistenten den Planer nutzen können."],
   show_panel: ["Panel in der Seitenleiste", "Ausgeschaltet verschwindet der Eintrag „Essensplaner“ (und damit diese Einstellungen) nach dem Speichern aus der Seitenleiste – wieder einschalten unter Einstellungen → Geräte & Dienste → Essensplaner → Konfigurieren."],
   weekly_budget: ["Wochenbudget", "Euro pro Woche fürs Essen, 0 = kein Budget.", "€"],
@@ -1079,6 +1084,90 @@ const STYLE = `
   .pline[data-swap]:hover { color: var(--primary-text-color); text-decoration: underline; }
   .pline b { color: var(--primary-text-color); font-weight: 600; font-size: 11.5px; text-transform: uppercase; letter-spacing: .03em; }
   .pline .pwhy { white-space: nowrap; }
+  /* 1.5.1: how many to buy (count, − / +), what the pantry covers, what a pack leaves over */
+  .item .sum .qn { font: inherit; font-weight: 700; color: var(--ep-primary); white-space: nowrap; background: none; border: none; padding: 0; margin: 0; cursor: pointer; }
+  .item .sum .qn.one { font-weight: 500; color: var(--ep-secondary-text); }
+  .item .sum span.qn { cursor: default; }
+  .item .need { font-size: 12.5px; color: var(--ep-secondary-text); line-height: 1.35; overflow-wrap: anywhere; }
+  .item .need .st { color: var(--ep-green); }
+  .item .sum .qp { white-space: nowrap; }
+  .item { flex-wrap: wrap; }
+  .item > .restline { flex: 0 0 100%; box-sizing: border-box; padding-left: 88px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 12.5px; color: var(--ep-secondary-text); line-height: 1.35; margin-top: -2px; min-width: 0; }
+  .restline .rl, .restline .rfz { white-space: nowrap; }
+  .restline .chip, .packhint .chip { font-size: 12px; padding: 3px 9px; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }
+  .item .pcol { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; flex: none; }
+  .qstep { display: inline-flex; align-items: center; border: 1px solid var(--ep-divider); border-radius: 999px; background: var(--ep-card); overflow: hidden; flex: none; }
+  .qstep button { border: none; background: none; color: inherit; font: inherit; cursor: pointer; padding: 0; height: 30px; display: inline-flex; align-items: center; justify-content: center; }
+  .qstep .qb { width: 30px; font-size: 17px; line-height: 1; color: var(--ep-secondary-text); }
+  .qstep .qb:hover, .qstep .qv:hover { background: var(--ep-accent-bg); color: var(--primary-text-color); }
+  .qstep .qv { min-width: 22px; padding: 0 2px; font-size: 13.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .qstep.user { border-color: var(--ep-primary); }
+  .instock { margin-bottom: 12px; padding: 0; overflow: hidden; }
+  .instock > button.ishead { display: flex; align-items: center; gap: 8px; width: 100%; border: none; background: none; color: inherit; font: inherit; font-size: 14px; text-align: left; padding: 11px 16px; cursor: pointer; min-height: 44px; }
+  .instock .ishead .meta { margin-left: auto; white-space: nowrap; }
+  .instock .isrow { display: flex; align-items: center; gap: 10px; padding: 7px 12px 7px 16px; border-top: 1px solid var(--ep-divider); font-size: 14px; }
+  .instock .isrow .txt { flex: 1; min-width: 0; }
+  .instock .isrow .meta { overflow-wrap: anywhere; }
+  .shoptop { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+  .shoptop .seg button .n { opacity: .75; font-size: 12px; margin-left: 4px; }
+  .stockview .stockbar { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .stockview .stockbar input { flex: 1; min-width: 0; }
+  .stockloc { margin-bottom: 12px; padding: 0; overflow: hidden; }
+  .stockloc > button.slhead { display: flex; align-items: center; gap: 8px; width: 100%; border: none; background: none; color: inherit; font: inherit; font-size: 14px; font-weight: 600; text-align: left; padding: 11px 16px; cursor: pointer; min-height: 44px; }
+  .stockloc .slhead .meta { font-weight: 400; }
+  .stockloc .slhead .car { margin-left: auto; color: var(--ep-secondary-text); transition: transform .15s; }
+  .stockloc.closed .slhead .car { transform: rotate(-90deg); }
+  .vrow { display: flex; align-items: center; gap: 10px; padding: 7px 8px 7px 16px; border-top: 1px solid var(--ep-divider); }
+  .vrow .vtxt { flex: 1; min-width: 0; border: none; background: none; color: inherit; font: inherit; text-align: left; padding: 2px 0; cursor: pointer; }
+  .vrow .vname { font-size: 15px; line-height: 1.25; overflow-wrap: anywhere; }
+  .vrow .vsub { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 6px; font-size: 12.5px; color: var(--ep-secondary-text); margin-top: 2px; }
+  .vrow .qstep .qv { min-width: 58px; padding: 0 4px; font-weight: 500; }
+  .vrow .vempty { border: 1px solid var(--ep-divider); background: none; color: var(--ep-secondary-text); font: inherit; font-size: 12.5px; border-radius: 999px; padding: 0 10px; height: 32px; cursor: pointer; flex: none; }
+  .vrow .vempty:hover { color: var(--ep-red); border-color: var(--ep-red); }
+  .stockadd .sgst { display: flex; flex-direction: column; border: 1px solid var(--ep-divider); border-radius: 10px; overflow: hidden; margin-top: 6px; }
+  .stockadd .sgst:empty { display: none; }
+  .stockadd .sgst button { display: flex; align-items: center; gap: 10px; border: none; border-top: 1px solid var(--ep-divider); background: none; color: inherit; font: inherit; font-size: 14px; text-align: left; padding: 6px 10px; min-height: 44px; cursor: pointer; }
+  .stockadd .sgst button:first-child { border-top: none; }
+  .stockadd .sgst button:hover { background: var(--ep-accent-bg); }
+  .stockadd .sgst .meta { margin-left: auto; white-space: nowrap; }
+  .stockadd .amt { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .stockadd .lfield { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--ep-secondary-text); }
+  .stockadd .locs { display: flex; flex-wrap: wrap; gap: 6px; }
+  .stockadd .locs .chip { font-size: 13.5px; padding: 8px 13px; min-height: 38px; }
+  .meal .ph { font-size: 11.5px; color: var(--ep-secondary-text); margin-top: 2px; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .packhint { display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
+  .packhint .phrow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; line-height: 1.35; }
+  .cook-ing .packtip { font-size: 13.5px; padding: 8px 10px; border-radius: 10px; background: var(--ep-accent-bg); margin-bottom: 8px; line-height: 1.35; }
+  @media (max-width: 600px) {
+    /* phones: the − / + below the price and the icons, the rest of a pack as a row of its own */
+    .item { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto auto auto; column-gap: 8px; row-gap: 0; align-items: center; }
+    .item > .chk { grid-column: 1; grid-row: 1 / span 2; }
+    .item > .ithumb { grid-column: 2; grid-row: 1 / span 2; }
+    .item > .txt { grid-column: 3; grid-row: 1 / span 2; padding: 3px 0; }
+    .item > .pcol { display: contents; }
+    .item .pcol > .price { grid-column: 4; grid-row: 1; }
+    .item .pcol > .qstep { grid-column: 4 / 7; grid-row: 2; justify-self: end; margin: 0 6px 5px 0; }
+    .item:not(.qopen) .pcol > .qstep { display: none; }
+    .item .sum button.qn { border: 1px solid color-mix(in srgb, var(--ep-primary) 55%, transparent); border-radius: 999px; padding: 1px 8px; margin: 0 2px 0 -2px; line-height: 1.3; }
+    .item .sum button.qn.one { border-color: var(--ep-divider); }
+    .item.qopen .sum button.qn { background: var(--ep-primary); color: var(--ep-on-primary); border-color: var(--ep-primary); }
+    .restline .chip { min-height: 32px; }
+    .item > .swap { grid-column: 5; grid-row: 1; }
+    .item > [data-action="delete-item"] { grid-column: 6; grid-row: 1; }
+    .item > .restline { grid-column: 2 / 7; grid-row: 3; padding: 0 6px 6px 0; flex-wrap: nowrap; margin-top: 0; }
+    .restline .rfor, .restline .ror, .restline .chip + .chip { display: none; }
+    .restline .chip { flex: 0 1 auto; }
+    .qstep button { height: 32px; }
+    .qstep .qb { width: 32px; }
+    .shoptop { margin-bottom: 10px; }
+    .shoptop .seg { flex: 1; }
+    .shoptop .seg button { flex: 1; }
+    .vrow { padding: 6px 6px 6px 12px; gap: 8px; }
+    .vrow .qstep .qv { min-width: 52px; }
+    .vrow .vempty { padding: 0 8px; }
+    .stockloc > button.slhead, .instock > button.ishead { padding: 10px 12px; }
+    .instock .isrow { padding: 6px 8px 6px 12px; }
+  }
   /* suggestions and product rows: picture, store chip */
   .sthumb { flex: none; width: 40px; height: 40px; border-radius: 8px; border: 1px solid var(--ep-divider); background: #fff; color: #212121; display: inline-flex; align-items: center; justify-content: center; overflow: hidden; font-size: 20px; }
   .sthumb:has(.imgph) { background: var(--ep-accent-bg); color: var(--primary-text-color); }
@@ -1575,6 +1664,12 @@ class EssensplanerPanel extends HTMLElement {
     } catch (e) {
       this._secOpen = {};
     }
+    // 1.5.1: "Liste | Vorrat" in the shopping tab
+    this._shopView = "list";
+    this._qtyOpen = null;
+    this._inStockOpen = false;
+    this._stockQuery = "";
+    this._stockClosed = new Set();
     // article search in "Artikel hinzufügen"
     this._addText = "";
     this._suggest = { open: false, query: "", results: [], loading: false, index: -1, store: null, error: null, live: false };
@@ -2150,8 +2245,11 @@ class EssensplanerPanel extends HTMLElement {
             const thumb = recipe?.image && safeUrl(recipe.image)
               ? `<span class="thumb" ${bg(recipe.image)}></span>`
               : `<span class="thumb">${entry.cooked ? "✅" : recipe ? dishEmoji(recipe.name) : "📝"}</span>`;
+            // 1.5.1: opened packs – "♻️ verbraucht die restliche Sahne von Dienstag", "📦 Rest: 100 g Schmand"
+            const ph = entry.cooked ? null : this._data.pack_hints?.[`${iso}|${mealId}`];
+            const packLine = ph ? [...(ph.uses || []), ...(ph.rests || []).map((x) => `📦 ${x.text}`)].join(" · ") : "";
             inner = `<button class="meal ${recipe ? "" : "free"} ${entry.cooked ? "cooked" : ""} ${entry.leftover_of ? "leftover" : ""}" draggable="true" data-drag-date="${iso}" data-drag-meal="${mealId}" data-action="open-entry" data-date="${iso}" data-meal="${mealId}" title="Klicken zum Bearbeiten, ziehen zum Verschieben">
-                ${thumb}<span><div class="t">${esc(entryTitle(entry, iso))}</div>${sub || costHtml ? `<div class="s">${esc(sub)} ${costHtml}</div>` : ""}</span>
+                ${thumb}<span><div class="t">${esc(entryTitle(entry, iso))}</div>${sub || costHtml ? `<div class="s">${esc(sub)} ${costHtml}</div>` : ""}${packLine ? `<div class="ph" title="${esc(packLine)}">${esc(packLine)}</div>` : ""}</span>
               </button>`;
           } else {
             emptyIds.push(mealId);
@@ -2393,7 +2491,7 @@ class EssensplanerPanel extends HTMLElement {
         .split(" · ")
         .map((p) => p.trim())
         .filter((p) => p && !p.startsWith("≈ ") && !p.startsWith("🏷️ ") && !(byStore && p.startsWith("🏪 ")) && !(item.product && p.startsWith("📦 ")));
-      return parts.filter((p) => !(item.status !== "completed" && p === item.category)).join(" · ");
+      return parts.filter((p) => !(item.status !== "completed" && (p === item.category || (item.leftover && p.startsWith("↪"))))).join(" · ");
     };
     // 1.5.1: "↪ 200 g übrig – z. B. für Chili" – phones show only "↪ 200 g übrig"
     const descHtml = (text) =>
@@ -2418,11 +2516,39 @@ class EssensplanerPanel extends HTMLElement {
       if (!p) return "";
       const full = p.name || p.title || "";
       const name = full && fold(item.summary).includes(fold(full)) ? "" : full;
-      const pack = packText(p.pack_amount, p.pack_unit);
+      const pack = item.qty?.product && item.qty.pack ? "" : packText(p.pack_amount, p.pack_unit);
       const why = isOpen ? PRODUCT_REASON[item.product_reason] : "";
       const parts = [`${p.brand ? `<b>${esc(p.brand)}</b>${name ? " " : ""}` : ""}${esc(name)}`, pack && !fold(full).includes(fold(pack)) ? esc(pack) : "", why ? `<span class="pwhy">${esc(why)}</span>` : ""].filter(Boolean);
       const inner = parts.join(" · ");
-      return `<div class="pline" ${isOpen ? `data-swap="${esc(item.uid)}" title="Produkt wechseln"` : ""}>${inner}</div>`;
+      return inner ? `<div class="pline" ${isOpen ? `data-swap="${esc(item.uid)}" title="Produkt wechseln"` : ""}>${inner}</div>` : "";
+    };
+    // 1.5.1: "2 × Spaghetti 500 g" – the count in front of a row with a pack (or a count set
+    // by hand), "brauchst 400 g" and what the pantry covers below, − / + under the price
+    const titleOf = (item, isOpen) => {
+      const q = item.qty;
+      if (!q?.counted) return esc(item.summary);
+      const cls = `qn ${q.count > 1 ? "" : "one"}`;
+      // phones: a tap on the count opens the − / + of the row
+      const count = isOpen ? `<button class="${cls}" data-action="qty-open" data-uid="${esc(item.uid)}" title="Anzahl ändern" aria-label="Anzahl ${q.count}, ändern" aria-expanded="${this._qtyOpen === item.uid}">${q.count} ×</button>` : `<span class="${cls}">${q.count} ×</span>`;
+      return `${count} ${esc(q.label || q.name)}${q.pack ? ` <span class="qp">${esc(q.pack)}</span>&#8203;` : ""}`;
+    };
+    const needLine = (item, isOpen) => {
+      const q = item.qty;
+      const parts = [isOpen && q?.need && q.counted ? `brauchst ${esc(q.need)}` : "", isOpen && item.stock_note ? `<span class="st">🏠 ${esc(item.stock_note)}</span>` : ""].filter(Boolean);
+      return parts.length ? `<div class="need">${parts.join(" · ")}</div>` : "";
+    };
+    const restLine = (item, isOpen) => {
+      const lo = item.leftover;
+      if (!isOpen || !lo?.text) return "";
+      const recipes = (lo.recipes || []).slice(0, 2);
+      const chips = recipes.map((r) => `<button class="chip" data-action="rest-plan" data-id="${esc(r.id)}" title="${esc(r.name)} einplanen">＋ ${esc(r.name)}</button>`).join("");
+      return `<div class="restline"><span class="rl">↪ Rest: ${esc(lo.text)}${recipes.length ? `<span class="rfor"> – passt zu:</span>` : ""}</span>${chips}${lo.freeze ? `<span class="rfz" title="Der Rest lässt sich einfrieren">${recipes.length ? '<span class="ror">oder </span>' : ""}❄️ einfrieren</span>` : ""}</div>`;
+    };
+    const stepper = (item) => {
+      const q = item.qty;
+      if (!q?.counted) return "";
+      const label = esc(q.name || item.summary);
+      return `<span class="qstep ${q.user ? "user" : ""}" role="group" aria-label="Anzahl ${label}"><button class="qb" data-action="qty-step" data-uid="${esc(item.uid)}" data-step="-1" aria-label="Weniger ${label}" ${q.count <= 1 ? "disabled" : ""}>−</button><button class="qv" data-action="qty-edit" data-uid="${esc(item.uid)}" title="Anzahl eingeben" aria-label="Anzahl ${q.count}, ändern">${q.count}</button><button class="qb" data-action="qty-step" data-uid="${esc(item.uid)}" data-step="1" aria-label="Mehr ${label}">+</button></span>`;
     };
     const renderItem = (item) => {
       const isOpen = item.status !== "completed";
@@ -2430,13 +2556,14 @@ class EssensplanerPanel extends HTMLElement {
       const saving = byStore && isOpen && item.saving > 0 ? `<span class="sv">spart ${eur(item.saving)}</span>` : "";
       const offer = item.offer ? `<span class="o">🏷️ ${byStore ? "Angebot" : esc(item.offer.store || "Angebot")}</span>` : "";
       return `
-      <div class="item ${isOpen ? "" : "done"}">
+      <div class="item ${isOpen ? "" : "done"} ${isOpen && this._qtyOpen === item.uid ? "qopen" : ""}">
         <label class="chk"><input type="checkbox" data-change="toggle-item" data-uid="${esc(item.uid)}" ${isOpen ? "" : "checked"} aria-label="${esc(item.summary)} erledigt"></label>
         ${thumbOf(item, isOpen)}
-        <div class="txt"><div class="sum">${esc(item.summary)}${reason && item.store_reason !== "offer" ? `<span class="reason ${reason[1]}" title="${esc(reason[2])}">${reason[0]}</span>` : ""}</div>${productLine(item, isOpen)}${describe(item) ? `<div class="desc" title="${esc(describe(item))}">${descHtml(describe(item))}</div>` : ""}</div>
-        ${item.price != null ? `<div class="price">≈ ${eur(item.price)}${offer}${saving}</div>` : ""}
+        <div class="txt"><div class="sum">${titleOf(item, isOpen)}${reason && item.store_reason !== "offer" ? `<span class="reason ${reason[1]}" title="${esc(reason[2])}">${reason[0]}</span>` : ""}</div>${productLine(item, isOpen)}${needLine(item, isOpen)}${describe(item) ? `<div class="desc" title="${esc(describe(item))}">${descHtml(describe(item))}</div>` : ""}</div>
+        ${item.price != null || (isOpen && stepper(item)) ? `<div class="pcol">${item.price != null ? `<div class="price">≈ ${eur(item.price)}${offer}${saving}</div>` : ""}${isOpen ? stepper(item) : ""}</div>` : ""}
         ${split && isOpen ? `<button class="icon swap" data-action="pick-store" data-uid="${esc(item.uid)}" title="Laden wählen" aria-label="Laden wählen">⇄</button>` : ""}
         <button class="icon" data-action="delete-item" data-uid="${esc(item.uid)}" title="Entfernen" aria-label="Entfernen">✕</button>
+        ${restLine(item, isOpen)}
       </div>`;
     };
     let listHtml;
@@ -2479,7 +2606,20 @@ class EssensplanerPanel extends HTMLElement {
     } else if (!split && mode === "off") {
       hint = `<div class="hint" style="margin-bottom:10px">ℹ️ Die Aufteilung nach Läden ist in den Einstellungen ausgeschaltet. Einschalten: ${this._settingsLink("stores", "⚙️ Aufteilung auf Läden")}</div>`;
     }
+    // 1.5.1: "Liste | Vorrat" and what the pantry already covers
+    const stock = this._data.inventory || { items: [], count: 0 };
+    const viewSeg = `<div class="shoptop"><div class="seg" role="group" aria-label="Ansicht"><button class="${this._shopView === "stock" ? "" : "on"}" data-action="shop-view" data-view="list">🛒 Liste${open.length ? `<span class="n">${open.length}</span>` : ""}</button><button class="${this._shopView === "stock" ? "on" : ""}" data-action="shop-view" data-view="stock">🏠 Vorrat${stock.count ? `<span class="n">${stock.count}</span>` : ""}</button></div></div>`;
+    if (this._shopView === "stock") return `<div class="shopping stockview">${viewSeg}${this._renderStock()}</div>`;
+    const covered = this._data.shopping_stock || [];
+    const coveredHtml = covered.length
+      ? `<div class="card instock"><button class="ishead" data-action="instock-toggle" aria-expanded="${this._inStockOpen ? "true" : "false"}">🏠 Im Vorrat vorhanden <span class="meta">${covered.length} ${covered.length === 1 ? "Zutat" : "Zutaten"} ${this._inStockOpen ? "▾" : "▸"}</span></button>${
+          this._inStockOpen
+            ? covered.map((c) => `<div class="isrow"><div class="txt"><div>${esc(c.summary)}</div><div class="meta">${esc([c.stock && c.stock !== c.summary ? `brauchst ${c.stock}` : "", (c.recipes || []).join(", ")].filter(Boolean).join(" · "))}</div></div><button class="btn small" data-action="stock-buy" data-key="${esc(c.key)}" title="Trotzdem auf die Einkaufsliste setzen">trotzdem kaufen</button></div>`).join("")
+            : ""
+        }</div>`
+      : "";
     return `<div class="shopping">
+      ${viewSeg}
       ${total ? `<div class="card shopstat"><span class="num">${open.length}</span><span class="meta sdone">offen<br>${done.length} erledigt</span><div class="progress"><div style="width:${pct}%"></div></div><span class="meta spct">${pct}%</span>${priced.length ? `<span class="meta" style="text-align:right"><b style="font-size:16px;color:var(--primary-text-color)">≈ ${eur(sum)}</b><br>${offersUsed ? `🏷️ ${offersUsed} im Angebot · ` : ""}ganze Packungen</span>` : ""}</div>` : ""}
       ${hint}
       <div class="row addrow">
@@ -2501,6 +2641,7 @@ class EssensplanerPanel extends HTMLElement {
           ${total ? `<button class="btn danger" data-action="clear-all">🗑 Liste leeren</button>` : ""}
         </div>
       </div>
+      ${coveredHtml}
       ${open.length ? listHtml : `<div class="empty"><div class="big">${done.length ? "🎉" : "🛒"}</div>${done.length ? "Alles erledigt!" : "Die Einkaufsliste ist leer."}<br><span class="hint">Plane Mahlzeiten und erstelle die Liste per Knopfdruck – oder sag „Jarvis, erstelle die Einkaufsliste“.</span></div>`}
       ${done.length ? `<div class="card group"><h3>✅ Erledigt</h3>${done.map(renderItem).join("")}</div>` : ""}
     </div>`;
@@ -2512,16 +2653,233 @@ class EssensplanerPanel extends HTMLElement {
         .filter(({ items }) => items.length)
         .map(({ group, items }) => {
           const extra = [group.priced ? `≈ ${eur(group.subtotal)}` : "", group.saving > 0 ? `spart ${eur(group.saving)}` : ""].filter(Boolean).join(", ");
-          return `🏪 ${group.label}${extra ? ` (${extra})` : ""}\n${items.map((i) => `• ${i.summary}${i.offer ? " 🏷️" : ""}`).join("\n")}`;
+          return `🏪 ${group.label}${extra ? ` (${extra})` : ""}\n${items.map((i) => `• ${i.qty?.text || i.summary}${i.offer ? " 🏷️" : ""}`).join("\n")}`;
         })
         .join("\n\n");
     }
     const groups = {};
-    for (const item of this._data.shopping.filter((i) => i.status !== "completed")) (groups[item.category || "Sonstiges"] ||= []).push(item.summary);
+    for (const item of this._data.shopping.filter((i) => i.status !== "completed")) (groups[item.category || "Sonstiges"] ||= []).push(item.qty?.text || item.summary);
     return Object.entries(groups)
       .sort((a, b) => this._catRank(a[0]) - this._catRank(b[0]))
       .map(([cat, list]) => `${CATEGORY_ICONS[cat] || "🛒"} ${cat}\n${list.map((s) => `• ${s}`).join("\n")}`)
       .join("\n\n");
+  }
+
+  /* ------------------------------------------------------------ counts and the pantry (1.5.1) */
+  /** "🛒 2 × Butter – steht schon auf der Liste" after adding an article a second time. */
+  _mergedToast(res) {
+    if (!res?.merged) return false;
+    const q = res.item?.qty;
+    this._toast(`🛒 ${q?.full || res.item?.summary || "Artikel"} – stand schon auf der Liste, jetzt eins mehr`);
+    return true;
+  }
+
+  /** − / + of a shopping row: the count is shown at once, the price follows. */
+  async _setCount(item, count) {
+    const wanted = Math.max(0, Math.min(99, Math.round(count)));
+    if (item.qty && wanted) {
+      // shown at once – the change event brings the price
+      item.qty = { ...item.qty, count: wanted };
+      this._renderContent();
+    }
+    await this._service("set_shopping_count", wanted ? { item: item.uid, count: wanted } : { item: item.uid }, true);
+  }
+
+  /** One tap on a recipe that uses up what a pack leaves over: the next free day (the
+   * default meal, while the rest is good); without one the recipe opens to pick a day. */
+  async _planRest(id, from, until) {
+    const r = this._recipe(id);
+    if (!r) return;
+    const meal = this._data.default_meal;
+    const today = this._today();
+    const start = from && from > today ? from : today;
+    const days = until && until >= start ? Math.min(10, Math.round((fromIso(until) - fromIso(start)) / 86400000) + 1) : 7;
+    for (let i = 0; i < days; i += 1) {
+      const day = toIso(addDays(fromIso(start), i));
+      if ((this._data.plan[day] || {})[meal]) continue;
+      await this._service("plan_meal", { date: day, meal, recipe: id });
+      this._toast(`📅 ${r.name}: ${this._dateLabel(day)}, ${this._mealLabel(meal)}`);
+      return;
+    }
+    this._closeModal();
+    this._openRecipe(id, undefined, { date: start, meal });
+  }
+
+  /** The pack hints of a planned meal as a section of its dialog ("" without): "💡 ganze
+   * Packung verwenden: …", "♻️ verbraucht …", "📦 Rest: 100 g Schmand – passt zu: …". */
+  _packHintHtml(date, meal) {
+    const h = this._data.pack_hints?.[`${date}|${meal}`];
+    if (!h) return "";
+    const rest = (r) => {
+      const recipes = (r.recipes || []).slice(0, 2);
+      const chips = recipes.map((x) => `<button class="chip" data-rest="${esc(x.id)}" data-from="${esc(r.date || "")}" data-until="${esc(r.until || "")}" title="${esc(x.name)} einplanen">＋ ${esc(x.name)}</button>`).join("");
+      const tail = r.freeze ? `<span>${recipes.length ? "oder " : "– "}❄️ einfrieren</span>` : recipes.length ? "" : `<span>– bis ${esc(shortDate(r.until))} verbrauchen</span>`;
+      return `<div class="phrow"><span>📦 ${esc(r.text)}${recipes.length ? " – passt zu:" : ""}</span>${chips}${tail}</div>`;
+    };
+    const rows = [...(h.whole || []).map((t) => `<div class="phrow">💡 ${esc(t)}</div>`), ...(h.uses || []).map((t) => `<div class="phrow">${esc(t)}</div>`), ...(h.rests || []).map(rest)];
+    return rows.length ? `<div class="section packhint"><h4>📦 Packungen</h4>${rows.join("")}</div>` : "";
+  }
+
+  async _stockEmpty(it) {
+    await this._service("inventory_remove", { item: it.id });
+    this._toast(`🏠 ${it.name} ist aus dem Vorrat`);
+  }
+
+  _stockChip(i) {
+    const until = i.best_before ? shortDate(i.best_before) : "";
+    if (i.state === "expired") return `<span class="bdg bad">abgelaufen${until ? ` · ${until}` : ""}</span>`;
+    if (i.state === "urgent") return `<span class="bdg bad">⏳ ${until ? (i.days_left === 0 ? "bis heute" : i.days_left === 1 ? "bis morgen" : `bis ${until}`) : "muss weg"}</span>`;
+    if (i.state === "soon") return `<span class="bdg warn">${until ? `bis ${until}` : "bald verbrauchen"}</span>`;
+    return until ? `<span class="bdg">bis ${until}</span>` : "";
+  }
+
+  _renderStock() {
+    const inv = this._data.inventory || {};
+    const items = inv.items || [];
+    const add = `<button class="btn primary" data-action="stock-add">＋ Vorrat</button>`;
+    if (!items.length) {
+      return `<div class="empty"><div class="big">🏠</div>Noch nichts im Vorrat.<br><span class="hint">Abgehakte Einkäufe landen hier von selbst – oder trag ein, was du da hast. Der Plan nutzt es zuerst, und die Einkaufsliste kauft es nicht doppelt.</span><div style="margin-top:16px">${add}</div></div>`;
+    }
+    const q = fold(this._stockQuery.trim());
+    const shown = q ? items.filter((i) => fold(`${i.name} ${i.note || ""} ${i.product?.title || ""}`).includes(q)) : items;
+    const row = (i) => {
+      const title = i.product?.title && !fold(i.product.title).includes(fold(i.name)) ? i.product.title : "";
+      const sub = [this._stockChip(i), title ? esc(title) : "", i.note ? esc(i.note) : ""].filter(Boolean).join(" ");
+      return `<div class="vrow">
+        <button class="vtxt" data-action="stock-edit" data-id="${esc(i.id)}" title="Bearbeiten"><div class="vname">${esc(i.name)}</div>${sub ? `<div class="vsub">${sub}</div>` : ""}</button>
+        <span class="qstep" role="group" aria-label="Menge ${esc(i.name)}"><button class="qb" data-action="stock-step" data-id="${esc(i.id)}" data-dir="-1" aria-label="Weniger ${esc(i.name)}">−</button><button class="qv" data-action="stock-edit" data-id="${esc(i.id)}" title="Menge ändern">${esc(i.amount_text)}</button><button class="qb" data-action="stock-step" data-id="${esc(i.id)}" data-dir="1" aria-label="Mehr ${esc(i.name)}">+</button></span>
+        <button class="vempty" data-action="stock-empty" data-id="${esc(i.id)}" title="Aufgebraucht – aus dem Vorrat nehmen">leer</button>
+      </div>`;
+    };
+    const groups = (inv.locations || [])
+      .map((loc) => ({ loc, list: shown.filter((i) => i.location === loc.id) }))
+      .filter((g) => g.list.length)
+      .map(({ loc, list }) => {
+        const closed = !q && this._stockClosed.has(loc.id);
+        const soon = list.filter((i) => i.state !== "ok").length;
+        return `<div class="card stockloc ${closed ? "closed" : ""}"><button class="slhead" data-action="stock-toggle" data-loc="${esc(loc.id)}" aria-expanded="${closed ? "false" : "true"}">${loc.emoji} ${esc(loc.label)} <span class="meta">${list.length}</span>${soon ? `<span class="bdg warn">⏳ ${soon}</span>` : ""}<span class="car">▾</span></button>${closed ? "" : list.map(row).join("")}</div>`;
+      })
+      .join("");
+    return `<div class="stockbar"><input type="search" placeholder="Im Vorrat suchen …" aria-label="Im Vorrat suchen" data-input="stockq" data-focuskey="stockq" value="${esc(this._stockQuery)}" autocomplete="off">${add}</div>
+      ${inv.soon ? `<div class="hint" style="margin-bottom:10px">⏳ ${inv.soon === 1 ? "1 Sache muss" : `${inv.soon} Sachen müssen`} bald weg – der Plan schlägt Rezepte dafür zuerst vor.</div>` : ""}
+      ${groups || `<div class="empty" style="padding:28px 16px">Nichts gefunden für „${esc(this._stockQuery.trim())}“.</div>`}`;
+  }
+
+  /** "＋ Vorrat" (id null) or one stock item: what, how much, where, good until. */
+  _openStockItem(id) {
+    const it = id ? (this._data.inventory?.items || []).find((x) => x.id === id) : null;
+    if (id && !it) return;
+    const locations = this._data.inventory?.locations || [];
+    const units = ["", "g", "kg", "ml", "l", "Pck.", "Dose", "Glas", "Becher", "Flasche", "Bund"];
+    if (it && !units.includes(it.unit)) units.push(it.unit);
+    const state = { location: it ? it.location : "", product: null };
+    const locChips = () =>
+      [it ? null : { id: "", label: "Automatisch", emoji: "✨" }, ...locations]
+        .filter(Boolean)
+        .map((l) => `<button type="button" class="chip ${state.location === l.id ? "active" : ""}" data-loc="${esc(l.id)}" aria-pressed="${state.location === l.id}">${l.emoji} ${esc(l.label)}</button>`)
+        .join("");
+    const body = `<div class="stockadd" style="display:flex;flex-direction:column;gap:12px">
+      <div><label class="field">Was?<input class="sname" value="${esc(it?.name || "")}" placeholder="z. B. „2 Dosen Tomaten“ oder „1 kg Reis“" autocomplete="off" autocapitalize="sentences" enterkeyhint="done"></label>${it ? "" : '<div class="sgst" role="listbox"></div>'}</div>
+      <div class="amt">
+        <label class="field">Menge<input class="samount" inputmode="decimal" value="${it ? esc(String(it.amount).replace(".", ",")) : ""}" placeholder="${it ? "" : "z. B. 500"}"></label>
+        <label class="field">Einheit<select class="sunit">${units.map((u) => `<option value="${esc(u)}" ${(it?.unit || "") === u ? "selected" : ""}>${u ? esc(u) : "Stück"}</option>`).join("")}</select></label>
+      </div>
+      <div class="lfield"><span>Wo liegt es?</span><div class="locs" role="group" aria-label="Wo liegt es?">${locChips()}</div></div>
+      <label class="field"><span>Haltbar bis (optional)</span><input type="date" class="sbest" value="${esc(it?.best_before || "")}"></label>
+      <label class="field"><span>Notiz (optional)</span><input class="snote" value="${esc(it?.note || "")}" maxlength="120" autocomplete="off"></label>
+      <div class="ferr" hidden></div>
+    </div>`;
+    const footer = `${it ? '<button class="btn danger sdel">🗑 Entfernen</button>' : ""}<span class="spacer"></span><button class="btn" data-close>Abbrechen</button><button class="btn primary ssave">${it ? "Speichern" : "＋ In den Vorrat"}</button>`;
+    this._showModal(it ? `🏠 ${it.name}` : "🏠 In den Vorrat", body, footer, (root) => {
+      const name = root.querySelector(".sname");
+      const err = root.querySelector(".ferr");
+      const box = root.querySelector(".sgst");
+      root.querySelector(".locs").addEventListener("click", (ev) => {
+        const chip = ev.target.closest("[data-loc]");
+        if (!chip) return;
+        state.location = chip.dataset.loc;
+        root.querySelector(".locs").innerHTML = locChips();
+      });
+      // articles of the product database and the price lists as suggestions – free text works too
+      let seq = 0;
+      let timer = null;
+      const suggest = async () => {
+        const { query } = splitQuantity(name.value);
+        const mine = ++seq;
+        if (!box || (query || "").trim().length < 2) {
+          if (box) box.innerHTML = "";
+          return;
+        }
+        let res;
+        try {
+          res = await this._hass.callWS({ type: `${DOMAIN}/article_search`, query: query.trim(), live: false, scope: "all" });
+        } catch (e) {
+          return;
+        }
+        if (mine !== seq || !box.isConnected) return;
+        const seen = new Set();
+        const hits = (res?.results || []).filter((r) => r.title && !seen.has(fold(r.title)) && seen.add(fold(r.title))).slice(0, 4);
+        box.innerHTML = hits.map((r, i) => `<button type="button" role="option" data-hit="${i}"><span class="sthumb">${this._img(r.image, r.source === "product" ? "📦" : "🛒")}</span><span>${esc(r.title)}</span>${r.pack ? `<span class="meta">${esc(r.pack)}</span>` : ""}</button>`).join("");
+        box._hits = hits;
+      };
+      if (box) {
+        name.addEventListener("input", () => {
+          state.product = null;
+          clearTimeout(timer);
+          timer = setTimeout(suggest, 250);
+        });
+        box.addEventListener("click", (ev) => {
+          const hit = box._hits?.[Number(ev.target.closest("[data-hit]")?.dataset.hit)];
+          if (!hit) return;
+          const { prefix } = splitQuantity(name.value);
+          state.product = hit.product_id && hit.source === "product" ? hit.product_id : null;
+          name.value = `${prefix || ""}${splitQuantity(hit.title).query || hit.title}`.trim();
+          seq += 1;
+          box.innerHTML = "";
+        });
+      }
+      const save = async () => {
+        const text = name.value.trim();
+        if (!text) {
+          err.textContent = "Bitte eintragen, was im Vorrat liegt.";
+          err.hidden = false;
+          return name.focus();
+        }
+        const amountText = root.querySelector(".samount").value.trim().replace(",", ".");
+        const amount = amountText ? Number(amountText) : null;
+        if (amountText && (!Number.isFinite(amount) || amount < 0)) {
+          err.textContent = "Die Menge ist keine Zahl.";
+          err.hidden = false;
+          return;
+        }
+        const data = it ? { item: it.id, name: text } : { item: text };
+        if (amount != null) Object.assign(data, { amount, unit: root.querySelector(".sunit").value });
+        if (state.location) data.location = state.location;
+        const best = root.querySelector(".sbest").value;
+        if (best || it?.best_before) data.best_before = best || null;
+        const note = root.querySelector(".snote").value.trim();
+        if (note || it?.note) data.note = note;
+        if (!it && state.product) data.product_id = state.product;
+        try {
+          const res = await this._service(it ? "inventory_update" : "inventory_add", data, true);
+          this._closeModal();
+          const view = res?.item;
+          this._toast(res?.removed ? `🏠 ${it.name} ist aus dem Vorrat` : it ? `🏠 ${view?.text || text} gespeichert` : `🏠 ${view?.text || text} liegt jetzt im Vorrat${view?.location_label ? ` (${view.location_label})` : ""}`);
+        } catch (e) {
+          err.textContent = errText(e);
+          err.hidden = false;
+        }
+      };
+      root.querySelector(".ssave").addEventListener("click", save);
+      name.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") save();
+      });
+      root.querySelector(".sdel")?.addEventListener("click", async () => {
+        this._closeModal();
+        await this._stockEmpty(it);
+      });
+      if (!it && window.innerWidth >= 600) name.focus();
+    });
   }
 
   /* ------------------------------------------------------------ article search ("Artikel hinzufügen") */
@@ -2753,6 +3111,7 @@ class EssensplanerPanel extends HTMLElement {
       if (field && !field.value) field.value = typed;
       throw err;
     }
+    if (this._mergedToast(res)) return;
     // where and for how much it was put on the list (it may have gone to another store)
     const item = res?.item || {};
     const label = item.store_label || r.store_label || (r.retailer ? this._retailerName(r.retailer) : "");
@@ -2820,6 +3179,9 @@ class EssensplanerPanel extends HTMLElement {
         this._renderSuggest();
       }
       this._scheduleSuggest();
+    } else if (kind === "stockq") {
+      this._stockQuery = t.value;
+      this._renderContent();
     } else if (kind === "price-filter") {
       this._priceQuery = t.value;
       this._priceLimit = 50;
@@ -3024,7 +3386,7 @@ class EssensplanerPanel extends HTMLElement {
         this._addText = "";
         this._suggestSeq += 1;
         this._closeSuggest();
-        await this._todo("add_item", { item: value });
+        this._mergedToast(await this._service("add_shopping_item", { item: value }, true));
         break;
       }
       case "hide-storehint":
@@ -3145,6 +3507,69 @@ class EssensplanerPanel extends HTMLElement {
       case "refresh-source":
         await this._refreshSource(el, d.source);
         break;
+      case "shop-view":
+        this._shopView = d.view === "stock" ? "stock" : "list";
+        this._renderContent();
+        break;
+      case "instock-toggle":
+        this._inStockOpen = !this._inStockOpen;
+        this._renderContent();
+        break;
+      case "stock-buy": {
+        const c = (this._data.shopping_stock || []).find((x) => x.key === d.key);
+        if (!c) break;
+        await this._service("add_shopping_item", { item: c.summary }, true);
+        this._toast(`🛒 ${c.summary} steht jetzt auf der Einkaufsliste`);
+        break;
+      }
+      case "qty-open":
+        // phones: the − / + of this row; wider screens show it always – there the count is typed
+        if (window.innerWidth > 600) return this._action("qty-edit", el);
+        this._qtyOpen = this._qtyOpen === d.uid ? null : d.uid;
+        this._renderContent();
+        break;
+      case "qty-step": {
+        const item = (this._data.shopping || []).find((i) => i.uid === d.uid);
+        if (item) await this._setCount(item, (item.qty?.count || 1) + Number(d.step || 0));
+        break;
+      }
+      case "qty-edit": {
+        const item = (this._data.shopping || []).find((i) => i.uid === d.uid);
+        if (!item) break;
+        const typed = prompt(`Wie oft kaufen? – ${item.qty?.label || item.qty?.name || item.summary}`, String(item.qty?.count || 1));
+        if (typed == null) break;
+        const count = Math.round(Number(String(typed).replace(",", ".")));
+        if (!Number.isFinite(count) || count < 0) return this._toast("Bitte eine Zahl eingeben.");
+        await this._setCount(item, count);
+        break;
+      }
+      case "rest-plan":
+        await this._planRest(d.id, d.from, d.until);
+        break;
+      case "stock-add":
+        this._openStockItem(null);
+        break;
+      case "stock-edit":
+        this._openStockItem(d.id);
+        break;
+      case "stock-toggle":
+        if (this._stockClosed.has(d.loc)) this._stockClosed.delete(d.loc);
+        else this._stockClosed.add(d.loc);
+        this._renderContent();
+        break;
+      case "stock-step": {
+        const it = (this._data.inventory?.items || []).find((x) => x.id === d.id);
+        if (!it) break;
+        const amount = Math.round(((it.amount || 0) + Number(d.dir || 1) * (it.step || 1)) * 100) / 100;
+        if (amount <= 0) await this._stockEmpty(it);
+        else await this._service("inventory_update", { item: it.id, amount });
+        break;
+      }
+      case "stock-empty": {
+        const it = (this._data.inventory?.items || []).find((x) => x.id === d.id);
+        if (it) await this._stockEmpty(it);
+        break;
+      }
       case "delete-item":
         await this._todo("remove_item", { item: d.uid });
         break;
@@ -3279,6 +3704,7 @@ class EssensplanerPanel extends HTMLElement {
         }
         // with stores: the item is put at the offer's branch with the offer price and pack
         const res = await this._service("add_shopping_item", { item: o.title, offer_id: o.id }, true);
+        if (this._mergedToast(res)) break;
         const item = res?.item || {};
         const cost = item.price;
         const price = cost != null ? ` für ${cost === o.price ? "" : "≈ "}${eur(cost)}` : "";
@@ -3612,6 +4038,7 @@ class EssensplanerPanel extends HTMLElement {
       <div class="meta" style="font-size:14px">${[entry.servings ? `👥 ${entry.servings} Portionen` : "", recipe?.total_time && !lo ? `⏱ ${recipe.total_time} min` : "", entry.cooked ? "✅ gekocht" : ""].filter(Boolean).join(" · ")}</div>
       ${entry.note ? `<div>📝 ${esc(entry.note)}</div>` : ""}
       ${!recipe && !lo ? `<div class="hint">Freitext ohne Rezept – Zutaten landen nicht auf der Einkaufsliste.</div>` : ""}
+      ${entry.cooked ? "" : this._packHintHtml(date, meal)}
       ${leftoverSec}
       ${extrasSec}
       ${recipe && isDrinkRecipe(recipe) ? "" : `<div class="section drinksec"><h4>🥤 Getränke dazu</h4><div class="dchips"></div><div class="dadd"></div></div>`}
@@ -3639,6 +4066,12 @@ class EssensplanerPanel extends HTMLElement {
     };
     this._showModal(entryTitle(entry, date), body, footer, (root) => {
       this._entryDrinks(root, date, meal, entry);
+      root.querySelector(".packhint")?.addEventListener("click", (ev) => {
+        const chip = ev.target.closest("[data-rest]");
+        if (!chip) return;
+        this._closeModal();
+        this._planRest(chip.dataset.rest, chip.dataset.from, chip.dataset.until).catch(() => {});
+      });
       root.querySelector(".remove").addEventListener("click", async () => {
         const res = await this._service("remove_meal", { date, meal }, true);
         this._unlinkedToast((res?.removed || []).flatMap((v) => v.leftovers_unlinked || []));
@@ -5506,6 +5939,7 @@ class EssensplanerPanel extends HTMLElement {
     el.disabled = true;
     try {
       const res = await this._service("add_shopping_item", data, true);
+      if (this._mergedToast(res)) return;
       const item = res?.item || {};
       const cost = item.price;
       const price = cost != null ? ` für ${cost === o.price ? "" : "≈ "}${eur(cost)}` : "";
@@ -5730,6 +6164,7 @@ class EssensplanerPanel extends HTMLElement {
     try {
       const res = await this._service("add_shopping_item", { item: p.title || p.product || "", product_id: p.id }, true);
       const item = res?.item || {};
+      if (this._mergedToast(res)) return item;
       const cost = item.price;
       const label = item.store_label || p.store || "";
       this._toast(`🛒 ${item.summary || p.title}${cost != null ? ` für ${eur(cost)}` : ""}${label ? ` bei ${label}` : ""} auf die Einkaufsliste gesetzt`);
@@ -7836,7 +8271,11 @@ class EssensplanerPanel extends HTMLElement {
       case "cooked":
       case "voice":
       case "sidebar":
-        text = onOff({ season: "season_aware", cooked: "auto_mark_cooked", voice: "register_intents", sidebar: "show_panel" }[id]);
+      case "packs":
+        text = onOff({ season: "season_aware", cooked: "auto_mark_cooked", voice: "register_intents", sidebar: "show_panel", packs: "whole_packs" }[id]);
+        break;
+      case "stock":
+        text = v.stock_from_shopping && v.stock_from_cooking ? "An" : v.stock_from_shopping ? "Nur Einkäufe" : v.stock_from_cooking ? "Nur Gekochtes" : "Aus";
         break;
       case "drinks":
         text = v.drinks_alcohol ? "Mit Alkohol" : "Nur alkoholfrei";
@@ -9235,6 +9674,7 @@ class EssensplanerPanel extends HTMLElement {
       <div class="cook-main">
         <aside class="card cook-ing ${cook.ingOpen ? "open" : ""}">
           <h4>Zutaten <span class="meta">(${(r.ingredient_lines || []).length})</span></h4>
+          ${((cook.ctx?.date && this._data.pack_hints?.[`${cook.ctx.date}|${cook.ctx.meal}`]?.whole) || []).map((t) => `<div class="packtip">💡 ${esc(t)}</div>`).join("")}
           ${(r.ingredient_lines || []).map((l, i) => `<label class="${cook.checked.has(i) ? "done" : ""}"><input type="checkbox" data-ing="${i}" ${cook.checked.has(i) ? "checked" : ""}><span>${esc(l)}</span></label>`).join("") || '<div class="hint">Keine Zutaten hinterlegt.</div>'}
         </aside>
         <section class="cook-step">

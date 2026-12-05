@@ -21,6 +21,7 @@ from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.service import async_register_admin_service
 import voluptuous as vol
 
+from . import inventory
 from .aldi import SOURCE_ALDI, async_find_aldi_stores, async_refresh_aldi_prices
 from .branches import RADIUS_KM_RANGE, ROUTE_RADIUS_RANGE, async_find_branches
 from .catalog import catalog_plan, leaflets_view, marktguru_paused, pause_marktguru, paused_message
@@ -92,6 +93,11 @@ from .const import (
     SERVICE_IMPORT_RECIPE,
     SERVICE_IMPORT_RECIPES,
     SERVICE_IMPORT_STARTER,
+    SERVICE_INVENTORY_ADD,
+    SERVICE_INVENTORY_CONSUME,
+    SERVICE_INVENTORY_GET,
+    SERVICE_INVENTORY_REMOVE,
+    SERVICE_INVENTORY_UPDATE,
     SERVICE_MARK_COOKED,
     SERVICE_MOVE_MEAL,
     SERVICE_PLAN_LEFTOVER,
@@ -111,6 +117,7 @@ from .const import (
     SERVICE_SEARCH_OFFERS,
     SERVICE_SEARCH_PRODUCTS,
     SERVICE_SET_PRICE,
+    SERVICE_SET_SHOPPING_COUNT,
     SERVICE_SET_SHOPPING_PRODUCT,
     SERVICE_SET_SHOPPING_STORE,
     SERVICE_SHOPPING_LIST,
@@ -288,7 +295,8 @@ COPY_PLAN_SCHEMA = vol.Schema(
 )
 FIND_BY_INGREDIENTS_SCHEMA = vol.Schema(
     {
-        vol.Required(ATTR_INGREDIENTS): vol.Any(cv.string, [cv.string]),
+        # 1.5.1: without ingredients what is in stock (inventory.names())
+        vol.Optional(ATTR_INGREDIENTS): vol.Any(cv.string, [cv.string]),
         vol.Optional(ATTR_COUNT, default=5): vol.All(vol.Coerce(int), vol.Range(min=1, max=50)),
         vol.Optional(ATTR_MEAL): cv.string,
     }
@@ -401,6 +409,45 @@ SET_SHOPPING_PRODUCT_SCHEMA = vol.Schema(
         vol.Required("item"): cv.string,
         vol.Optional("product_id"): vol.Any(None, cv.string),
         vol.Optional("remember", default="none"): vol.In(["none", "pick", "favorite"]),
+    }
+)
+# 1.5.1: how many of a shopping item are bought; the stock at home (inventory.py)
+SET_SHOPPING_COUNT_SCHEMA = vol.Schema(
+    {
+        vol.Required("item"): cv.string,
+        vol.Optional("count"): vol.Any(None, vol.All(vol.Coerce(int), vol.Range(min=0, max=99))),
+    }
+)
+_STOCK_AMOUNT = vol.All(vol.Coerce(float), vol.Range(min=0, max=100000))
+INVENTORY_GET_SCHEMA = vol.Schema({vol.Optional("item"): cv.string})
+INVENTORY_ADD_SCHEMA = vol.Schema(
+    {
+        vol.Optional("item"): cv.string,
+        vol.Optional("amount"): _STOCK_AMOUNT,
+        vol.Optional("unit"): cv.string,
+        vol.Optional("product_id"): cv.string,
+        vol.Optional("location"): cv.string,
+        vol.Optional("best_before"): vol.Any(None, cv.string),
+        vol.Optional("note"): cv.string,
+    }
+)
+INVENTORY_UPDATE_SCHEMA = vol.Schema(
+    {
+        vol.Required("item"): cv.string,
+        vol.Optional("name"): cv.string,
+        vol.Optional("amount"): _STOCK_AMOUNT,
+        vol.Optional("unit"): cv.string,
+        vol.Optional("location"): cv.string,
+        vol.Optional("best_before"): vol.Any(None, cv.string),
+        vol.Optional("note"): cv.string,
+    }
+)
+INVENTORY_REMOVE_SCHEMA = vol.Schema({vol.Required("item"): cv.string})
+INVENTORY_CONSUME_SCHEMA = vol.Schema(
+    {
+        vol.Required("ingredient"): cv.string,
+        vol.Optional("amount"): _STOCK_AMOUNT,
+        vol.Optional("unit"): cv.string,
     }
 )
 GET_COSTS_SCHEMA = vol.Schema(
@@ -756,9 +803,15 @@ async def async_sync_shopping(
 
     added = 0
     for item in items:
-        if item.get("status") == "completed" or fold(item["summary"]) in existing:
+        # 1.5.1: with the count ("2 × Spaghetti 500 g")
+        text = item.get("text") or item["summary"]
+        if (
+            item.get("status") == "completed"
+            or fold(text) in existing
+            or fold(item["summary"]) in existing
+        ):
             continue
-        data: dict[str, Any] = {"entity_id": entity_id, "item": item["summary"]}
+        data: dict[str, Any] = {"entity_id": entity_id, "item": text}
         if supports_description and item.get("description"):
             data["description"] = item["description"]
         try:
@@ -1015,10 +1068,15 @@ def async_setup_services(hass: HomeAssistant) -> None:
     async def find_by_ingredients(call: ServiceCall) -> ServiceResponse:
         manager = get_manager(hass)
         meal = resolve_meal(manager, call.data.get(ATTR_MEAL), None, default=False)
+        wanted = split_list(call.data.get(ATTR_INGREDIENTS))
+        if wanted:
+            return {"recipes": manager.find_by_ingredients(wanted, call.data[ATTR_COUNT], meal)}
+        # 1.5.1 "Was kann ich kochen?": with what is in stock
+        stock = inventory.names(manager)
         return {
-            "recipes": manager.find_by_ingredients(
-                split_list(call.data[ATTR_INGREDIENTS]), call.data[ATTR_COUNT], meal
-            )
+            "recipes": manager.find_by_ingredients(stock, call.data[ATTR_COUNT], meal),
+            "ingredients": stock,
+            "from_stock": True,
         }
 
     async def get_shopping_list(call: ServiceCall) -> ServiceResponse:
@@ -1049,7 +1107,50 @@ def async_setup_services(hass: HomeAssistant) -> None:
             offer_id=call.data.get("offer_id"),
             product_id=call.data.get("product_id"),
         )
-        return {"item": item}
+        # 1.5.1: merged – the article was on the list already and got one more
+        return {"item": manager.shopping_view(item), "merged": manager.last_add_merged}
+
+    async def set_shopping_count(call: ServiceCall) -> ServiceResponse:
+        manager = get_manager(hass)
+        item = manager.find_shopping_item(call.data["item"])
+        item = manager.shopping_set_count(item["uid"], call.data.get("count"))
+        return {"item": manager.shopping_view(item), "stores": manager.stores_summary()}
+
+    async def inventory_get(call: ServiceCall) -> ServiceResponse:
+        return inventory.overview(get_manager(hass), call.data.get("item"))
+
+    async def inventory_add(call: ServiceCall) -> ServiceResponse:
+        manager = get_manager(hass)
+        item = inventory.add(
+            manager,
+            call.data.get("item"),
+            amount=call.data.get("amount"),
+            unit=call.data.get("unit"),
+            product_id=call.data.get("product_id"),
+            location=call.data.get("location"),
+            best_before=call.data.get("best_before"),
+            note=call.data.get("note"),
+        )
+        return {"item": inventory.item_view(manager, item)}
+
+    async def inventory_update(call: ServiceCall) -> ServiceResponse:
+        manager = get_manager(hass)
+        changes = {key: value for key, value in call.data.items() if key != "item"}
+        item = inventory.update(manager, call.data["item"], changes)
+        return {"item": inventory.item_view(manager, item), "removed": bool(item.get("removed"))}
+
+    async def inventory_remove(call: ServiceCall) -> ServiceResponse:
+        manager = get_manager(hass)
+        item = inventory.remove(manager, call.data["item"])
+        return {"removed": inventory.item_view(manager, item)}
+
+    async def inventory_consume(call: ServiceCall) -> ServiceResponse:
+        return inventory.consume(
+            get_manager(hass),
+            call.data["ingredient"],
+            call.data.get("amount"),
+            call.data.get("unit"),
+        )
 
     async def set_shopping_product(call: ServiceCall) -> ServiceResponse:
         manager = get_manager(hass)
@@ -1470,6 +1571,12 @@ def async_setup_services(hass: HomeAssistant) -> None:
         (SERVICE_SEARCH_PRODUCTS, search_products, SEARCH_PRODUCTS_SCHEMA),
         (SERVICE_SAVE_PRODUCT, save_product, SAVE_PRODUCT_SCHEMA),
         (SERVICE_SET_SHOPPING_PRODUCT, set_shopping_product, SET_SHOPPING_PRODUCT_SCHEMA),
+        (SERVICE_SET_SHOPPING_COUNT, set_shopping_count, SET_SHOPPING_COUNT_SCHEMA),
+        (SERVICE_INVENTORY_GET, inventory_get, INVENTORY_GET_SCHEMA),
+        (SERVICE_INVENTORY_ADD, inventory_add, INVENTORY_ADD_SCHEMA),
+        (SERVICE_INVENTORY_UPDATE, inventory_update, INVENTORY_UPDATE_SCHEMA),
+        (SERVICE_INVENTORY_REMOVE, inventory_remove, INVENTORY_REMOVE_SCHEMA),
+        (SERVICE_INVENTORY_CONSUME, inventory_consume, INVENTORY_CONSUME_SCHEMA),
         (SERVICE_GET_LEAFLETS, get_leaflets, GET_LEAFLETS_SCHEMA),
         (SERVICE_SORT_WITH_AI, sort_with_ai, SORT_WITH_AI_SCHEMA),
         (SERVICE_SAVE_OCCASION, save_occasion_service, SAVE_OCCASION_SCHEMA),

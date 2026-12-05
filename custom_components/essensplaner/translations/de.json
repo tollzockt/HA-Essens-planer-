@@ -248,6 +248,24 @@
     "shopping_item_not_found": {
       "message": "Eintrag auf der Einkaufsliste nicht gefunden."
     },
+    "inventory_item_not_found": {
+      "message": "„{name}“ ist nicht im Vorrat."
+    },
+    "inventory_name_required": {
+      "message": "Was soll in den Vorrat? Bitte einen Namen angeben."
+    },
+    "inventory_amount_invalid": {
+      "message": "Die Menge muss größer als 0 sein."
+    },
+    "inventory_location_invalid": {
+      "message": "Unbekannter Lagerort „{location}“ – möglich sind Vorratsraum, Kühlschrank, Gefrierschrank und Sonstiges."
+    },
+    "inventory_date_invalid": {
+      "message": "„{date}“ ist kein gültiges Datum (z. B. 2026-12-24 oder 24.12.)."
+    },
+    "inventory_full": {
+      "message": "Der Vorrat ist voll ({count} Einträge) – bitte erst etwas entfernen."
+    },
     "meal_not_planned": {
       "message": "Am {date} ist zu dieser Mahlzeit nichts geplant."
     },
@@ -920,7 +938,7 @@
       "fields": {
         "ingredients": {
           "name": "Zutaten",
-          "description": "Was du da hast, z. B. „Hähnchen, Reis, Paprika“."
+          "description": "Was du da hast, z. B. „Hähnchen, Reis, Paprika“. Leer: was im Vorrat ist."
         },
         "count": {
           "name": "Anzahl",
@@ -1499,6 +1517,126 @@
         "remember": {
           "name": "Merken",
           "description": "Die Wahl merken: gar nicht, als gewähltes Produkt oder als ⭐ Lieblingsprodukt der Zutat (bindet den Laden)."
+        }
+      }
+    },
+    "set_shopping_count": {
+      "name": "Anzahl eines Artikels setzen",
+      "description": "Legt fest, wie oft ein Artikel der Einkaufsliste gekauft wird (z. B. 2 Packungen) – der Preis rechnet mit.",
+      "fields": {
+        "item": {
+          "name": "Artikel",
+          "description": "Artikel der Einkaufsliste (Name oder UID), z. B. „Spaghetti“."
+        },
+        "count": {
+          "name": "Anzahl",
+          "description": "Wie viele Packungen oder Stück; leer oder 0: wieder so viele, wie die Rezepte brauchen."
+        }
+      }
+    },
+    "inventory_get": {
+      "name": "Vorrat abrufen",
+      "description": "Gibt zurück, was im Vorrat ist – nach Lagerort und mit dem, was bald weg muss.",
+      "fields": {
+        "item": {
+          "name": "Zutat",
+          "description": "Optional: nur diese Zutat, z. B. „Reis“."
+        }
+      }
+    },
+    "inventory_add": {
+      "name": "In den Vorrat legen",
+      "description": "Legt etwas in den Vorrat (Vorratsraum, Kühlschrank, Gefrierschrank) – gleiche Einträge werden zusammengezählt.",
+      "fields": {
+        "item": {
+          "name": "Was",
+          "description": "Was in den Vorrat kommt, optional mit Menge, z. B. „2 Dosen Tomaten“ oder „1 kg Reis“."
+        },
+        "amount": {
+          "name": "Menge",
+          "description": "Optional: Menge (sonst aus dem Text, sonst 1)."
+        },
+        "unit": {
+          "name": "Einheit",
+          "description": "Optional: Einheit zur Menge, z. B. g, kg, ml, l, Dose oder Pck."
+        },
+        "product_id": {
+          "name": "Produkt",
+          "description": "Optional: ID eines Produkts der Artikel-Datenbank – ohne Menge eine Packung davon."
+        },
+        "location": {
+          "name": "Lagerort",
+          "description": "Optional: Vorratsraum, Kühlschrank, Gefrierschrank oder Sonstiges (sonst nach Art der Ware)."
+        },
+        "best_before": {
+          "name": "Haltbar bis",
+          "description": "Optional: Mindesthaltbarkeitsdatum, z. B. 2026-12-24."
+        },
+        "note": {
+          "name": "Notiz",
+          "description": "Optional: Notiz zum Eintrag."
+        }
+      }
+    },
+    "inventory_update": {
+      "name": "Vorrat ändern",
+      "description": "Ändert einen Eintrag im Vorrat: Menge, Lagerort, Haltbarkeit, Name oder Notiz. Die Menge 0 entfernt ihn.",
+      "fields": {
+        "item": {
+          "name": "Eintrag",
+          "description": "Eintrag im Vorrat (Name oder ID), z. B. „Reis“."
+        },
+        "name": {
+          "name": "Name",
+          "description": "Optional: neuer Name."
+        },
+        "amount": {
+          "name": "Menge",
+          "description": "Optional: neue Menge; 0 entfernt den Eintrag."
+        },
+        "unit": {
+          "name": "Einheit",
+          "description": "Optional: Einheit zur Menge, z. B. g, kg, ml, l, Dose oder Pck."
+        },
+        "location": {
+          "name": "Lagerort",
+          "description": "Optional: Vorratsraum, Kühlschrank, Gefrierschrank oder Sonstiges."
+        },
+        "best_before": {
+          "name": "Haltbar bis",
+          "description": "Optional: Mindesthaltbarkeitsdatum, z. B. 2026-12-24; leer: kein Datum."
+        },
+        "note": {
+          "name": "Notiz",
+          "description": "Optional: Notiz zum Eintrag."
+        }
+      }
+    },
+    "inventory_remove": {
+      "name": "Aus dem Vorrat entfernen",
+      "description": "Entfernt einen Eintrag aus dem Vorrat (ist leer).",
+      "fields": {
+        "item": {
+          "name": "Eintrag",
+          "description": "Eintrag im Vorrat (Name oder ID), z. B. „Milch“."
+        }
+      }
+    },
+    "inventory_consume": {
+      "name": "Vom Vorrat verbrauchen",
+      "description": "Zieht eine Zutat vom Vorrat ab – eine Menge oder (ohne Menge) alles davon. Nie unter null.",
+      "fields": {
+        "ingredient": {
+          "name": "Zutat",
+          "description": "Zutat, optional mit Menge, z. B. „200 g Reis“ oder „Milch“."
+        },
+        "amount": {
+          "name": "Menge",
+          "description": "Optional: Menge (sonst aus dem Text, sonst alles)."
+        },
+        "unit": {
+          "name": "Einheit",
+          "description": "Optional: Einheit zur Menge, z. B. g, ml oder Dose."
         }
       }
     },

@@ -721,6 +721,11 @@ def suggest_reasons(
     if cost["on_offer"]:
         offers = ", ".join(o["ingredient"] for o in cost["on_offer"][:2])
         reasons.append(f"🏷️ Angebot: {offers}")
+    # 1.5.1: it uses up an opened pack of fresh food / what is in stock
+    from . import inventory, packs
+
+    reasons.extend(packs.reasons(manager, recipe, day, servings, meal))
+    reasons.extend(inventory.reasons(manager, recipe, day, servings, meal))
     if slow := manager.time_reason(recipe, day, meal):
         reasons.append(slow)
     return reasons
@@ -804,6 +809,8 @@ AI_INSTRUCTIONS = (
     "5. Beachte 'profile' (Ernährung, Allergien, Geräte, Lieblingsküchen und -aromen) und "
     "je Tag 'max_minutes' (höchstens so lange Zubereitungszeit 'minutes'); an Tagen mit "
     "'no_cooking' nur Frühstück und Snacks planen.\n"
+    "6. Verbrauche angebrochene frische Packungen ('open_rests', bis 'use_until') und Vorräte "
+    "('stock', zuerst die mit 'use_soon'), wenn ein Rezept aus 'candidates' dazu passt.\n"
     'Antworte nur mit JSON: {"plan": [{"date": "JJJJ-MM-TT", "meal": "<id aus meals>", '
     '"id": "<rezept-id>", "reason": "höchstens 10 Wörter"}], "order": ["<id>", …], '
     '"notes": "ein Satz zur Woche"} – "order" sind die übrigen passenden Rezepte, das '
@@ -959,6 +966,13 @@ def ai_payload(
         # 1.5.1: preferences only (no personal data)
         "profile": summary_texts(manager.profile),
     }
+    # 1.5.1: opened packs of fresh food and the stock at home (ingredients only)
+    from . import inventory, packs
+
+    if rests := packs.open_rests(manager, start, days):
+        payload["open_rests"] = rests
+    if stock := inventory.soon_for_ai(manager, around):
+        payload["stock"] = stock
     if manager.weekly_budget:
         week = manager.week_overview(around)
         payload["budget"] = {
