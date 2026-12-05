@@ -1249,6 +1249,18 @@ def profile_from_options(
     )
 
 
+# somebody who does not like olives still eats what is fried in olive oil
+_NOT_MEANT = {"oliven": "olivenoel", "olive": "olivenoel"}
+
+
+def _contains(key: str, name: str) -> bool:
+    """The folded word in an ingredient name (not "Oliven" in "Olivenöl")."""
+    text = fold(name)
+    if key in _NOT_MEANT:
+        text = text.replace(_NOT_MEANT[key], " ")
+    return key in text
+
+
 def excluded_hits(recipe: Mapping[str, Any], excluded: Iterable[str]) -> list[str]:
     """The excluded tags or ingredients ("Pilze", "Fisch") a recipe has (the rule of 1.0:
     a tag, or an ingredient that is or contains the word)."""
@@ -1265,7 +1277,7 @@ def excluded_hits(recipe: Mapping[str, Any], excluded: Iterable[str]) -> list[st
         key = fold(item)
         if not key:
             continue
-        if key in tags or any(is_pantry_item(n, [item]) or key in fold(n) for n in names):
+        if key in tags or any(is_pantry_item(n, [item]) or _contains(key, n) for n in names):
             hits.append(item)
     return hits
 

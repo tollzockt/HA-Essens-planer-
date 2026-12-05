@@ -686,3 +686,15 @@ async def test_ai_task_answering_like_a_cloud_model(
             "configured": False,
         },
     ]
+
+
+def test_olives_are_not_olive_oil() -> None:
+    """Somebody who does not like olives still gets what is fried in olive oil."""
+    from custom_components.essensplaner.profile import excluded_hits
+
+    fried = {"name": "Nudelpfanne", "ingredients": [{"name": "Olivenöl"}, {"name": "Nudeln"}]}
+    salad = {"name": "Salat", "ingredients": [{"name": "schwarze Oliven"}, {"name": "Olivenöl"}]}
+    assert excluded_hits(fried, ["Oliven"]) == []
+    assert excluded_hits(fried, ["Olive"]) == []
+    assert excluded_hits(fried, ["Olivenöl"]) == ["Olivenöl"]
+    assert excluded_hits(salad, ["Oliven"]) == ["Oliven"]

@@ -385,7 +385,7 @@ const AI_ADD_URL = "/config/integrations/dashboard/add?domain=";
 const SETTING_INFO = {
   p_flavors: ["Lieblingsaromen", "Gerichte mit diesen Aromen kommen etwas öfter dran – ein Wunsch, kein Filter. Mögen es mehrere am Tisch, zählt es mehr."],
   p_cuisines: ["Lieblingsküchen", "Gerichte dieser Küchen kommen bei Vorschlägen und im Auto-Plan öfter dran – die anderen bleiben dabei. Nichts gewählt = alles gleich gern."],
-  p_dislikes: ["Das mag ich nicht", "Solange die Person mitisst, meiden Vorschläge und Auto-Plan Rezepte mit diesen Zutaten oder Tags, z. B. „Pilze“, „Kokos“, „Fisch“. Am Rezept steht dann, wer es nicht mag."],
+  p_dislikes: ["Das schmeckt nicht", "Solange die Person mitisst, meiden Vorschläge und Auto-Plan Rezepte mit diesen Zutaten oder Tags, z. B. „Pilze“, „Kokos“, „Fisch“. Am Rezept steht dann, wer es nicht mag."],
   p_favorites: ["Lieblingsessen", "Gerichte oder Lebensmittel, z. B. „Lasagne“, „Pizza“, „Käse“. Passende Rezepte kommen deutlich öfter dran und bekommen ein ⭐."],
   p_diet: ["Ernährung", "Am Tisch zählt die strengste Ernährung aller, die mitessen: Isst jemand vegetarisch, wird vegetarisch geplant."],
   p_allergies: ["Allergien & Unverträglichkeiten", "Rezepte mit diesen Zutaten werden nie automatisch geplant oder vorgeschlagen, solange die Person mitisst. Erkannt wird über die Zutatenliste – bei Fertigprodukten bitte selbst auf die Packung schauen."],
@@ -912,23 +912,26 @@ const STYLE = `
   .srow .sval.warn { color: var(--ep-orange); }
   .srow .schev { flex: none; width: 16px; text-align: center; font-size: 22px; line-height: 1; color: var(--ep-secondary-text); }
   .srow .schev.on { color: var(--ep-primary); font-size: 18px; font-weight: 700; }
-  .srow.prow { cursor: default; gap: 8px; padding-right: 6px; }
-  .srow.prow:hover { background: none; }
-  .prow .pmain { display: flex; align-items: center; gap: 12px; flex: 1 1 0; min-width: 0; min-height: 44px; padding: 2px 0; background: none; border: none; color: inherit; font: inherit; text-align: left; border-radius: 10px; }
-  .prow button.pmain { cursor: pointer; }
-  .prow button.pmain:focus-visible { outline: 2px solid var(--ep-primary); outline-offset: 2px; }
-  .prow .pav { flex: none; width: 34px; height: 34px; border-radius: 50%; background: var(--ep-accent-bg); color: var(--ep-primary); font-size: 15px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
-  .prow.out .pmain { opacity: .55; }
-  .prow .pinfo { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
-  .prow .pname { font-size: 15px; line-height: 1.3; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; overflow-wrap: anywhere; }
-  .prow .psum { font-size: 12.5px; color: var(--ep-secondary-text); line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
-  .prow .pswitch { flex: none; font-size: 12.5px; min-height: 44px; gap: 5px; color: var(--ep-secondary-text); }
-  .prow .pswitch input { width: 20px; height: 20px; }
-  .prow .pchev { flex: none; width: 16px; text-align: center; font-size: 22px; line-height: 1; color: var(--ep-secondary-text); }
+  .srow.tprow { cursor: default; gap: 8px; padding-right: 12px; }
+  .srow.tprow:hover { background: none; }
+  .tprow .pmain { display: flex; align-items: center; gap: 12px; flex: 1 1 0; min-width: 0; min-height: 44px; padding: 2px 0; background: none; border: none; color: inherit; font: inherit; text-align: left; border-radius: 10px; }
+  .tprow button.pmain { cursor: pointer; }
+  .tprow button.pmain:focus-visible { outline: 2px solid var(--ep-primary); outline-offset: 2px; }
+  .tprow .pav { flex: none; width: 34px; height: 34px; border-radius: 50%; background: var(--ep-accent-bg); color: var(--ep-primary); font-size: 15px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+  .tprow.out .pmain { opacity: .55; }
+  .tprow .pinfo { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+  .tprow .pname { font-size: 15px; line-height: 1.3; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; overflow-wrap: anywhere; }
+  .tprow .psum { font-size: 12.5px; color: var(--ep-secondary-text); line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+  .tprow .pswitch { flex: none; font-size: 12.5px; min-height: 44px; gap: 5px; color: var(--ep-secondary-text); }
+  .tprow .pswitch input { width: 20px; height: 20px; }
+  .tprow .pchev { flex: none; width: 16px; text-align: center; font-size: 22px; line-height: 1; color: var(--ep-secondary-text); }
   .aiprov .chips { gap: 8px; }
   .aiprov .btn.small { min-height: 36px; }
   .aisteps { font-size: 13.5px; line-height: 1.5; }
-  .aisteps summary { cursor: pointer; font-weight: 500; min-height: 40px; display: flex; align-items: center; gap: 6px; }
+  .aisteps summary { cursor: pointer; font-weight: 500; min-height: 40px; display: flex; align-items: center; gap: 6px; list-style: none; }
+  .aisteps summary::-webkit-details-marker { display: none; }
+  .aisteps summary::before { content: "▸"; color: var(--ep-secondary-text); width: 14px; flex: none; }
+  .aisteps[open] summary::before { content: "▾"; }
   .aisteps ol { margin: 2px 0 8px; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; }
   .bdg.like { background: color-mix(in srgb, #f9a825 24%, transparent); font-size: 11px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
   .chips.likes .chip { background: color-mix(in srgb, #f9a825 24%, transparent); cursor: default; font-size: 12.5px; padding: 4px 11px; }
@@ -8267,7 +8270,7 @@ class EssensplanerPanel extends HTMLElement {
     const summary = x.summary || "Noch kein Geschmack eingetragen";
     const info = `<span class="sico pav" aria-hidden="true">${esc(initial)}</span><span class="pinfo"><span class="pname">${esc(x.name)}${x.me ? ' <span class="bdg">du</span>' : ""}${x.login ? "" : ' <span class="bdg">ohne Anmeldung</span>'}</span><span class="psum">${esc(summary)}</span></span>`;
     const main = admin ? `<button class="pmain" data-pwho="${esc(x.id)}" aria-label="${esc(`Geschmack von ${x.name} bearbeiten: ${summary}`)}">${info}</button>` : `<span class="pmain">${info}</span>`;
-    return `<div class="srow prow ${x.eats ? "" : "out"}">${main}<label class="switch pswitch" title="${x.editable ? "Isst mit: der Geschmack zählt beim Planen" : "Das stellt die Person selbst ein"}"><input type="checkbox" data-peats="${esc(x.id)}" ${x.eats ? "checked" : ""} ${x.editable ? "" : "disabled"} aria-label="${esc(`${x.name} isst mit`)}"><span>isst mit</span></label>${admin ? `<span class="pchev" aria-hidden="true">›</span>` : ""}</div>`;
+    return `<div class="srow tprow ${x.eats ? "" : "out"}">${main}<label class="switch pswitch" title="${x.editable ? "Isst mit: der Geschmack zählt beim Planen" : "Das stellt die Person selbst ein"}"><input type="checkbox" data-peats="${esc(x.id)}" ${x.eats ? "checked" : ""} ${x.editable ? "" : "disabled"} aria-label="${esc(`${x.name} isst mit`)}"><span>isst mit</span></label>${admin ? `<span class="pchev" aria-hidden="true">›</span>` : ""}</div>`;
   }
 
   /** A person opened from the table (admins): the six pages, "isst mit", and for people
@@ -8949,8 +8952,8 @@ class EssensplanerPanel extends HTMLElement {
     const need = (this._receipts === null && !this._receiptsError) || this._receiptsStale;
     if (need && !this._receiptsLoading) this._fetchReceipts();
     const ai = this._aiState();
-    const intro = `<div class="hint">Fotografiere einen Kassenzettel oder füge seinen Text ein: nach deiner Prüfung werden seine Preise die eigenen Preise des Ladens (mit Datum, 🧾 in der Preisliste).${ai.entity ? (ai.available ? ` Fotos liest die KI-Aufgabe ${esc(ai.entity)}.` : ` Die KI-Aufgabe ${esc(ai.entity)} ist gerade nicht erreichbar – Text einfügen geht immer.`) : " Für Fotos braucht es eine KI-Aufgabe – ohne sie fügst du den Text ein (Handy: „Text aus Foto kopieren“)."}</div>`;
-    const actions = `<div class="row" style="margin:0"><button class="btn primary" data-action="receipt-new">🧾 Kassenzettel erfassen</button>${ai.entity ? "" : this._settingsLink("receipts", "⚙️ KI-Aufgabe wählen")}</div>`;
+    const intro = `<div class="hint">Fotografiere einen Kassenzettel oder füge seinen Text ein: nach deiner Prüfung werden seine Preise die eigenen Preise des Ladens (mit Datum, 🧾 in der Preisliste).${ai.entity ? (ai.available ? ` Fotos liest die KI-Aufgabe ${esc(ai.entity)}.` : ` Die KI-Aufgabe ${esc(ai.entity)} ist gerade nicht erreichbar – Text einfügen geht immer.`) : ` Für Fotos braucht es eine KI-Aufgabe${this._isAdmin() ? "" : " (richtet ein Administrator ein)"} – ohne sie fügst du den Text ein (Handy: „Text aus Foto kopieren“).`}</div>`;
+    const actions = `<div class="row" style="margin:0"><button class="btn primary" data-action="receipt-new">🧾 Kassenzettel erfassen</button>${ai.entity || !this._isAdmin() ? "" : this._settingsLink("receipts", "⚙️ KI-Aufgabe wählen")}</div>`;
     let list = "";
     if (this._receiptsError) list = `<div class="notice err">${esc(this._receiptsError)}</div>`;
     else if (!this._receipts) list = `<div class="hint">⏳ Lade Kassenzettel …</div>`;
