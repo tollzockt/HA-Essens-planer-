@@ -623,6 +623,84 @@ async def _record_changes(hass: Any, manager: Any, rec: Recorder) -> None:
     await rec.service("assign_shopping_stores")
 
 
+# 1.5.1: the people at the table. "Alex" is the admin and "Sam" the user without admin
+# rights of the test instance (?user=Sam&admin=0), "Oma" has no login. All made up.
+TASTES = {
+    "Alex": {
+        "cuisines": ["italienisch", "asiatisch"],
+        "flavors": ["scharf", "cremig"],
+        "favorites": ["Lasagne"],
+        "dislikes": ["Rosenkohl"],
+    },
+    "Sam": {
+        "cuisines": ["italienisch"],
+        "flavors": ["mild"],
+        "dislikes": ["Pilze", "Oliven"],
+        "allergies": ["nuesse"],
+        "favorites": ["Pfannkuchen"],
+    },
+    "Oma": {"allergies": ["fisch"], "favorites": ["Rindergulasch"], "dislikes": ["Kürbis"]},
+}
+FAVORITE_DISHES = {"Alex": ["Spaghetti Bolognese"], "Sam": ["Pizza Margherita", "Lasagne"]}
+SAM_RECEIPT = {
+    "store": "Netto",
+    "date": "2026-11-03",
+    "total": 4.07,
+    "items": [
+        {"name": "NATURJOGHURT 500G", "key": "joghurt", "price": 1.19, "amount": 500, "unit": "g"},
+        {"name": "ZWIEBELN 1KG", "key": "zwiebel", "price": 1.29, "amount": 1, "unit": "kg"},
+        {"name": "LAUCH", "key": "lauch", "price": 0.99, "amount": 1, "unit": "Stück"},
+        {"name": "BROETCHEN", "price": 0.60},
+    ],
+}
+
+
+async def _fill_people(hass: Any, manager: Any) -> None:
+    """Tastes of the two test users and of a person without login, a receipt of Sam."""
+    from custom_components.essensplaner.people import (
+        add_person,
+        async_refresh_users,
+        save_person,
+        set_favorite_recipe,
+    )
+    from custom_components.essensplaner.receipts import async_save_receipt
+
+    ids: dict[str, str] = {}
+    users = {}
+    for user in await hass.auth.async_get_users():
+        if user.system_generated:
+            continue
+        name = "Alex" if user.is_admin else "Sam"
+        await hass.auth.async_update_user(user, name=name)
+        ids[name] = user.id
+        users[name] = user
+    await async_refresh_users(manager)
+    ids["Oma"] = add_person(manager, "Oma")
+    recipes = {r.get("name"): rid for rid, r in manager.recipes.items()}
+    for name, taste in TASTES.items():
+        if name in ids:
+            save_person(manager, ids[name], taste)
+    for name, dishes in FAVORITE_DISHES.items():
+        for dish in dishes:
+            if name in ids and dish in recipes:
+                set_favorite_recipe(manager, ids[name], recipes[dish], True)
+    if "Sam" in users:
+        await async_save_receipt(manager, json.loads(json.dumps(SAM_RECEIPT)), users["Sam"])
+    await hass.async_block_till_done()
+
+
+async def _record_people(rec: Recorder) -> None:
+    """The people as the admin sees them and – "<command>@reader" – what differs for a user
+    without admin rights (index.html answers these with ?admin=0; "me@reader": the "me" of
+    essensplaner/data)."""
+    await rec.ws_call("people")
+    for command, params in (("people", {}), ("receipts", {"limit": 50})):
+        msg = await rec._send(rec.reader, command, params)
+        rec.ws_static(f"{command}@reader", msg.get("result") or {}, **params)
+    msg = await rec._send(rec.reader, "data", {})
+    rec.ws_static("me@reader", (msg.get("result") or {}).get("me"))
+
+
 async def test_make_dump(
     hass, hass_ws_client, hass_read_only_access_token, aioclient_mock, freezer
 ) -> None:
@@ -673,7 +751,9 @@ async def test_make_dump(
         hass, await hass_ws_client(hass), await hass_ws_client(hass, hass_read_only_access_token)
     )
     await _fill(hass, manager, rec)
+    await _fill_people(hass, manager)
     await _record(hass, manager, rec)
+    await _record_people(rec)
     await _record_changes(hass, manager, rec)
 
     states = {
