@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Essensplaner – Panel-Harness</title>
+    <style>
+      /* the variables Home Assistant's default theme gives a panel */
+      html {
+        --primary-color: #03a9f4;
+        --accent-color: #ff9800;
+        --text-primary-color: #fff;
+        --primary-background-color: #fafafa;
+        --secondary-background-color: #e5e5e5;
+        --card-background-color: #fff;
+        --primary-text-color: #212121;
+        --secondary-text-color: #727272;
+        --divider-color: rgba(0, 0, 0, 0.12);
+        --error-color: #db4437;
+        --app-header-background-color: #03a9f4;
+        --app-header-text-color: #fff;
+        --input-fill-color: rgba(0, 0, 0, 0.04);
+        --ha-card-border-radius: 12px;
+        --ha-card-border-width: 1px;
+        --ha-card-box-shadow: none;
+        color-scheme: light;
+      }
+      html[data-theme="dark"] {
+        --primary-background-color: #111111;
+        --secondary-background-color: #282828;
+        --card-background-color: #1c1c1c;
+        --primary-text-color: #e1e1e1;
+        --secondary-text-color: #9b9b9b;
+        --divider-color: rgba(225, 225, 225, 0.12);
+        --app-header-background-color: #101e24;
+        --app-header-text-color: #e1e1e1;
+        --input-fill-color: rgba(255, 255, 255, 0.05);
+        color-scheme: dark;
+      }
+      html,
+      body {
+        margin: 0;
+        background: var(--primary-background-color);
+        font-family: Roboto, "Noto Sans", "Segoe UI", sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      body.with-sidebar {
+        display: flex;
+      }
+      .ha-sidebar {
+        display: none;
+      }
+      body.with-sidebar .ha-sidebar {
+        display: block;
+        flex: 0 0 256px;
+        height: 100vh;
+        position: sticky;
+        top: 0;
+        background: var(--card-background-color);
+        border-right: 1px solid var(--divider-color);
+        color: var(--secondary-text-color);
+        font-size: 14px;
+      }
+      .ha-sidebar b {
+        display: block;
+        padding: 18px 20px;
+        color: var(--primary-text-color);
+        font-size: 18px;
+        font-weight: 400;
+      }
+      .ha-sidebar span {
+        display: block;
+        padding: 11px 20px;
+      }
+      .ha-sidebar span.on {
+        color: var(--primary-color);
+        background: color-mix(in srgb, var(--primary-color) 12%, transparent);
+      }
+      essensplaner-panel {
+        flex: 1;
+        min-width: 0;
+      }
+      #harness-toasts {
+        position: fixed;
+        left: 50%;
+        bottom: 16px;
+        transform: translateX(-50%);
+        z-index: 1000;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        align-items: center;
+        pointer-events: none;
+        max-width: calc(100vw - 24px);
+      }
+      #harness-toasts div {
+        background: #323232;
+        color: #fff;
+        padding: 10px 16px;
+        border-radius: 8px;
+        font-size: 14px;
+        box-shadow: 0 3px 10px rgba(0, 0, 0, 0.3);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="ha-sidebar">
+      <b>Home Assistant</b><span>Übersicht</span><span>Energie</span><span class="on">Essensplaner</span><span>Einstellungen</span>
+    </div>
+    <div id="harness-toasts"></div>
+    <script type="module">
+      /* Fake `hass` for the real panel: answers come from data.json (make_dump.py).
+       *   ?theme=dark|light  &admin=1|0  &user=<name>  &tab=<tab>  &sidebar=1
+       *   &pref.<key>=<value>   a remembered choice of the panel (localStorage essensplaner-<key>)
+       *   &now=real             the real clock instead of the day of the dump
+       *   &data=<file>          another dump
+       * window.harness: {dump, hass, panel, calls, services, unmocked, toasts, fire(change)} */
+      const params = new URLSearchParams(location.search);
+      const theme = params.get("theme") === "light" ? "light" : "dark";
+      document.documentElement.dataset.theme = theme;
+      const admin = params.get("admin") !== "0";
+      if (params.get("sidebar") === "1") document.body.classList.add("with-sidebar");
+
+      const dump = await (await fetch(params.get("data") || "data.json", { cache: "no-store" })).json();
+
+      // the day of the dump ("today" of the plan, offers of that week), the clock keeps running
+      if (dump.now && params.get("now") !== "real") {
+        const RealDate = Date;
+        const offset = new RealDate(dump.now).getTime() - RealDate.now();
+        class HarnessDate extends RealDate {
+          constructor(...args) {
+            if (args.length) super(...args);
+            else super(RealDate.now() + offset);
+          }
+          static now() {
+            return RealDate.now() + offset;
+          }
+        }
+        window.Date = HarnessDate;
+      }
+
+      try {
+        // a fresh panel for every page load unless ?keep=1 (the panel remembers tabs, filters …)
+        if (params.get("keep") !== "1") Object.keys(localStorage).filter((k) => k.startsWith("essensplaner-")).forEach((k) => localStorage.removeItem(k));
+        if (params.get("tab")) localStorage.setItem("essensplaner-tab", params.get("tab"));
+        for (const [key, value] of params) if (key.startsWith("pref.")) localStorage.setItem(`essensplaner-${key.slice(5)}`, value);
+      } catch (e) {
+        /* no storage: the panel copes */
+      }
+
+      const clone = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
+      const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      const harness = (window.harness = { dump, calls: [], services: [], unmocked: [], toasts: [], subs: new Set() });
+      const unmocked = (what, detail) => {
+        harness.unmocked.push(what);
+        console.warn(`[harness] nicht gemockt: ${what}`, detail ?? "");
+      };
+      harness.fire = (change) => harness.subs.forEach((cb) => cb({ change }));
+
+      /* the recorded answer that fits best: equal parameters count, different ones cost */
+      const pick = (list, wanted = {}) => {
+        let best = null;
+        let bestScore = -Infinity;
+        for (const entry of list || []) {
+          let score = 0;
+          const keys = new Set([...Object.keys(entry.params || {}), ...Object.keys(wanted)]);
+          for (const key of keys) {
+            const a = entry.params?.[key];
+            const b = wanted[key];
+            if (a === undefined || b === undefined) continue;
+            if (same(a, b)) score += 3;
+            else if (typeof a === "string" && typeof b === "string") {
+              const x = a.toLowerCase();
+              const y = b.toLowerCase();
+              let n = 0;
+              while (n < x.length && n < y.length && x[n] === y[n]) n += 1;
+              score += n ? Math.min(2.5, n / 2) : -2;
+            } else score -= 2;
+          }
+          if (score > bestScore) {
+            best = entry;
+            bestScore = score;
+          }
+        }
+        return best;
+      };
+      const answer = (entry) => {
+        if (entry.error) return Promise.reject(clone(entry.error));
+        return Promise.resolve(clone(entry.result));
+      };
+
+      /* the live data of the panel (changed in memory by the calls below) */
+      const live = () => dump.ws["essensplaner/data"][0].result;
+      const uid = () => `harness-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+      const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+
+      /* services changed in memory where that is cheap; others only answer what was recorded.
+       * A handler returns the response (or undefined: the recorded one / an empty one). */
+      const SERVICE_HANDLERS = {
+        mark_cooked(data) {
+          const entry = live().plan[data.date]?.[data.meal];
+          if (entry) entry.cooked = true;
+          harness.fire("cooked");
+        },
+        remove_meal(data) {
+          const day = live().plan[data.date];
+          if (day) delete day[data.meal];
+          harness.fire("plan");
+          return { removed: [] };
+        },
+        add_shopping_item(data) {
+          const item = { uid: uid(), summary: data.item, name: data.item, status: "needs_action", description: "", source: "manual", key: data.item.toLowerCase(), category: "Sonstiges" };
+          live().shopping.push(item);
+          harness.fire("shopping");
+          return { item };
+        },
+        clear_shopping_list(data) {
+          const d = live();
+          d.shopping = data.mode === "all" ? [] : d.shopping.filter((i) => i.status !== "completed");
+          harness.fire("shopping");
+          return { removed: 0 };
+        },
+        update_recipe(data) {
+          const recipe = live().recipes.find((r) => r.id === data.recipe || r.name === data.recipe);
+          if (recipe) Object.assign(recipe, Object.fromEntries(Object.entries(data).filter(([k]) => k !== "recipe")));
+          harness.fire("recipes");
+          return { recipe };
+        },
+        get_recipe(data) {
+          // recorded for the planned recipes; others are built from the recipe list
+          const known = (dump.services.get_recipe || []).some((e) => e.params.recipe === data.recipe);
+          if (known) return undefined;
+          const recipe = live().recipes.find((r) => r.id === data.recipe || r.name === data.recipe);
+          if (!recipe) return undefined;
+          const lines = recipe.ingredient_lines || (recipe.ingredients || []).map((i) => (typeof i === "string" ? i : [i.amount, i.unit, i.name].filter((x) => x != null && x !== "").join(" ")));
+          return { recipe: { ...clone(recipe), servings: data.servings || recipe.servings, ingredient_lines: lines } };
+        },
+      };
+      const TODO_HANDLERS = {
+        add_item(data) {
+          SERVICE_HANDLERS.add_shopping_item({ item: data.item });
+        },
+        update_item(data) {
+          const item = live().shopping.find((i) => i.uid === data.item);
+          if (!item) return;
+          if (data.status) item.status = data.status;
+          if (data.rename) item.summary = data.rename;
+          harness.fire("shopping");
+        },
+        remove_item(data) {
+          const gone = new Set([].concat(data.item));
+          const d = live();
+          d.shopping = d.shopping.filter((i) => !gone.has(i.uid));
+          harness.fire("shopping");
+        },
+        remove_completed_items() {
+          SERVICE_HANDLERS.clear_shopping_list({ mode: "completed" });
+        },
+      };
+      harness.serviceHandlers = SERVICE_HANDLERS;
+
+      const callEssensplaner = (service, data = {}) => {
+        harness.services.push({ domain: "essensplaner", service, data: clone(data) });
+        const handled = SERVICE_HANDLERS[service]?.(data);
+        if (handled !== undefined) return Promise.resolve(clone(handled));
+        const entry = pick(dump.services[service], data);
+        if (entry) return answer(entry);
+        if (!SERVICE_HANDLERS[service]) unmocked(`service ${service}`, data);
+        return Promise.resolve({});
+      };
+
+      const hass = {
+        user: { id: "harness-user", name: params.get("user") || "Alex", is_admin: admin, is_owner: admin },
+        language: "de",
+        locale: { language: "de", number_format: "language", time_format: "24" },
+        themes: { darkMode: theme === "dark" },
+        config: { time_zone: "Europe/Berlin", currency: "EUR" },
+        auth: { data: { access_token: "harness" } },
+        states: {
+          // a home zone with made-up coordinates (the store search starts there)
+          "zone.home": { entity_id: "zone.home", state: "0", attributes: { friendly_name: "Zuhause", latitude: 50.0, longitude: 10.0, radius: 100 } },
+          ...dump.states,
+        },
+        connection: {
+          subscribeMessage(callback, message) {
+            harness.calls.push({ ...message, subscribe: true });
+            harness.subs.add(callback);
+            return Promise.resolve(() => harness.subs.delete(callback));
+          },
+        },
+        async callWS(message) {
+          harness.calls.push(clone(message));
+          const { type, ...rest } = message;
+          if (type === "call_service") {
+            if (rest.domain === "essensplaner") return { context: { id: "harness" }, response: await callEssensplaner(rest.service, rest.service_data) };
+            unmocked(`call_service ${rest.domain}.${rest.service}`, rest.service_data);
+            return { context: { id: "harness" }, response: {} };
+          }
+          if (!admin && (dump.admin_only || []).includes(type)) return Promise.reject({ code: "unauthorized", message: "Unauthorized" });
+          const entry = pick(dump.ws[type], rest);
+          if (entry) return answer(entry);
+          unmocked(`ws ${type}`, rest);
+          return {};
+        },
+        async callService(domain, service, data = {}) {
+          if (domain === "essensplaner") {
+            await callEssensplaner(service, data);
+            return { context: { id: "harness" } };
+          }
+          harness.services.push({ domain, service, data: clone(data) });
+          if (domain === "todo" && TODO_HANDLERS[service]) TODO_HANDLERS[service](data);
+          else unmocked(`service ${domain}.${service}`, data);
+          return { context: { id: "harness" } };
+        },
+        async fetchWithAuth(url) {
+          unmocked(`fetch ${url}`);
+          return new Response(JSON.stringify({ message: "Im Harness gibt es keinen Upload." }), { status: 400, headers: { "Content-Type": "application/json" } });
+        },
+      };
+      harness.hass = hass;
+
+      // the menu button of Home Assistant's toolbar (only a stand-in)
+      if (!customElements.get("ha-menu-button")) {
+        customElements.define(
+          "ha-menu-button",
+          class extends HTMLElement {
+            connectedCallback() {
+              this.innerHTML = '<span style="display:inline-flex;width:40px;height:40px;align-items:center;justify-content:center;font-size:20px">☰</span>';
+              this.style.display = this.narrow === false ? "none" : "";
+            }
+          }
+        );
+      }
+
+      // the toasts Home Assistant would show
+      window.addEventListener("hass-notification", (ev) => {
+        const message = ev.detail?.message || "";
+        harness.toasts.push(message);
+        const el = document.createElement("div");
+        el.textContent = message;
+        document.getElementById("harness-toasts").append(el);
+        setTimeout(() => el.remove(), 4000);
+      });
+
+      // exactly like Home Assistant: the module registers <essensplaner-panel>
+      await import("../../custom_components/essensplaner/frontend/essensplaner-panel.js");
+      const panel = document.createElement("essensplaner-panel");
+      const narrow = window.matchMedia("(max-width: 870px)");
+      panel.narrow = narrow.matches || !document.body.classList.contains("with-sidebar");
+      panel.panel = { url_path: "essensplaner", title: "Essensplaner", config: {} };
+      panel.route = { prefix: "/essensplaner", path: "" };
+      panel.hass = hass;
+      document.body.append(panel);
+      harness.panel = panel;
+      harness.ready = true;
+    </script>
+  </body>
+</html>

@@ -1,0 +1,712 @@
+"""Record the answers of the panel's websocket commands and services for the harness.
+
+    python dev/harness/make_dump.py        (with the test environment, see README.md)
+
+Sets the integration up in a test instance of Home Assistant (like tests/conftest.py), fills
+it with made-up data and writes what the panel would get to dev/harness/data.json.
+
+Everything is fictional: the stores are in Musterstadt (12345) and Beispielhausen (12347),
+brands like "Bergland", "Sonnenhof", "Wiesental" and "Musterhof" do not exist, all ids are
+invented and nothing is fetched from the network."""
+
+from __future__ import annotations
+
+from datetime import datetime
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+from typing import Any
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+OUT = HERE / "data.json"
+NOW = "2026-11-04T10:00:00+01:00"  # a Wednesday, like the tests (see conftest.py)
+CURRENT = ("2026-11-01T23:00:00Z", "2026-11-07T22:59:59Z")  # Mon 02.11. - Sat 07.11.
+UPCOMING = ("2026-11-08T23:00:00Z", "2026-11-14T22:59:59Z")
+TODO = "todo.essensplaner_shopping_list"
+
+BRANCHES = [
+    {"store": "REWE", "street": "Lindenweg 1", "postcode": "12345", "city": "Musterstadt"},
+    {"store": "Lidl", "street": "Lindenweg 2", "postcode": "12345", "city": "Musterstadt"},
+    {"store": "Aldi Süd", "street": "Musterweg 3", "postcode": "12345", "city": "Musterstadt"},
+    {"store": "Rossmann", "street": "Lindenweg 4", "postcode": "12345", "city": "Musterstadt"},
+    {"store": "Netto", "street": "Musterweg 5", "postcode": "12347", "city": "Beispielhausen"},
+    {"store": "Norma", "street": "Musterweg 7", "postcode": "12347", "city": "Beispielhausen"},
+]
+NAMES = {
+    "rewe": "REWE",
+    "lidl": "Lidl",
+    "rossmann": "ROSSMANN",
+    "netto-marken-discount": "Netto Marken-Discount",
+    "norma": "NORMA",
+}
+PUBLISHERS = {"12345": ["rewe", "lidl", "rossmann"], "12347": ["netto-marken-discount"]}
+# (chain, product, brand, price, old price, pack in kg / l / pieces, unit, week)
+OFFERS = [
+    ("rewe", "Hackfleisch gemischt", "Musterhof", 3.49, 4.99, 0.5, "kg", CURRENT),
+    ("rewe", "Schlagsahne", "Wiesental", 0.79, 1.09, 0.2, "kg", CURRENT),
+    ("rewe", "Spaghetti", "Sonnenhof", 0.79, 1.19, 0.5, "kg", CURRENT),
+    ("rewe", "Deutsche Markenbutter", "Bergland", 1.79, 2.29, 0.25, "kg", CURRENT),
+    ("rewe", "Mozzarella", "Wiesental", 0.69, 0.89, 0.125, "kg", CURRENT),
+    ("rewe", "Gehackte Tomaten", "Sonnenhof", 0.59, 0.79, 0.4, "kg", CURRENT),
+    ("rewe", "Lachsfilet", "Musterhof", 4.99, 6.49, 0.25, "kg", UPCOMING),
+    ("lidl", "Hähnchenbrustfilet", "Musterhof", 4.99, 6.49, 0.6, "kg", CURRENT),
+    ("lidl", "Paprika rot", "", 1.49, 1.99, 0.5, "kg", CURRENT),
+    ("lidl", "Gouda jung", "Wiesental", 2.49, 2.99, 0.4, "kg", CURRENT),
+    ("lidl", "Basmati Reis", "Sonnenhof", 1.79, 2.29, 1.0, "kg", CURRENT),
+    ("lidl", "Schmand", "Wiesental", 0.59, 0.79, 0.2, "kg", CURRENT),
+    ("lidl", "Rinderhackfleisch", "Musterhof", 3.99, 4.79, 0.5, "kg", UPCOMING),
+    ("netto-marken-discount", "Speisekartoffeln", "", 1.99, 2.79, 2.0, "kg", CURRENT),
+    ("netto-marken-discount", "Zwiebeln", "", 0.99, 1.29, 1.0, "kg", CURRENT),
+    ("netto-marken-discount", "Naturjoghurt", "Wiesental", 0.89, 1.19, 0.5, "kg", CURRENT),
+    ("netto-marken-discount", "Lauch", "", 0.79, 0.99, 1, "Stk", CURRENT),
+    ("rossmann", "Zahnpasta", "Blendo", 0.99, 1.49, 0.075, "l", CURRENT),
+    ("rossmann", "Duschgel", "Frischequell", 1.29, 1.79, 0.3, "l", CURRENT),
+    ("rossmann", "Toilettenpapier 8 Rollen", "Sanfta", 2.95, 3.45, 8, "Stk", CURRENT),
+]
+OWN_PRODUCTS = [
+    {
+        "store": "Aldi Süd",
+        "name": "Basmati Reis",
+        "brand": "Sonnenhof",
+        "pack": "1 kg",
+        "price": 1.99,
+        "ingredient": "Reis",
+    },
+    {
+        "store": "Aldi Süd",
+        "name": "Schlagsahne",
+        "brand": "Wiesental",
+        "pack": "200 g",
+        "price": 0.85,
+        "ingredient": "Sahne",
+    },
+    {
+        "store": "Aldi Süd",
+        "name": "Crème fraîche",
+        "brand": "Wiesental",
+        "pack": "200 g",
+        "price": 0.89,
+    },
+    {
+        "store": "REWE",
+        "name": "Frischkäse natur",
+        "brand": "Bergland",
+        "pack": "300 g",
+        "price": 1.49,
+        "ingredient": "Frischkäse",
+    },
+    {
+        "store": "REWE",
+        "name": "Champignons braun",
+        "brand": "",
+        "pack": "250 g",
+        "price": 1.59,
+        "ingredient": "Champignons",
+    },
+    {"store": "REWE", "name": "Kochschinken", "brand": "Musterhof", "pack": "200 g", "price": 1.99},
+    {
+        "store": "REWE",
+        "name": "Vollmilch 3,5 %",
+        "brand": "Wiesental",
+        "pack": "1 l",
+        "price": 1.19,
+        "ingredient": "Milch",
+        "favorite": True,
+    },
+    {
+        "store": "REWE",
+        "name": "Eier Bodenhaltung",
+        "brand": "Sonnenhof",
+        "pack": "10 Stück",
+        "price": 2.19,
+        "ingredient": "Eier",
+    },
+    {
+        "store": "Lidl",
+        "name": "Lasagneplatten",
+        "brand": "Sonnenhof",
+        "pack": "500 g",
+        "price": 0.99,
+    },
+    {"store": "Lidl", "name": "Penne", "brand": "Sonnenhof", "pack": "500 g", "price": 0.89},
+    {
+        "store": "Rossmann",
+        "name": "Spülmittel Zitrone",
+        "brand": "Glanzo",
+        "pack": "500 ml",
+        "price": 0.95,
+    },
+    {
+        "store": "Norma",
+        "name": "Apfelsaft naturtrüb",
+        "brand": "Sonnenhof",
+        "pack": "1 l",
+        "price": 1.09,
+    },
+]
+RECEIPTS = [
+    {
+        "store": "REWE",
+        "date": "2026-11-02",
+        "total": 12.83,
+        "items": [
+            {
+                "name": "BERGLAND BUTTER 250G",
+                "key": "butter",
+                "price": 2.29,
+                "amount": 250,
+                "unit": "g",
+            },
+            {
+                "name": "WIESENTAL VOLLMILCH",
+                "key": "milch",
+                "price": 1.19,
+                "amount": 1,
+                "unit": "l",
+            },
+            {
+                "name": "SPAGHETTI 500G",
+                "key": "spaghetti",
+                "price": 1.19,
+                "amount": 500,
+                "unit": "g",
+            },
+            {
+                "name": "HACKFL. GEMISCHT",
+                "key": "hackfleisch",
+                "price": 4.99,
+                "amount": 500,
+                "unit": "g",
+            },
+            {"name": "BANANEN", "key": "banane", "price": 1.38, "amount": 1, "unit": "kg"},
+            {"name": "PFAND", "price": 0.25, "ignored": True},
+        ],
+    },
+    {
+        "store": "Lidl",
+        "date": "2026-10-30",
+        "total": 9.06,
+        "items": [
+            {
+                "name": "GOUDA JUNG SCHEIB",
+                "key": "gouda",
+                "price": 2.99,
+                "amount": 400,
+                "unit": "g",
+            },
+            {"name": "BASMATI REIS 1KG", "key": "reis", "price": 2.29, "amount": 1, "unit": "kg"},
+            {"name": "PAPRIKA ROT", "key": "paprika", "price": 1.99, "amount": 500, "unit": "g"},
+            {
+                "name": "PASSIERTE TOMATEN",
+                "key": "passierte tomaten",
+                "price": 0.79,
+                "amount": 500,
+                "unit": "g",
+            },
+        ],
+    },
+]
+# (date, meal, recipe or free text, servings, extras)
+PLAN = [
+    ("2026-11-02", "abendessen", "Spaghetti Bolognese", 2, None),
+    ("2026-11-03", "abendessen", "Hähnchengeschnetzeltes in Rahmsauce", 2, None),
+    ("2026-11-04", "fruehstueck", "Rührei mit Schnittlauch", 2, None),
+    ("2026-11-04", "abendessen", "Lasagne", 4, ["Gurkensalat mit Dill"]),
+    ("2026-11-05", "abendessen", "Käse-Lauch-Suppe mit Hackfleisch", 2, None),
+    ("2026-11-06", "mittagessen", "Ofenkartoffeln mit Kräuterquark", 2, None),
+    ("2026-11-06", "abendessen", "Pizza Margherita", 2, None),
+    ("2026-11-07", "mittagessen", "@Bei Oma essen", 2, None),
+    ("2026-11-07", "abendessen", "Tortellini in Schinken-Sahne-Sauce", 2, None),
+    ("2026-11-08", "fruehstueck", "Amerikanische Pancakes", 2, None),
+    ("2026-11-08", "abendessen", "Rindergulasch", 4, ["Apfelrotkohl"]),
+    ("2026-11-09", "abendessen", "Kürbissuppe", 2, None),
+    ("2026-11-10", "abendessen", "Gebratener Reis mit Ei", 2, None),
+]
+MANUAL_ITEMS = [
+    {"item": "Zahnpasta"},
+    {"item": "Duschgel"},
+    {"item": "2 Liter Milch"},
+    {"item": "Kaffee"},
+    {"item": "Bananen"},
+    {"item": "Toilettenpapier"},
+]
+ARTICLE_QUERIES = [
+    "milch",
+    "butter",
+    "sahne",
+    "reis",
+    "tomaten",
+    "hack",
+    "spaghetti",
+    "zahnpasta",
+    "kaffee",
+    "eier",
+]
+
+
+def _mg_offer(number: int, row: tuple[Any, ...]) -> dict[str, Any]:
+    unique, product, brand, price, old, volume, unit, valid = row
+    return {
+        "id": 7100000 + number,
+        "description": "",
+        "product": {"id": 7100000 + number, "name": product},
+        "retailer": {"id": 1, "name": NAMES[unique], "uniqueName": unique},
+        "brand": {"id": 1, "name": brand},
+        "unit": {"shortName": unit, "id": 1, "name": unit},
+        "price": price,
+        "oldPrice": old,
+        "referencePrice": round(price / volume, 2) if unit != "Stk" else 0,
+        "volume": volume,
+        "quantity": 1,
+        "validFrom": valid[0],
+        "validTo": valid[1],
+    }
+
+
+def _leaflet(lid: int, unique: str, valid: tuple[str, str], pages: int) -> dict[str, Any]:
+    return {
+        "id": 300000 + lid % 1000,
+        "advertiser": {"id": f"retailers/{lid}", "name": NAMES[unique], "uniqueName": unique},
+        "mainLeafletId": lid,
+        "mainLeafletPageIndex": 0,
+        "validFrom": valid[0],
+        "validTo": valid[1],
+        "pageCount": pages,
+        "offerCount": 80,
+    }
+
+
+LEAFLETS = {
+    "supermaerkte@12345": [
+        _leaflet(900101, "rewe", CURRENT, 24),
+        _leaflet(900102, "rewe", UPCOMING, 26),
+    ],
+    "discounter@12345": [
+        _leaflet(900201, "lidl", CURRENT, 48),
+        _leaflet(900202, "lidl", UPCOMING, 44),
+    ],
+    "drogerie-gesundheit@12345": [_leaflet(900301, "rossmann", CURRENT, 20)],
+    "discounter@12347": [
+        _leaflet(900401, "netto-marken-discount", CURRENT, 36),
+        _leaflet(900402, "norma", CURRENT, 16),
+    ],
+}
+
+_IMAGE_KEYS = {"image", "cover", "thumb", "logo", "image_url", "picture"}
+_IMAGE_URL = re.compile(r"^https?://\S+\.(?:jpe?g|png|webp|gif)(?:\?\S*)?$", re.I)
+_PALETTE = ["#f4b942", "#6bbf59", "#e4572e", "#4f86c6", "#9d6cc9", "#3aafa9", "#d98880", "#b0a160"]
+
+
+def placeholder(seed: str, label: str = "") -> str:
+    """A small SVG data URI instead of a remote picture (nothing is loaded from the net)."""
+    digest = hashlib.sha1(seed.encode()).digest()
+    colour = _PALETTE[digest[0] % len(_PALETTE)]
+    text = re.sub(r"[^\wäöüÄÖÜß ]", "", label)[:2].upper() or "•"
+    svg = (
+        f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 96'>"
+        f"<rect width='96' height='96' rx='12' fill='{colour}'/>"
+        f"<circle cx='70' cy='26' r='30' fill='rgba(255,255,255,.18)'/>"
+        f"<text x='48' y='60' font-family='sans-serif' font-size='34' font-weight='700' "
+        f"text-anchor='middle' fill='white'>{text}</text></svg>"
+    )
+    return "data:image/svg+xml," + svg.replace("#", "%23").replace("<", "%3C").replace(">", "%3E")
+
+
+def offline_images(value: Any, label: str = "") -> Any:
+    """Every picture of the dump becomes a placeholder (recursively)."""
+    if isinstance(value, dict):
+        name = str(
+            value.get("name")
+            or value.get("product")
+            or value.get("title")
+            or value.get("store")
+            or label
+        )
+        return {
+            k: (
+                placeholder(v, name)
+                if isinstance(v, str)
+                and v.startswith("http")
+                and (k in _IMAGE_KEYS or _IMAGE_URL.match(v))
+                else offline_images(v, name)
+            )
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [offline_images(v, label) for v in value]
+    return value
+
+
+class Recorder:
+    """Collects {type: [{params, result | error}]} of websocket commands and services."""
+
+    def __init__(self, hass: Any, client: Any, reader: Any) -> None:
+        self.hass = hass
+        self.client = client
+        self.reader = reader
+        self.ws: dict[str, list[dict[str, Any]]] = {}
+        self.services: dict[str, list[dict[str, Any]]] = {}
+        self.admin_only: list[str] = []
+        self.failed: list[str] = []
+        self._id = 0
+
+    async def _send(self, client: Any, command: str, params: dict[str, Any]) -> dict[str, Any]:
+        self._id += 1
+        await client.send_json({"id": self._id, "type": f"essensplaner/{command}", **params})
+        return await client.receive_json()
+
+    async def ws_call(self, command: str, **params: Any) -> Any:
+        """A websocket command as an admin; recorded with its answer (or its error)."""
+        msg = await self._send(self.client, command, params)
+        entry: dict[str, Any] = {"params": params}
+        if msg.get("success"):
+            entry["result"] = msg.get("result")
+        else:
+            entry["error"] = msg.get("error")
+            self.failed.append(f"ws {command} {params}: {msg.get('error')}")
+        self.ws.setdefault(f"essensplaner/{command}", []).append(entry)
+        if command not in self.admin_only and f"-{command}" not in self.admin_only:
+            answer = await self._send(self.reader, command, params)
+            code = (answer.get("error") or {}).get("code")
+            self.admin_only.append(command if code == "unauthorized" else f"-{command}")
+        return entry.get("result")
+
+    def ws_static(self, command: str, result: Any, **params: Any) -> None:
+        """An answer written by hand (commands that would ask the network)."""
+        self.ws.setdefault(f"essensplaner/{command}", []).append(
+            {"params": params, "result": result}
+        )
+
+    async def service(self, name: str, record: bool = True, **params: Any) -> Any:
+        """A service with its response; recorded unless record is False (set-up calls)."""
+        from homeassistant.exceptions import HomeAssistantError
+
+        try:
+            result = await self.hass.services.async_call(
+                "essensplaner", name, params, blocking=True, return_response=True
+            )
+        except HomeAssistantError as err:
+            self.failed.append(f"service {name} {params}: {err}")
+            if record:
+                self.services.setdefault(name, []).append(
+                    {
+                        "params": params,
+                        "error": {"code": "service_validation_error", "message": str(err)},
+                    }
+                )
+            return None
+        if record:
+            self.services.setdefault(name, []).append({"params": params, "result": result})
+        return result
+
+
+def _mock_marktguru(aioclient_mock: Any) -> None:
+    from custom_components.essensplaner.catalog import (
+        LEAFLETS_PATH,
+        PUBLISHERS_PATH,
+        RETAILER_OFFERS_PATH,
+    )
+    from custom_components.essensplaner.offers import MARKTGURU_API, MARKTGURU_HOME
+
+    aioclient_mock.get(
+        MARKTGURU_HOME,
+        text='<html><head><script type="application/json">{"config": {"apiKey": "harness", '
+        '"clientKey": "harness"}}</script></head><body></body></html>',
+    )
+    offers = [_mg_offer(n, row) for n, row in enumerate(OFFERS, 1)]
+    for zip_code, uniques in PUBLISHERS.items():
+        aioclient_mock.get(
+            f"{MARKTGURU_API}{PUBLISHERS_PATH}",
+            params={"zipCode": zip_code},
+            json={
+                "totalResults": len(uniques),
+                "skippedResults": 0,
+                "results": [
+                    {"id": f"retailers/{100 + n}", "uniqueName": u, "name": NAMES[u]}
+                    for n, u in enumerate(uniques)
+                ],
+            },
+        )
+        for unique in uniques:
+            found = [o for o in offers if o["retailer"]["uniqueName"] == unique]
+            aioclient_mock.get(
+                f"{MARKTGURU_API}{RETAILER_OFFERS_PATH.format(name=unique)}",
+                params={"zipCode": zip_code},
+                json={"totalResults": len(found), "skippedResults": 0, "results": found},
+            )
+    for key, results in LEAFLETS.items():
+        industry, zip_code = key.split("@")
+        aioclient_mock.get(
+            f"{MARKTGURU_API}{LEAFLETS_PATH.format(industry=industry)}",
+            params={"zipCode": zip_code},
+            json={"totalResults": len(results), "skippedResults": 0, "results": results},
+        )
+    aioclient_mock.get(
+        re.compile(re.escape(MARKTGURU_API) + r"/industries/[\w-]+/leaflets"),
+        json={"totalResults": 0, "skippedResults": 0, "results": []},
+    )
+
+
+async def _fill(hass: Any, manager: Any, rec: Recorder) -> None:
+    """The made-up household: stores, offers, own products, receipts, plan, shopping list."""
+    from custom_components.essensplaner.products import save_manual
+    from custom_components.essensplaner.receipts import async_save_receipt
+
+    for branch in BRANCHES:
+        manager.save_branch(dict(branch))
+    await rec.service("refresh_offers", record=False)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    for number, product in enumerate(OWN_PRODUCTS, 1):
+        save_manual(manager, {**product, "image": f"https://img.example.org/own-{number}.jpg"})
+    for receipt in RECEIPTS:
+        await async_save_receipt(manager, json.loads(json.dumps(receipt)))
+    for name, rating, favorite in (
+        ("Spaghetti Bolognese", 5, True),
+        ("Lasagne", 5, True),
+        ("Kürbissuppe", 4, False),
+        ("Pizza Margherita", 4, True),
+        ("Rindergulasch", 5, False),
+    ):
+        await rec.service(
+            "update_recipe", record=False, recipe=name, rating=rating, favorite=favorite
+        )
+    for day, meal, what, servings, extras in PLAN:
+        data: dict[str, Any] = {"date": day, "meal": meal, "servings": servings}
+        if what.startswith("@"):
+            data["title"] = what[1:]
+        else:
+            data["recipe"] = what
+        if extras:
+            data["extras"] = [{"title": x} for x in extras]
+        await rec.service("plan_meal", record=False, **data)
+    await rec.service(
+        "plan_leftover",
+        record=False,
+        date="2026-11-05",
+        meal="mittagessen",
+        from_date="2026-11-04",
+        from_meal="abendessen",
+        servings=2,
+    )
+    await rec.service("mark_cooked", record=False, date="2026-11-02", meal="abendessen")
+    await rec.service("mark_cooked", record=False, date="2026-11-03", meal="abendessen")
+    await rec.service(
+        "save_occasion",
+        record=False,
+        template="geburtstag",
+        title="Geburtstag von Alex",
+        date="2026-11-14",
+        time="15:00",
+        guests=8,
+        children=2,
+        auto_fill=True,
+    )
+    await rec.service("generate_shopping_list", record=False, start_date="2026-11-04", days=7)
+    for item in MANUAL_ITEMS:
+        await rec.service("add_shopping_item", record=False, **item)
+    await hass.async_block_till_done()
+    # two things are in the trolley already
+    for item in [i for i in manager.shopping if i.get("status") == "needs_action"][:2]:
+        await hass.services.async_call(
+            "todo",
+            "update_item",
+            {"entity_id": TODO, "item": item["uid"], "status": "completed"},
+            blocking=True,
+        )
+    await _fill_extra(hass, manager, rec)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def _fill_extra(hass: Any, manager: Any, rec: Recorder) -> None:
+    """Data of features that come later (kept apart so that the base fill stays stable)."""
+
+
+async def _record(hass: Any, manager: Any, rec: Recorder) -> None:
+    """Everything the panel asks for, with representative parameters."""
+    data = await rec.ws_call("data")
+    await rec.ws_call("prices")
+    await rec.ws_call("store_prices", limit=400)
+    await rec.ws_call("store_prices", query="butter", limit=400)
+    await rec.ws_call("find_branches", cached_only=True)
+    for query in ARTICLE_QUERIES:
+        await rec.ws_call("article_search", query=query, live=False, scope="all")
+    open_items = [i for i in data["shopping"] if i.get("status") == "needs_action"]
+    for item in open_items[:10]:
+        await rec.ws_call("compare_prices", item=item["summary"])
+    for item in open_items[:16]:
+        await rec.ws_call("product_alternatives", uid=item["uid"], limit=30)
+    for when in ("current", "upcoming", "all"):
+        await rec.ws_call("store_offers", when=when, kind="all", sort="saving", offset=0, limit=60)
+    for kind in ("food", "nonfood"):
+        await rec.ws_call(
+            "store_offers", when="current", kind=kind, sort="saving", offset=0, limit=60
+        )
+    await rec.ws_call("store_offers", when="current", kind="all", sort="price", offset=0, limit=60)
+    for when in ("all", "current", "upcoming"):
+        await rec.ws_call("leaflets", when=when)
+    await rec.ws_call("season", limit=12)
+    await rec.ws_call("receipts", limit=50)
+    await rec.ws_call("get_settings")
+    await rec.ws_call("ai_status")
+    for sort in ("price", "name"):
+        for kind in ("all", "food", "nonfood"):
+            await rec.ws_call("products", kind=kind, sort=sort, offset=0, limit=60)
+    await rec.ws_call("products", kind="all", sort="price", offset=0, limit=60, only="favorites")
+    for query in ("butter", "reis", "sahne"):
+        await rec.ws_call("products", kind="all", sort="price", offset=0, limit=60, query=query)
+    listing = await rec.ws_call("products", kind="all", sort="price", offset=0, limit=100)
+    for product in (listing or {}).get("products", [])[:40]:
+        await rec.ws_call("product_detail", product_id=product["id"])
+    occasions = data.get("occasions") or []
+    for occasion in occasions:
+        oid = occasion["id"]
+        await rec.ws_call("drinks_suggest", occasion_id=oid)
+        for course in ("main", "side", "dessert", "extra"):
+            await rec.ws_call("occasion_suggest", occasion_id=oid, course=course, count=5)
+        await rec.ws_call("occasion_suggest", occasion_id=oid, count=3, ai=False)
+        for item in (occasion.get("items") or [])[:6]:
+            await rec.ws_call("occasion_products", occasion_id=oid, uid=item["uid"], limit=30)
+    planned = sorted(
+        {
+            e["recipe_id"]
+            for day in data["plan"].values()
+            for e in day.values()
+            if e.get("recipe_id")
+        }
+    )
+    for recipe_id in planned[:8]:
+        await rec.ws_call("drinks_suggest", recipe_ids=[recipe_id])
+    await rec.ws_call("drinks_suggest")
+    # commands that would ask the network or change things: plain answers by hand
+    for command in ("rewe_markets", "edeka_markets"):
+        rec.ws_static(command, {"markets": [], "zip": "12345"})
+    rec.ws_static("aldi_stores", {"stores": [], "zip": "12345"})
+    rec.ws_static("forget_store_preference", {"removed": True})
+    rec.ws_static("save_settings", {"saved": True, "errors": {}, "reload": False})
+    rec.ws_static("ai_test", {"ok": False, "error": "Im Harness ist keine KI eingerichtet."})
+    rec.ws_static("ai_sort", {"started": False, "reason": "harness"})
+
+    servings = data["default_servings"]
+    for start in ("2026-10-26", "2026-11-02", "2026-11-09", "2026-11-16"):
+        await rec.service("get_costs", start_date=start, days=7)
+    recipes = {r["id"]: r for r in data["recipes"]}
+    for recipe_id in planned:
+        await rec.service("get_recipe", recipe=recipe_id, servings=recipes[recipe_id]["servings"])
+        await rec.service("get_recipe", recipe=recipe_id, servings=servings)
+    for day, meal in (
+        ("2026-11-05", "abendessen"),
+        ("2026-11-06", "abendessen"),
+        ("2026-11-09", "mittagessen"),
+        ("2026-11-11", "abendessen"),
+    ):
+        await rec.service("suggest_recipes", count=4, meal=meal, date=day)
+    await rec.service("find_by_ingredients", ingredients="Reis, Paprika, Hähnchen", count=8)
+    await rec.service("find_by_ingredients", ingredients="Sahne, Champignons", count=8)
+    await rec.service("get_shopping_list")
+    await _record_extra(hass, manager, rec, data)
+
+
+async def _record_extra(hass: Any, manager: Any, rec: Recorder, data: dict[str, Any]) -> None:
+    """Commands of features that come later."""
+
+
+async def _record_changes(hass: Any, manager: Any, rec: Recorder) -> None:
+    """Samples of answers of changing services (the data above stays as recorded)."""
+    await rec.service("replan_meal", date="2026-11-09", meal="abendessen")
+    await rec.service("auto_plan", start_date="2026-11-11", days=5, meals=["abendessen"])
+    await rec.service("generate_shopping_list", start_date="2026-11-04", days=7)
+    await rec.service("assign_shopping_stores")
+
+
+async def test_make_dump(
+    hass, hass_ws_client, hass_read_only_access_token, aioclient_mock, freezer
+) -> None:
+    """Fill a test instance and write dev/harness/data.json."""
+    from homeassistant.setup import async_setup_component
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from custom_components.essensplaner.const import (
+        CONF_BUDGET,
+        CONF_DEFAULT_MEAL,
+        CONF_DEFAULT_SERVINGS,
+        CONF_ENABLED_MEALS,
+        CONF_IMPORT_STARTER,
+        CONF_OFFERS_SOURCE,
+        CONF_PANTRY,
+        CONF_REGISTER_INTENTS,
+        CONF_SHOW_PANEL,
+        CONF_WATCHLIST,
+        DOMAIN,
+    )
+
+    await hass.config.async_set_time_zone("Europe/Berlin")
+    freezer.move_to(datetime.fromisoformat(NOW))
+    _mock_marktguru(aioclient_mock)
+    assert await async_setup_component(hass, "homeassistant", {})
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Essensplaner",
+        data={CONF_IMPORT_STARTER: True},
+        options={
+            CONF_DEFAULT_SERVINGS: 2,
+            CONF_DEFAULT_MEAL: "abendessen",
+            CONF_ENABLED_MEALS: ["fruehstueck", "mittagessen", "abendessen"],
+            CONF_PANTRY: "Salz, Pfeffer, Wasser, Öl, Zucker, Mehl",
+            CONF_REGISTER_INTENTS: True,
+            CONF_SHOW_PANEL: True,
+            CONF_OFFERS_SOURCE: "marktguru",
+            CONF_WATCHLIST: "Butter, Kaffee",
+            CONF_BUDGET: 90.0,
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    manager = entry.runtime_data
+
+    rec = Recorder(
+        hass, await hass_ws_client(hass), await hass_ws_client(hass, hass_read_only_access_token)
+    )
+    await _fill(hass, manager, rec)
+    await _record(hass, manager, rec)
+    await _record_changes(hass, manager, rec)
+
+    states = {
+        state.entity_id: {
+            "entity_id": state.entity_id,
+            "state": state.state,
+            "attributes": json.loads(json.dumps(dict(state.attributes), default=str)),
+        }
+        for state in hass.states.async_all()
+        if state.entity_id.startswith(
+            ("zone.", "todo.", "sensor.essensplaner", "calendar.essensplaner")
+        )
+    }
+    dump = {
+        "generated_for": NOW,
+        "now": NOW,
+        "admin_only": sorted(f"essensplaner/{c}" for c in rec.admin_only if not c.startswith("-")),
+        "ws": rec.ws,
+        "services": rec.services,
+        "states": states,
+    }
+    dump = offline_images(json.loads(json.dumps(dump, default=str)))
+    OUT.write_text(json.dumps(dump, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    size = OUT.stat().st_size / 1024
+    print(
+        f"\n{OUT.relative_to(REPO)}: {size:.0f} kB, {sum(len(v) for v in rec.ws.values())} websocket and "
+        f"{sum(len(v) for v in rec.services.values())} service answers"
+    )
+    for line in rec.failed:
+        print(f"  not answered: {line[:200]}")
+
+
+if __name__ == "__main__":
+    sys.exit(
+        pytest.main([__file__, "-q", "-s", "-p", "no:cacheprovider", "--no-header", *sys.argv[1:]])
+    )
