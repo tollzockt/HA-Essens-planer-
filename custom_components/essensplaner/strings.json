@@ -395,6 +395,24 @@
     "receipt_media_invalid": {
       "message": "{media} is no receipt image of the media folder (JPG, PNG, WebP or PDF)."
     },
+    "receipt_delete_forbidden": {
+      "message": "This receipt was added by {name} – only who added it or an administrator can delete it."
+    },
+    "person_forbidden": {
+      "message": "Only administrators can change the taste of another person – you find your own under ⚙️ → Dein Geschmack."
+    },
+    "person_not_found": {
+      "message": "This person was not found."
+    },
+    "person_name_required": {
+      "message": "Please enter a name for the person."
+    },
+    "person_limit": {
+      "message": "More than {count} people without a login are not possible."
+    },
+    "admin_required": {
+      "message": "Only administrators can do this: {action}."
+    },
     "ai_not_configured": {
       "message": "This needs an AI: choose an AI task or a conversation agent of Home Assistant (e.g. Claude, OpenAI or Ollama) under Essensplaner panel → settings → 🤖 AI. Without AI the rule-based suggestions work."
     },

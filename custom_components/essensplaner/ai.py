@@ -279,15 +279,18 @@ def extract_json(text: str) -> Any:
     if fence := re.search(r"```(?:json|JSON)?\s*(.*?)```", raw, re.DOTALL):
         raw = fence.group(1).strip()
     raw = raw.replace("“", '"').replace("”", '"').replace("„", '"')
-    start = min((i for i in (raw.find("{"), raw.find("[")) if i >= 0), default=-1)
-    if start < 0:
+    starts = [m.start() for m in re.finditer(r"[{\[]", raw)]
+    if not starts:
         raise ValueError("no JSON")
-    candidate = _balanced(raw, start)
-    for attempt in (candidate, re.sub(r",\s*([}\]])", r"\1", candidate)):
-        try:
-            return json.loads(attempt)
-        except ValueError:
-            continue
+    # the first bracket is the answer almost always; a sentence before it may have one of
+    # its own ("Hier [wie gewünscht] das JSON: {…}"), so a few later ones get a try
+    for start in starts[:12]:
+        candidate = _balanced(raw, start)
+        for attempt in (candidate, re.sub(r",\s*([}\]])", r"\1", candidate)):
+            try:
+                return json.loads(attempt)
+            except ValueError:
+                continue
     raise ValueError("invalid JSON")
 
 

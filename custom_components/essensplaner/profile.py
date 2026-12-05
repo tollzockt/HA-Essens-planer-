@@ -25,7 +25,7 @@ from datetime import date
 import re
 from typing import Any
 
-from .ingredients import fold, guess_category, is_pantry_item
+from .ingredients import fold, guess_category, ingredient_key, is_pantry_item
 
 # --------------------------------------------------------------------------------------
 # Choices (the option values; German labels: options_schema.CHOICE_LABELS_DE)
@@ -1093,9 +1093,34 @@ def diet_allows(recipe_kind_of_diet: str, diet: str) -> bool:
     return _RECIPE_RANK.get(recipe_kind_of_diet, 0) >= _DIET_NEEDS.get(diet, 0)
 
 
+# how strict a diet is (the strictest one at the table decides)
+_DIET_STRICT = {DIET_ALL: 0, DIET_FLEXI: 1, DIET_PESCE: 2, DIET_VEGGIE: 3, DIET_VEGAN: 4}
+
+
+@dataclass(frozen=True)
+class Person:
+    """The taste of one person at the table (1.5.1, people.py): a Home Assistant user or
+    a person without login. name is the short name of the reasons ("Sam"); the household
+    values ("Für alle") are a Person without a name."""
+
+    id: str = ""
+    name: str = ""
+    diet: str = DIET_ALL
+    allergies: frozenset[str] = frozenset()
+    cuisines: frozenset[str] = frozenset()
+    flavors: frozenset[str] = frozenset()
+    dislikes: tuple[str, ...] = ()
+    favorites: tuple[str, ...] = ()
+    favorite_recipes: frozenset[str] = frozenset()
+
+
 @dataclass(frozen=True)
 class Profile:
-    """The profile options of the manager (see profile_from_options())."""
+    """The profile options of the manager (see profile_from_options()).
+
+    diet, allergies, cuisines, flavors and excluded are the merged values of the
+    household ("Für alle", base) and everybody who eats along (people): the strictest
+    diet, the unions of the rest."""
 
     diet: str = DIET_ALL
     allergies: frozenset[str] = frozenset()
@@ -1106,6 +1131,20 @@ class Profile:
     weekday_time: int = 0
     weekend_time: int = 0
     excluded: tuple[str, ...] = field(default=())
+    base: Person | None = None
+    people: tuple[Person, ...] = ()
+
+    def voters(self) -> tuple[Person, ...]:
+        """The household values first, then the people (a profile without people data:
+        the merged values are the household's)."""
+        base = self.base or Person(
+            diet=self.diet,
+            allergies=self.allergies,
+            cuisines=self.cuisines,
+            flavors=self.flavors,
+            dislikes=self.excluded,
+        )
+        return (base, *self.people)
 
     def time_limit(self, day: date) -> int:
         """The time limit of a day in minutes (0 = none)."""
@@ -1143,9 +1182,33 @@ def _minutes(value: Any) -> int:
     return min(max(number, TIME_RANGE[0]), TIME_RANGE[1])
 
 
-def profile_from_options(options: Mapping[str, Any], excluded: Iterable[str] = ()) -> Profile:
+def strictest_diet(diets: Iterable[str]) -> str:
+    """The strictest of some diets (vegan > vegetarisch > pescetarisch > flexitarisch >
+    alles)."""
+    return max((d for d in diets if d in DIETS), key=_DIET_STRICT.__getitem__, default=DIET_ALL)
+
+
+def _unique(items: Iterable[str]) -> tuple[str, ...]:
+    """Words without repeats (folded), in their order."""
+    seen: set[str] = set()
+    result = []
+    for item in items:
+        text = str(item or "").strip()
+        key = fold(text)
+        if key and key not in seen:
+            seen.add(key)
+            result.append(text)
+    return tuple(result)
+
+
+def profile_from_options(
+    options: Mapping[str, Any], excluded: Iterable[str] = (), people: Iterable[Person] = ()
+) -> Profile:
     """The profile of the options (missing or broken values: the defaults = the old
-    behaviour)."""
+    behaviour) merged with the people who eat along (1.5.1, people.table_people()): the
+    one place where the household and the personal tastes come together – dislikes and
+    allergies are unions (hard filters), the diet is the strictest one, liked cuisines,
+    flavours and favourites add up (profile_score())."""
     from .const import (
         CONF_ALLERGIES,
         CONF_COOK_DAYS,
@@ -1160,18 +1223,29 @@ def profile_from_options(options: Mapping[str, Any], excluded: Iterable[str] = (
     diet = options.get(CONF_DIET)
     kitchen = options.get(CONF_KITCHEN)
     cook_days = _choice_set(options.get(CONF_COOK_DAYS), WEEKDAYS, WEEKDAYS)
-    return Profile(
+    base = Person(
         diet=diet if diet in DIETS else DIET_ALL,
         allergies=_choice_set(options.get(CONF_ALLERGIES), ALLERGENS),
         cuisines=_choice_set(options.get(CONF_LIKED_CUISINES), CUISINES),
         flavors=_choice_set(options.get(CONF_LIKED_FLAVORS), FLAVORS),
+        dislikes=tuple(excluded),
+    )
+    table = tuple(people)
+    everyone = (base, *table)
+    return Profile(
+        diet=strictest_diet(p.diet for p in everyone),
+        allergies=frozenset().union(*(p.allergies for p in everyone)),
+        cuisines=frozenset().union(*(p.cuisines for p in everyone)),
+        flavors=frozenset().union(*(p.flavors for p in everyone)),
         kitchen=_choice_set(kitchen, DEVICES, DEFAULT_KITCHEN)
         if isinstance(kitchen, (list, tuple))
         else frozenset(DEFAULT_KITCHEN),
         cook_days=cook_days or frozenset(WEEKDAYS),
         weekday_time=_minutes(options.get(CONF_WEEKDAY_TIME)),
         weekend_time=_minutes(options.get(CONF_WEEKEND_TIME)),
-        excluded=tuple(excluded),
+        excluded=_unique(d for p in everyone for d in p.dislikes) if table else base.dislikes,
+        base=base if table else None,
+        people=table,
     )
 
 
@@ -1214,18 +1288,77 @@ def profile_filter(
     return not reasons, reasons
 
 
+def _names(names: Iterable[str]) -> str:
+    """ "Sam", "Sam und Alex", "Sam, Alex und Kim"."""
+    items = list(dict.fromkeys(n for n in names if n))
+    if len(items) <= 1:
+        return "".join(items)
+    return f"{', '.join(items[:-1])} und {items[-1]}"
+
+
+# "Sam mag keinen Fisch / kein Fleisch / keine Pilze": the article of the usual words
+# (everything else, the plurals above all: "keine")
+_MASCULINE = re.compile(
+    r"(fisch|lachs|kaese|kase|salat|kohl|lauch|spinat|brokkoli|spargel|kuerbis|kurbis"
+    r"|sellerie|fenchel|koriander|ingwer|schinken|speck|quark|joghurt|tofu|senf|essig"
+    r"|honig|reis|mais|kuemmel|kummel|dill|kaffee|alkohol|wein|rosmarin|thymian|zimt"
+    r"|rhabarber|rettich|mangold|chicoree|rucola|porree|aal|hering|kohlrabi)$"
+)
+_NEUTER = re.compile(
+    r"(fleisch|^ei|gemuese|gemuse|obst|brot|haehnchen|hahnchen|huhn|rind|schwein|lamm"
+    r"|wild|kalb|hack|kraut|bier|muesli|musli|curry|chili|sushi|gefluegel|geflugel|mett"
+    r"|tatar|basilikum|marzipan)$"
+)
+
+
+def _none_of(word: str) -> str:
+    """ "keine Pilze", "keinen Fisch", "kein Fleisch"."""
+    key = fold(word)
+    if _NEUTER.search(key):
+        return f"kein {word}"
+    if _MASCULINE.search(key):
+        return f"keinen {word}"
+    return f"keine {word}"
+
+
 def profile_conflicts(
     recipe: Mapping[str, Any], profile: Profile, devices: bool = True
 ) -> list[str]:
-    """profile_filter()'s reasons only."""
+    """profile_filter()'s reasons only. A rule of the household reads as before ("⚠️
+    Gluten", "🚫 Pilze"), a personal one names the person ("⚠️ Sam: Gluten", "🙅 Sam mag
+    keine Pilze", "🥩 Sam: nicht vegetarisch")."""
     info = recipe_info(recipe)
     reasons: list[str] = []
+    base, *people = profile.voters()
     if not diet_allows(info.diet, profile.diet):
-        reasons.append(diet_reason(info.diet, profile.diet))
+        if not diet_allows(info.diet, base.diet):
+            reasons.append(diet_reason(info.diet, base.diet))
+        else:
+            against = [p for p in people if not diet_allows(info.diet, p.diet)]
+            strict = strictest_diet(p.diet for p in against)
+            emoji, _, text = diet_reason(info.diet, strict).partition(" ")
+            reasons.append(f"{emoji} {_names(p.name for p in against)}: {text}")
     for allergen in ALLERGENS:
-        if allergen in profile.allergies and allergen in info.allergens:
-            reasons.append(f"⚠️ {ALLERGEN_NAMES[allergen]}")
-    reasons.extend(f"🚫 {hit}" for hit in excluded_hits(recipe, profile.excluded))
+        if allergen not in info.allergens or allergen not in profile.allergies:
+            continue
+        label = ALLERGEN_NAMES[allergen]
+        if allergen in base.allergies:
+            reasons.append(f"⚠️ {label}")
+        else:
+            who = _names(p.name for p in people if allergen in p.allergies)
+            reasons.append(f"⚠️ {who}: {label}")
+    hits = excluded_hits(recipe, base.dislikes)
+    reasons.extend(f"🚫 {hit}" for hit in hits)
+    if people:
+        seen = {fold(h) for h in hits}
+        personal: dict[str, tuple[str, list[str]]] = {}
+        for person in people:
+            for hit in excluded_hits(recipe, person.dislikes):
+                if fold(hit) not in seen:
+                    personal.setdefault(fold(hit), (hit, []))[1].append(person.name)
+        for hit, names in personal.values():
+            verb = "mögen" if len(set(names)) > 1 else "mag"
+            reasons.append(f"🙅 {_names(names)} {verb} {_none_of(hit)}")
     if devices:
         reasons.extend(
             f"🔥 braucht {DEVICE_NAMES[d]}" for d in missing_devices(recipe, profile.kitchen)
@@ -1233,19 +1366,106 @@ def profile_conflicts(
     return reasons
 
 
+# the boosts of profile_score()
+BOOST_CUISINE = 0.6
+BOOST_FLAVOR = 0.25
+BOOST_FAVORITE = 1.5  # a favourite dish of somebody ("Lieblingsessen")
+BOOST_FAVORITE_FOOD = 0.5  # a favourite food among the ingredients
+SCORE_MAX = 6.0
+
+
+def _mentions(wish: str, text: str) -> bool:
+    """True if a wish ("Lasagne", "Nudeln") is in a name ("Gemüse-Lasagne",
+    "Nudelauflauf")."""
+    key = fold(wish)
+    if not key:
+        return False
+    folded = fold(text)
+    if key in folded:
+        return True
+    single = ingredient_key(wish)
+    return len(single) >= 4 and single in folded
+
+
+def favorite_hit(recipe: Mapping[str, Any], person: Person) -> tuple[str, str] | None:
+    """Why a recipe is a favourite of a person: ("dish", "") for a favourite recipe,
+    ("dish", "Lasagne") for a favourite dish in the name or the tags, ("food", "Käse")
+    for a favourite food among the ingredients, None otherwise."""
+    if recipe.get("id") and recipe.get("id") in person.favorite_recipes:
+        return ("dish", "")
+    if not person.favorites:
+        return None
+    name = str(recipe.get("name") or "")
+    tags = {fold(str(t)) for t in recipe.get("tags") or []}
+    for wish in person.favorites:
+        if _mentions(wish, name) or fold(wish) in tags:
+            return ("dish", wish)
+    lines = [n for n, _ in _raw_lines(recipe)]
+    for wish in person.favorites:
+        if any(_mentions(wish, line) for line in lines):
+            return ("food", wish)
+    return None
+
+
 def profile_score(recipe: Mapping[str, Any], profile: Profile) -> float:
-    """The soft boost of liked cuisines and flavours (1.0 = neutral; at most about 2.1)."""
-    if not profile.cuisines and not profile.flavors and profile.diet != DIET_FLEXI:
+    """The soft boost of liked cuisines, flavours and favourites (1.0 = neutral). The
+    household and every person at the table add up: a dish two people like wins over one
+    that only one likes; a favourite dish gets a clear boost."""
+    voters = profile.voters()
+    if profile.diet != DIET_FLEXI and not any(
+        p.cuisines or p.flavors or p.favorites or p.favorite_recipes for p in voters
+    ):
         return 1.0
     info = recipe_info(recipe)
     score = 1.0
-    if profile.cuisines and info.cuisines & profile.cuisines:
-        score += 0.6
-    if profile.flavors:
-        score += 0.25 * min(2, len(info.flavors & profile.flavors))
+    for person in voters:
+        if person.cuisines and info.cuisines & person.cuisines:
+            score += BOOST_CUISINE
+        if person.flavors:
+            score += BOOST_FLAVOR * min(2, len(info.flavors & person.flavors))
+        if (person.favorites or person.favorite_recipes) and (hit := favorite_hit(recipe, person)):
+            score += BOOST_FAVORITE if hit[0] == "dish" else BOOST_FAVORITE_FOOD
+    score = min(score, SCORE_MAX)
     if profile.diet == DIET_FLEXI and info.diet == RECIPE_MEAT:
         score *= 0.6  # flexitarian: meat now and then
     return score
+
+
+def profile_likes(
+    recipe: Mapping[str, Any], profile: Profile, personal_only: bool = False
+) -> list[str]:
+    """Why somebody likes a recipe (German badges): "⭐ Lieblingsessen von Sam", "😋 Alex
+    liebt Italienisch", "😋 Sam liebt Käse"; a liked cuisine of the household: "😋
+    Italienisch" (not with personal_only)."""
+    base, *people = profile.voters()
+    info = recipe_info(recipe)
+    likes: list[str] = []
+    dish: list[str] = []
+    foods: dict[str, tuple[str, list[str]]] = {}
+    for person in people:
+        hit = favorite_hit(recipe, person)
+        if hit is None:
+            continue
+        if hit[0] == "dish":
+            dish.append(person.name)
+        else:
+            foods.setdefault(fold(hit[1]), (hit[1], []))[1].append(person.name)
+    if dish:
+        likes.append(f"⭐ Lieblingsessen von {_names(dish)}")
+    liked = [c for c in CUISINES if c in info.cuisines and c in profile.cuisines]
+    if liked:
+        first = liked[0]
+        label = CUISINE_NAMES[first].split(" /")[0]
+        fans = [p.name for p in people if first in p.cuisines]
+        if fans:
+            verb = "lieben" if len(set(fans)) > 1 else "liebt"
+            likes.append(f"😋 {_names(fans)} {verb} {label}")
+        elif not personal_only and first in base.cuisines:
+            likes.append(f"😋 {label}")
+    for food, fans in foods.values():
+        verb = "lieben" if len(set(fans)) > 1 else "liebt"
+        likes.append(f"😋 {_names(fans)} {verb} {food}")
+    return likes
 
 
 def is_meat(recipe: Mapping[str, Any]) -> bool:
@@ -1269,7 +1489,26 @@ def summary_texts(profile: Profile) -> dict[str, Any]:
         "kochtage": [WEEKDAY_SHORT[d] for d in WEEKDAYS if d in profile.cook_days],
         "zeit_werktags_min": profile.weekday_time or None,
         "zeit_wochenende_min": profile.weekend_time or None,
+        **({"personen": people_texts(profile)} if profile.people else {}),
     }
+
+
+def person_texts(person: Person) -> dict[str, Any]:
+    """The taste of a person in German words (only what is set)."""
+    texts: dict[str, Any] = {
+        "ernaehrung": DIET_NAMES.get(person.diet, person.diet) if person.diet != DIET_ALL else "",
+        "allergien": [ALLERGEN_NAMES[a] for a in ALLERGENS if a in person.allergies],
+        "mag_nicht": list(person.dislikes),
+        "lieblingsessen": list(person.favorites),
+        "kuechen": [CUISINE_NAMES[c] for c in CUISINES if c in person.cuisines],
+        "aromen": [FLAVOR_NAMES[f] for f in FLAVORS if f in person.flavors],
+    }
+    return {key: value for key, value in texts.items() if value}
+
+
+def people_texts(profile: Profile) -> list[dict[str, Any]]:
+    """Who eats along, for the AI: the short name and the preferences – nothing else."""
+    return [{"name": person.name, **person_texts(person)} for person in profile.people]
 
 
 __all__ = [
@@ -1282,12 +1521,15 @@ __all__ = [
     "FLAVORS",
     "TIME_CHOICES",
     "WEEKDAYS",
+    "Person",
     "Profile",
     "excluded_hits",
+    "favorite_hit",
     "missing_devices",
     "profile_conflicts",
     "profile_filter",
     "profile_from_options",
+    "profile_likes",
     "profile_score",
     "recipe_allergens",
     "recipe_cuisines",
@@ -1296,4 +1538,5 @@ __all__ = [
     "recipe_flavors",
     "recipe_info",
     "recipe_minutes",
+    "strictest_diet",
 ]

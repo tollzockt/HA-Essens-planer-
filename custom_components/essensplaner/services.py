@@ -18,7 +18,6 @@ from homeassistant.core import (
 )
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, entity_registry as er
-from homeassistant.helpers.service import async_register_admin_service
 import voluptuous as vol
 
 from .aldi import SOURCE_ALDI, async_find_aldi_stores, async_refresh_aldi_prices
@@ -1181,8 +1180,21 @@ def async_setup_services(hass: HomeAssistant) -> None:
     async def save_branch(call: ServiceCall) -> ServiceResponse:
         return {"branch": get_manager(hass).save_branch(dict(call.data))}
 
+    async def call_user(call: ServiceCall) -> Any:
+        """The Home Assistant user of a call (None: an automation, a script, the system)."""
+        user_id = call.context.user_id
+        return await hass.auth.async_get_user(user_id) if user_id else None
+
     async def remove_branch(call: ServiceCall) -> ServiceResponse:
         manager = get_manager(hass)
+        user = await call_user(call)
+        if user is not None and not user.is_admin:
+            # removing a store drops its prices and offers for everybody (1.5.1)
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="admin_required",
+                translation_placeholders={"action": "Läden entfernen"},
+            )
         removed = manager.remove_branch(call.data["branch"])
         return {"removed": removed, "main_branch": manager.branches_export()["main_branch"]}
 
@@ -1273,14 +1285,16 @@ def async_setup_services(hass: HomeAssistant) -> None:
         )
 
     async def receipt_save(call: ServiceCall) -> ServiceResponse:
-        return await async_save_receipt(get_manager(hass), dict(call.data["receipt"]))
+        return await async_save_receipt(
+            get_manager(hass), dict(call.data["receipt"]), await call_user(call)
+        )
 
     async def get_receipts(call: ServiceCall) -> ServiceResponse:
-        return receipts_view(get_manager(hass), call.data["limit"])
+        return receipts_view(get_manager(hass), call.data["limit"], user=await call_user(call))
 
     async def delete_receipt(call: ServiceCall) -> ServiceResponse:
         return await async_delete_receipt(
-            get_manager(hass), call.data["id"], call.data["remove_prices"]
+            get_manager(hass), call.data["id"], call.data["remove_prices"], await call_user(call)
         )
 
     async def search_products(call: ServiceCall) -> ServiceResponse:
@@ -1482,8 +1496,8 @@ def async_setup_services(hass: HomeAssistant) -> None:
         hass.services.async_register(
             DOMAIN, name, handler, schema=schema, supports_response=SupportsResponse.OPTIONAL
         )
-    # receipts are for admins (like their websockets, the upload and the image view);
-    # calls without a user (automations, scripts) are allowed
+    # receipts are for every user of the household (1.5.1, like their websockets, the
+    # upload and the image view); deleting: who added the receipt or an admin
     for name, handler, schema in (
         (SERVICE_RECEIPT_PARSE_TEXT, receipt_parse_text, RECEIPT_PARSE_TEXT_SCHEMA),
         (SERVICE_RECEIPT_SCAN, receipt_scan, RECEIPT_SCAN_SCHEMA),
@@ -1491,6 +1505,6 @@ def async_setup_services(hass: HomeAssistant) -> None:
         (SERVICE_GET_RECEIPTS, get_receipts, GET_RECEIPTS_SCHEMA),
         (SERVICE_DELETE_RECEIPT, delete_receipt, DELETE_RECEIPT_SCHEMA),
     ):
-        async_register_admin_service(
-            hass, DOMAIN, name, handler, schema=schema, supports_response=SupportsResponse.OPTIONAL
+        hass.services.async_register(
+            DOMAIN, name, handler, schema=schema, supports_response=SupportsResponse.OPTIONAL
         )

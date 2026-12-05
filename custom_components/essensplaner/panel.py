@@ -172,6 +172,10 @@ def ws_get_data(
     data["store_preference_names"] = {
         key: manager._preference_name(key) for key in data.get("store_preferences") or {}
     }
+    # who looks at the panel (1.5.1, people.py): {id, name, is_admin, favorite_recipes}
+    from .people import me_view
+
+    data["me"] = me_view(manager, connection.user)
     connection.send_result(msg["id"], data)
 
 
@@ -728,23 +732,24 @@ def _receipt_error(
         vol.Optional("limit", default=50): vol.All(vol.Coerce(int), vol.Range(min=1, max=200)),
     }
 )
-@websocket_api.require_admin
 @callback
 def ws_receipts(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Stored receipts, newest first (admins).
+    """Stored receipts, newest first (every user of the household, 1.5.1).
 
     Result {count, last_date, prices, ai_entity, ai_available, receipts: [{id, branch_id,
     retailer, retailer_name, store_label, date, total, sum, items, source, image,
-    media_content_id, image_url (signed, 24 h), prices, created, updated}]}.
+    media_content_id, image_url (signed, 24 h), prices, created, updated, added_by (who
+    added it), can_delete (this user: who added it or an admin)}]}.
     """
     if (manager := _loaded_manager(hass, connection, msg)) is None:
         return
     from .receipts import receipts_view
 
     connection.send_result(
-        msg["id"], receipts_view(manager, msg["limit"], _receipt_signer(hass, connection))
+        msg["id"],
+        receipts_view(manager, msg["limit"], _receipt_signer(hass, connection), connection.user),
     )
 
 
@@ -758,7 +763,6 @@ def ws_receipts(
         vol.Optional("entity_id"): vol.Any(None, str),
     }
 )
-@websocket_api.require_admin
 @websocket_api.async_response
 async def ws_receipt_parse(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
@@ -801,24 +805,26 @@ async def ws_receipt_parse(
 @websocket_api.websocket_command(
     {vol.Required("type"): f"{DOMAIN}/receipt_save", vol.Required("receipt"): dict}
 )
-@websocket_api.require_admin
 @websocket_api.async_response
 async def ws_receipt_save(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Store a reviewed receipt and set its prices (as the receipt_save service)."""
+    """Store a reviewed receipt and set its prices (as the receipt_save service); the
+    receipt remembers the user who added it."""
     if (manager := _loaded_manager(hass, connection, msg)) is None:
         return
     from .receipts import async_save_receipt, receipt_view
 
     try:
-        result = await async_save_receipt(manager, dict(msg["receipt"]))
+        result = await async_save_receipt(manager, dict(msg["receipt"]), connection.user)
     except HomeAssistantError as err:
         _receipt_error(connection, msg, err)
         return
     stored = manager.receipts.get(result["receipt"]["id"])
     if stored is not None:
-        result["receipt"] = receipt_view(manager, stored, _receipt_signer(hass, connection))
+        result["receipt"] = receipt_view(
+            manager, stored, _receipt_signer(hass, connection), connection.user
+        )
     connection.send_result(msg["id"], result)
 
 
@@ -830,18 +836,20 @@ async def ws_receipt_save(
         vol.Optional("remove_prices", default=False): bool,
     }
 )
-@websocket_api.require_admin
 @websocket_api.async_response
 async def ws_receipt_delete(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Delete a receipt and its image (as the delete_receipt service with id = receipt_id)."""
+    """Delete a receipt and its image (as the delete_receipt service with id = receipt_id):
+    the user who added it or an admin (else receipt_delete_forbidden)."""
     if (manager := _loaded_manager(hass, connection, msg)) is None:
         return
     from .receipts import async_delete_receipt
 
     try:
-        result = await async_delete_receipt(manager, msg["receipt_id"], msg["remove_prices"])
+        result = await async_delete_receipt(
+            manager, msg["receipt_id"], msg["remove_prices"], connection.user
+        )
     except HomeAssistantError as err:
         _receipt_error(connection, msg, err)
         return
@@ -883,6 +891,57 @@ def _entity_choices(
         if value and value not in seen:
             result.append({"value": value, "label": value, "available": False, "missing": True})
     return result
+
+
+# the AI integrations of Home Assistant the settings offer ("Anbieter einrichten", 1.5.1)
+AI_PROVIDERS = {
+    "anthropic": "Anthropic (Claude)",
+    "openai_conversation": "OpenAI",
+    "ollama": "Ollama",
+    "google_generative_ai_conversation": "Google Gemini",
+}
+_INTEGRATION_NAMES = {
+    "anthropic": "Anthropic",
+    "openai_conversation": "OpenAI",
+    "ollama": "Ollama",
+    "google_generative_ai_conversation": "Google Gemini",
+    "open_router": "OpenRouter",
+}
+
+
+def _with_integrations(hass: HomeAssistant, choices: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Add integration ("anthropic") and integration_name ("Anthropic") to entity choices:
+    the platform of the entity registry (entities without an entry stay as they are), so
+    the picker can say "Anthropic · Claude AI Task"."""
+    from homeassistant.loader import IntegrationNotLoaded, async_get_loaded_integration
+
+    registry = er.async_get(hass)
+    for choice in choices:
+        entry = registry.async_get(choice["value"])
+        domain = entry.platform if entry is not None else None
+        if not domain:
+            continue
+        name = _INTEGRATION_NAMES.get(domain)
+        if name is None:
+            try:
+                name = async_get_loaded_integration(hass, domain).name
+            except IntegrationNotLoaded:
+                name = domain.replace("_", " ").title()
+        choice["integration"] = domain
+        choice["integration_name"] = name
+    return choices
+
+
+def _ai_providers(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """[{domain, name, configured}]: the AI integrations and whether one is set up."""
+    return [
+        {
+            "domain": domain,
+            "name": name,
+            "configured": bool(hass.config_entries.async_entries(domain)),
+        }
+        for domain, name in AI_PROVIDERS.items()
+    ]
 
 
 def _settings_warnings(
@@ -1021,8 +1080,10 @@ def settings_view(hass: HomeAssistant, entry: Any) -> dict[str, Any]:
             "todo_entities": _entity_choices(
                 hass, "todo", values[CONF_SYNC_TODO], {own_list} if own_list else None
             ),
-            "ai_task_entities": _entity_choices(hass, "ai_task", values[CONF_RECEIPT_AI]),
-            "ai_entities": entity_choices(hass, values[CONF_AI_ENTITY]),
+            "ai_task_entities": _with_integrations(
+                hass, _entity_choices(hass, "ai_task", values[CONF_RECEIPT_AI])
+            ),
+            "ai_entities": _with_integrations(hass, entity_choices(hass, values[CONF_AI_ENTITY])),
             "ai_features": choice_list("ai_feature", AI_FEATURES),
             # 1.5.1: the profile
             "diets": choice_list("diet", DIETS),
@@ -1034,6 +1095,7 @@ def settings_view(hass: HomeAssistant, entry: Any) -> dict[str, Any]:
             "times": time_choices(),
         },
         "warnings": _settings_warnings(hass, manager, values),
+        "ai_providers": _ai_providers(hass),
         "branch_postcodes": manager.branch_postcodes() if manager is not None else [],
         "branches": len(manager.branches) if manager is not None else 0,
         "main_branch": manager.branch_label(main) if main else None,
@@ -1063,9 +1125,11 @@ def ws_get_settings(
     """The settings of the panel's ⚙️ view (admins): {values, defaults, fields, sections,
     choices: {meals, strategies, split_modes, offers_sources, stores, zones, todo_entities,
     ai_task_entities, ai_entities: [{value, label, available, kind (ai_task |
-    conversation), missing?}], ai_features: [{value, label}], 1.5.1: diets, allergens,
+    conversation), missing?, integration?, integration_name? (registered entities:
+    "anthropic", "Anthropic")}], ai_features: [{value, label}], 1.5.1: diets, allergens,
     cuisines, flavors, devices, weekdays, times: [{value, label}]}, warnings: [{key,
-    message}], branch_postcodes, branches, main_branch, main_branch_id, loaded, version}."""
+    message}], ai_providers: [{domain, name, configured}], branch_postcodes, branches,
+    main_branch, main_branch_id, loaded, version}."""
     entry = _settings_entry(hass)
     if entry is None:
         connection.send_error(msg["id"], "not_loaded", "Essensplaner ist nicht eingerichtet")
@@ -1142,6 +1206,163 @@ async def ws_ai_test(
 
     connection.send_result(
         msg["id"], await async_ai_test(hass, manager, msg.get("entity_id") or None)
+    )
+
+
+# ----------------------------------------------------------------------
+# People and their taste (1.5.1, people.py) – every signed-in user
+# ----------------------------------------------------------------------
+
+
+def _person_error(
+    connection: websocket_api.ActiveConnection, msg: dict[str, Any], err: HomeAssistantError
+) -> None:
+    from .manager import error_message
+
+    code = getattr(err, "translation_key", None) or "person_failed"
+    connection.send_error(msg["id"], code, error_message(err))
+
+
+def _people_result(hass: HomeAssistant, manager: Any, connection: Any) -> dict[str, Any]:
+    from .people import people_view
+
+    return {**people_view(manager, connection.user), "version": _integration_version(hass)}
+
+
+def _admin_only(
+    connection: websocket_api.ActiveConnection, msg: dict[str, Any], action: str
+) -> bool:
+    """True (and a German error) when the user is no admin."""
+    if connection.user.is_admin:
+        return False
+    from .manager import ERROR_MESSAGES_DE
+
+    connection.send_error(
+        msg["id"], "admin_required", ERROR_MESSAGES_DE["admin_required"].format(action=action)
+    )
+    return True
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/people"})
+@websocket_api.async_response
+async def ws_people(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Who is at the table: {me (own person id), is_admin, people: [{id, name, short, login,
+    me, eats, summary, editable, removable, profile? (own; admins: everybody's) {eats, diet,
+    allergies, cuisines, flavors, dislikes, favorites, favorite_recipes: [{id, name}]}}],
+    household: {summary, profile} ("Für alle", the ⚙️ settings), choices: {diet, allergies,
+    cuisines, flavors: [{value, label}]}, version}."""
+    if (manager := _loaded_manager(hass, connection, msg)) is None:
+        return
+    from .people import async_refresh_users
+
+    await async_refresh_users(manager)
+    connection.send_result(msg["id"], _people_result(hass, manager, connection))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/person_save",
+        vol.Optional("person_id"): vol.Any(None, str),
+        vol.Required("profile"): dict,
+    }
+)
+@callback
+def ws_person_save(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Save (a part of) a taste: profile {eats?, diet?, allergies?, cuisines?, flavors?,
+    dislikes?, favorites?, favorite_recipes? (ids), name? (people without login)} of
+    person_id (default: the own person). Everybody the own one, admins everybody's
+    (person_forbidden otherwise). No reload. Result: as essensplaner/people."""
+    if (manager := _loaded_manager(hass, connection, msg)) is None:
+        return
+    from .people import save_person
+
+    try:
+        save_person(
+            manager, msg.get("person_id") or connection.user.id, msg["profile"], connection.user
+        )
+    except HomeAssistantError as err:
+        _person_error(connection, msg, err)
+        return
+    connection.send_result(msg["id"], _people_result(hass, manager, connection))
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/person_add", vol.Required("name"): str}
+)
+@callback
+def ws_person_add(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """A person without login (admins): {id, …essensplaner/people}."""
+    if (manager := _loaded_manager(hass, connection, msg)) is None:
+        return
+    if _admin_only(connection, msg, "Personen hinzufügen"):
+        return
+    from .people import add_person
+
+    try:
+        person_id = add_person(manager, msg["name"])
+    except HomeAssistantError as err:
+        _person_error(connection, msg, err)
+        return
+    connection.send_result(
+        msg["id"], {"id": person_id, **_people_result(hass, manager, connection)}
+    )
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/person_remove", vol.Required("person_id"): str}
+)
+@callback
+def ws_person_remove(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Remove a person without login (admins). Result: as essensplaner/people."""
+    if (manager := _loaded_manager(hass, connection, msg)) is None:
+        return
+    if _admin_only(connection, msg, "Personen entfernen"):
+        return
+    from .people import remove_person
+
+    try:
+        remove_person(manager, msg["person_id"])
+    except HomeAssistantError as err:
+        _person_error(connection, msg, err)
+        return
+    connection.send_result(msg["id"], _people_result(hass, manager, connection))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/person_favorite",
+        vol.Required("recipe_id"): str,
+        vol.Optional("favorite", default=True): bool,
+    }
+)
+@callback
+def ws_person_favorite(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """ "⭐ Mein Lieblingsessen": mark (or unmark) a recipe as a favourite dish of the own
+    person. {recipe_id, favorite, favorite_recipes: [ids]}."""
+    if (manager := _loaded_manager(hass, connection, msg)) is None:
+        return
+    from .people import set_favorite_recipe
+
+    try:
+        recipes = set_favorite_recipe(
+            manager, connection.user.id, msg["recipe_id"], msg["favorite"], connection.user
+        )
+    except HomeAssistantError as err:
+        _person_error(connection, msg, err)
+        return
+    connection.send_result(
+        msg["id"],
+        {"recipe_id": msg["recipe_id"], "favorite": msg["favorite"], "favorite_recipes": recipes},
     )
 
 
@@ -1741,6 +1962,11 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_save_settings)
     websocket_api.async_register_command(hass, ws_ai_status)
     websocket_api.async_register_command(hass, ws_ai_test)
+    websocket_api.async_register_command(hass, ws_people)
+    websocket_api.async_register_command(hass, ws_person_save)
+    websocket_api.async_register_command(hass, ws_person_add)
+    websocket_api.async_register_command(hass, ws_person_remove)
+    websocket_api.async_register_command(hass, ws_person_favorite)
     websocket_api.async_register_command(hass, ws_products)
     websocket_api.async_register_command(hass, ws_product_detail)
     websocket_api.async_register_command(hass, ws_product_save)
