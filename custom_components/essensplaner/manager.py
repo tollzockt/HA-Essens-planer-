@@ -383,11 +383,25 @@ ERROR_MESSAGES_DE = {
         "Vorschläge nach Regeln funktionieren weiter."
     ),
     "ai_failed": "Die Anfrage an die KI {entity} ist fehlgeschlagen ({error}).",
+    "ai_too_long": (
+        "Die Antwort der KI {entity} wurde abgeschnitten – ihre Antwortlänge ist zu knapp "
+        "eingestellt. In Home Assistant unter Einstellungen → Geräte & Dienste → bei der "
+        "KI-Integration (z. B. Anthropic) die KI-Aufgabe konfigurieren, „Empfohlene "
+        "Modelleinstellungen“ abwählen und die maximale Anzahl Tokens der Antwort auf etwa "
+        "8000 erhöhen."
+    ),
     "ai_invalid": (
         "Die KI {entity} hat keine verwertbare Antwort (JSON) geliefert – bitte erneut versuchen."
     ),
     # the stock (1.5.1, inventory.py)
     "inventory_item_not_found": "„{name}“ ist nicht im Vorrat.",
+    "inventory_scan_no_ai": (
+        "Für Fotos vom Vorrat brauche ich eine KI-Aufgabe (AI Task), die Bilder lesen kann – wähle sie unter Essensplaner-Panel → Einstellungen → 🤖 KI (z. B. Claude). Bis dahin kannst du den Vorrat von Hand eintragen."
+    ),
+    "inventory_scan_no_image": ("Bitte ein Foto (JPG, PNG oder WebP) wählen."),
+    "inventory_scan_empty": (
+        "Auf dem Foto habe ich keine Vorräte erkannt – bitte näher heran, mit mehr Licht oder ein Regal nach dem anderen fotografieren."
+    ),
     "inventory_name_required": "Was soll in den Vorrat? Bitte einen Namen angeben.",
     "inventory_amount_invalid": "Die Menge muss größer als 0 sein.",
     "inventory_location_invalid": "Unbekannter Lagerort „{location}“ – möglich sind Vorratsraum, Kühlschrank, Gefrierschrank und Sonstiges.",

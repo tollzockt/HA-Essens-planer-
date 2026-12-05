@@ -119,7 +119,7 @@ AI_INSTRUCTIONS = (
     "Kilopreis als unit_price; Pfand und Leergut als eigene Zeile; Rabatte und "
     "Preisvorteile als eigene Zeile mit negativem total direkt nach dem Artikel; Summe, "
     "Zahlungsart (bar, Karte), Rückgeld, MwSt und Werbung weglassen; nichts erfinden – "
-    "Unlesbares als null."
+    "Unlesbares als null. Antworte kompakt in einer Zeile ohne Einrückung."
 )
 
 # ----------------------------------------------------------------------------------
@@ -1701,6 +1701,8 @@ async def async_scan_receipt(
     except TimeoutError as err:
         raise _error("receipt_ai_failed", error="keine Antwort") from err
     except (HomeAssistantError, vol.Invalid) as err:
+        if ai.too_long(err):  # the answer was cut off: say how to raise the limit
+            raise _error("ai_too_long", entity=entity) from err
         raise _error("receipt_ai_failed", error=str(err) or type(err).__name__) from err
     finally:
         ai.AI_ACTIVE.reset(token)

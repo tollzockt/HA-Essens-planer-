@@ -251,6 +251,15 @@
     "inventory_item_not_found": {
       "message": "\"{name}\" is not in stock."
     },
+    "inventory_scan_no_ai": {
+      "message": "Photos of the stock need an AI task that reads images – pick one under Essensplaner panel → Settings → 🤖 AI (e.g. Claude). Until then add the stock by hand."
+    },
+    "inventory_scan_no_image": {
+      "message": "Please choose a photo (JPG, PNG or WebP)."
+    },
+    "inventory_scan_empty": {
+      "message": "No stock was recognised on the photo – please move closer, use more light or take one shelf at a time."
+    },
     "inventory_name_required": {
       "message": "A name is required for a stock entry."
     },
@@ -439,6 +448,9 @@
     },
     "ai_failed": {
       "message": "The request to the AI {entity} failed ({error})."
+    },
+    "ai_too_long": {
+      "message": "The answer of the AI {entity} was cut off – its answer length is set too low. In Home Assistant under Settings → Devices & services → your AI integration (e.g. Anthropic) configure the AI task, untick “Recommended model settings” and raise the maximum tokens of the response to about 8000."
     },
     "ai_invalid": {
       "message": "The AI {entity} returned no usable answer (JSON) – please try again."

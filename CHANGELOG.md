@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.7.1
+
+- **Vorrat per Foto:** „📷 Foto“ im Vorrat – ein Foto vom Regal, vom Kühlschrank oder vom
+  Einkauf; die KI-Aufgabe (z. B. Claude) listet auf, was sie erkennt, nach der Prüfung kommt
+  es in den Vorrat. Es wird nur das Foto geschickt und danach gelöscht; was schon im Vorrat
+  liegt, ist nicht vorausgewählt.
+- **KI-Antwort abgeschnitten** („output token limit“): Artikel und Rezepte werden in
+  kleineren Portionen sortiert und bei abgeschnittener Antwort automatisch mit weniger
+  Einträgen erneut gefragt; die Meldung sagt, wo sich die Antwortlänge in Home Assistant
+  erhöhen lässt.
+
 ## 1.7.0
 
 Kurzfassung (ausführliche Notizen und README folgen).

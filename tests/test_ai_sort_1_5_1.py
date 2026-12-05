@@ -11,6 +11,7 @@ import json
 from typing import Any
 
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 import pytest
@@ -578,3 +579,38 @@ async def test_client_allowance(hass: HomeAssistant) -> None:
     assert client.limit == 43
     client.allow(1)
     assert client.limit == 43
+
+
+async def test_cut_off_answers_are_asked_again_with_fewer(
+    hass: HomeAssistant, bare: MockConfigEntry, monkeypatch
+) -> None:
+    """1.7.1: an answer the AI cut off (output token limit) is asked again with half as many
+    articles – nothing is skipped; at MIN_BATCH the run stops and says how to raise it."""
+    monkeypatch.setattr(ai_sort, "BATCH_SIZE", 20)
+    monkeypatch.setattr(ai_sort, "MIN_BATCH", 4)
+    every = _answer_all(category="Backen & Süßes", kind="food", keys=[], confidence=0.9)
+    limit = {"max": 6}
+
+    async def answer(call: ServiceCall) -> dict[str, Any]:
+        if len(_data(dict(call.data))["products"]) > limit["max"]:
+            raise HomeAssistantError(
+                "Claude reached the output token limit before completing the response"
+            )
+        return await every(call)
+
+    calls, manager = await _with_ai(hass, bare, answer)
+    for n in range(12):
+        _unknown(manager, f"mg_u{n}", f"Knusperding {n}", brand="Sonnenhof")
+    result = await ai_sort.async_sort(hass, manager, "products")
+    assert [len(_data(c)["products"]) for c in calls] == [12, 6, 6]
+    assert result["ok"] and result["checked"] == 12 and result["products"]["skipped"] == 0
+    assert product_counts(manager)["unsorted"] == 0
+    # still too long with the fewest: stop, with the hint
+    for n in range(8):
+        _unknown(manager, f"mg_v{n}", f"Raschelding {n}", brand="Sonnenhof")
+    limit["max"] = 0
+    calls.clear()
+    result = await ai_sort.async_sort(hass, manager, "products")
+    assert [len(_data(c)["products"]) for c in calls] == [8, 4]
+    assert result["products"]["code"] == "ai_too_long"
+    assert "8000" in result["products"]["errors"][0]

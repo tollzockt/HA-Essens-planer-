@@ -251,6 +251,15 @@
     "inventory_item_not_found": {
       "message": "„{name}“ ist nicht im Vorrat."
     },
+    "inventory_scan_no_ai": {
+      "message": "Für Fotos vom Vorrat brauche ich eine KI-Aufgabe (AI Task), die Bilder lesen kann – wähle sie unter Essensplaner-Panel → Einstellungen → 🤖 KI (z. B. Claude). Bis dahin kannst du den Vorrat von Hand eintragen."
+    },
+    "inventory_scan_no_image": {
+      "message": "Bitte ein Foto (JPG, PNG oder WebP) wählen."
+    },
+    "inventory_scan_empty": {
+      "message": "Auf dem Foto habe ich keine Vorräte erkannt – bitte näher heran, mit mehr Licht oder ein Regal nach dem anderen fotografieren."
+    },
     "inventory_name_required": {
       "message": "Was soll in den Vorrat? Bitte einen Namen angeben."
     },
@@ -439,6 +448,9 @@
     },
     "ai_failed": {
       "message": "Die Anfrage an die KI {entity} ist fehlgeschlagen ({error})."
+    },
+    "ai_too_long": {
+      "message": "Die Antwort der KI {entity} wurde abgeschnitten – ihre Antwortlänge ist zu knapp eingestellt. In Home Assistant unter Einstellungen → Geräte & Dienste → bei der KI-Integration (z. B. Anthropic) die KI-Aufgabe konfigurieren, „Empfohlene Modelleinstellungen“ abwählen und die maximale Anzahl Tokens der Antwort auf etwa 8000 erhöhen."
     },
     "ai_invalid": {
       "message": "Die KI {entity} hat keine verwertbare Antwort (JSON) geliefert – bitte erneut versuchen."

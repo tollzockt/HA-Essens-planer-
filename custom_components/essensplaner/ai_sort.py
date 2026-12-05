@@ -67,9 +67,14 @@ SORT_TARGETS = (TARGET_PRODUCTS, TARGET_RECIPES)
 TARGETS = (*SORT_TARGETS, TARGET_ALL)
 FEATURES = {TARGET_PRODUCTS: AI_FEATURE_PRODUCTS, TARGET_RECIPES: AI_FEATURE_RECIPES}
 
-BATCH_SIZE = 60
-MAX_REQUESTS = 5  # articles per run (the button continues with the rest)
-RECIPE_MAX_REQUESTS = 3
+# per request: small enough that the answer stays below the output limit of cloud models
+# (Home Assistant's Anthropic integration: 3000 tokens by default); a request whose answer
+# is still cut off (ai_too_long) is sent again with half as many, down to MIN_BATCH
+BATCH_SIZE = 30
+MIN_BATCH = 5
+MAX_REQUESTS = 10  # articles per run (the button continues with the rest)
+RECIPE_MAX_REQUESTS = 6
+TOO_LONG = "ai_too_long"
 # the JSON of one request stays below the cap of ai.py (nothing is cut off)
 PAYLOAD_LIMIT = PAYLOAD_MAX - 500
 MIN_CONFIDENCE = 0.5
@@ -85,7 +90,14 @@ WEEKLY_HOUR = 3
 FIRST_WEEK_DAYS = 7
 # errors after which a run stops (nothing more would be answered)
 STOP_CODES = frozenset(
-    {"ai_feature_off", "ai_not_configured", "ai_unavailable", "ai_busy", "ai_failed"}
+    {
+        "ai_feature_off",
+        "ai_not_configured",
+        "ai_unavailable",
+        "ai_busy",
+        "ai_failed",
+        "ai_too_long",
+    }
 )
 
 # tags the AI may add to a recipe
@@ -133,7 +145,8 @@ PRODUCT_INSTRUCTIONS = (
     + PRODUCT_KINDS_TEXT
     + '. keys: nur Schlüssel aus "known_keys", die der Artikel selbst ist (Butter → '
     '"butter", Butterkekse nicht "butter"), sonst []. confidence: 0 bis 1, wie sicher du '
-    "bist. Lass keinen Artikel aus und erfinde keine ids."
+    "bist. Lass keinen Artikel aus und erfinde keine ids. Antworte kompakt in einer Zeile, "
+    "ohne Einrückung und ohne Erklärung."
 )
 RECIPE_TASK = "Essensplaner Rezepte sortieren"
 RECIPE_INSTRUCTIONS = (
@@ -145,7 +158,8 @@ RECIPE_INSTRUCTIONS = (
     "component (Sauce, Dip, Dressing, Aufstrich, Kräuterbutter). tags: höchstens "
     f"{MAX_AI_TAGS} passende zusätzliche Tags, nur aus: "
     + ", ".join(ALLOWED_TAGS)
-    + " (sonst []). confidence: 0 bis 1. Lass kein Rezept aus und erfinde keine ids."
+    + " (sonst []). confidence: 0 bis 1. Lass kein Rezept aus und erfinde keine ids. "
+    "Antworte kompakt in einer Zeile, ohne Einrückung und ohne Erklärung."
 )
 
 
@@ -408,7 +422,7 @@ def _product_keys(product: dict[str, Any], matcher: Any) -> list[str]:
 
 
 def product_batch(
-    candidates: list[dict[str, Any]], matcher: Any
+    candidates: list[dict[str, Any]], matcher: Any, most: int | None = None
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """(payload, {sent id: product id}) of the next request: ≤ BATCH_SIZE products whose
     JSON stays below PAYLOAD_LIMIT – name, brand, pack, the rules' category / kind / keys
@@ -420,7 +434,7 @@ def product_batch(
     known: set[str] = set()
     ids: dict[str, str] = {}
     for product in candidates:
-        if len(entries) >= BATCH_SIZE:
+        if len(entries) >= (most or BATCH_SIZE):
             break
         pack = product_pack(product)
         sid = f"p{len(entries) + 1}"
@@ -532,13 +546,13 @@ async def _async_products(
     candidates = product_candidates(manager, auto, state.get("since") if auto else None)
     matcher = KeyMatcher(all_keys(manager))
     position = 0
+    size = BATCH_SIZE
     while position < len(candidates) and part["requests"] < MAX_REQUESTS:
         if manager.unloaded or store.unloaded:
             break
-        payload, ids = product_batch(candidates[position:], matcher)
+        payload, ids = product_batch(candidates[position:], matcher, size)
         if not ids:
             break
-        position += len(ids)
         part["requests"] += 1
         report(TARGET_PRODUCTS, part["requests"])
         try:
@@ -546,10 +560,15 @@ async def _async_products(
                 hass, manager, AI_FEATURE_PRODUCTS, PRODUCT_TASK, PRODUCT_INSTRUCTIONS, payload
             )
         except ServiceValidationError as err:
+            if err.translation_key == TOO_LONG and len(ids) > MIN_BATCH:
+                size = max(MIN_BATCH, len(ids) // 2)  # the same articles, fewer per request
+                continue
+            position += len(ids)
             part["skipped"] += len(ids)
             if _fail(part, err) in STOP_CODES:
                 break
             continue
+        position += len(ids)
         if manager.unloaded or store.unloaded:
             break
         apply_products(manager, answer, ids, set(payload["known_keys"]), part)
@@ -579,13 +598,15 @@ def recipe_candidates(manager: EssensplanerManager, auto: bool = False) -> list[
     return found
 
 
-def recipe_batch(candidates: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, str]]:
+def recipe_batch(
+    candidates: list[dict[str, Any]], most: int | None = None
+) -> tuple[dict[str, Any], dict[str, str]]:
     """(payload, {sent id: recipe id}): name, tags, ingredient names (≤ RECIPE_INGREDIENTS)
     and the rules' kind – no notes, no source, no amounts."""
     entries: list[dict[str, Any]] = []
     ids: dict[str, str] = {}
     for recipe in candidates:
-        if len(entries) >= BATCH_SIZE:
+        if len(entries) >= (most or BATCH_SIZE):
             break
         sid = f"r{len(entries) + 1}"
         names = [
@@ -680,14 +701,14 @@ async def _async_recipes(
     part = _part()
     candidates = recipe_candidates(manager, auto)
     position = 0
+    size = BATCH_SIZE
     changed = False
     while position < len(candidates) and part["requests"] < RECIPE_MAX_REQUESTS:
         if manager.unloaded:
             break
-        payload, ids = recipe_batch(candidates[position:])
+        payload, ids = recipe_batch(candidates[position:], size)
         if not ids:
             break
-        position += len(ids)
         part["requests"] += 1
         report(TARGET_RECIPES, part["requests"])
         try:
@@ -695,10 +716,15 @@ async def _async_recipes(
                 hass, manager, AI_FEATURE_RECIPES, RECIPE_TASK, RECIPE_INSTRUCTIONS, payload
             )
         except ServiceValidationError as err:
+            if err.translation_key == TOO_LONG and len(ids) > MIN_BATCH:
+                size = max(MIN_BATCH, len(ids) // 2)  # the same recipes, fewer per request
+                continue
+            position += len(ids)
             part["skipped"] += len(ids)
             if _fail(part, err) in STOP_CODES:
                 break
             continue
+        position += len(ids)
         if manager.unloaded:
             break
         changed = apply_recipes(manager, answer, ids, part) or changed

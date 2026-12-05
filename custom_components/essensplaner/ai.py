@@ -381,6 +381,20 @@ def build_prompt(instructions: str, payload_text: str) -> str:
     return f"{instructions.strip()}\n\nDaten (JSON):\n{payload_text}\n\n{NO_TOOLS}"
 
 
+# the provider cut the answer off (Home Assistant's Anthropic integration returns at most
+# 3000 tokens unless the user raises it): ai_too_long, callers send less per request
+_TOO_LONG_RE = re.compile(
+    r"output token limit|max[_ ]tokens|maximum (?:number of )?tokens|token limit|"
+    r"finish.reason.{0,6}length|response was truncated",
+    re.IGNORECASE,
+)
+
+
+def too_long(error: Any) -> bool:
+    """True if the error text of an AI entity says its answer hit the output limit."""
+    return bool(_TOO_LONG_RE.search(str(error or "")))
+
+
 def _short(text: Any) -> str:
     value = re.sub(r"\s+", " ", str(text or "")).strip()
     return value if len(value) <= ERROR_TEXT_MAX else f"{value[: ERROR_TEXT_MAX - 1]}…"
@@ -402,6 +416,8 @@ def parse_answer(mode: str, response: Any, entity: str) -> Any:
         plain = speech.get("plain") if isinstance(speech.get("plain"), dict) else {}
         text = str(plain.get("speech") or "")
         if inner.get("response_type") == "error":
+            if too_long(text):
+                raise _error("ai_too_long", entity=entity)
             raise _error("ai_failed", entity=entity, error=_short(text) or "Fehlerantwort")
     try:
         return extract_json(text)
@@ -446,6 +462,8 @@ async def _async_request(
             "ai_failed", entity=entity, error=f"keine Antwort nach {round(timeout)} s"
         ) from err
     except (HomeAssistantError, vol.Invalid, ValueError, KeyError) as err:
+        if too_long(err):
+            raise _error("ai_too_long", entity=entity) from err
         raise _error("ai_failed", entity=entity, error=_short(err) or type(err).__name__) from err
     finally:
         AI_ACTIVE.reset(token)
@@ -585,7 +603,7 @@ async def async_ai_test(
     except ServiceValidationError as err:
         code = err.translation_key or "ai_failed"
         result.update(code=code, error=error_message(err))
-        if code in ("ai_failed", "ai_invalid"):  # the request was sent
+        if code in ("ai_failed", "ai_invalid", "ai_too_long"):  # the request was sent
             result["seconds"] = round(max(0.0, time.monotonic() - started), 1)
             _remember(state, False, started, mode=mode, feature="test", code=code)
         return result
@@ -613,4 +631,5 @@ __all__ = [
     "entity_choices",
     "extract_json",
     "payload_json",
+    "too_long",
 ]

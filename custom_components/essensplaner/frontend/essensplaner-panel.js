@@ -1180,6 +1180,18 @@ const STYLE = `
   .stockadd .sgst button:hover { background: var(--ep-accent-bg); }
   .stockadd .sgst .meta { margin-left: auto; white-space: nowrap; }
   .stockadd .amt { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .sphoto { display: flex; flex-direction: column; gap: 12px; }
+  .sphoto .prow { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-top: 1px solid var(--ep-divider); }
+  .sphoto .prow:first-child { border-top: 0; }
+  .sphoto .prow.off .pmain { opacity: 0.5; }
+  .sphoto .pck { padding: 9px 2px 9px 0; display: flex; }
+  .sphoto .pck input { width: 22px; height: 22px; }
+  .sphoto .pmain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+  .sphoto .pline { display: grid; grid-template-columns: minmax(0, 0.75fr) minmax(0, 0.95fr) minmax(0, 1.5fr); gap: 6px; font-size: inherit; }
+  .sphoto .pline input, .sphoto .pline select { font-size: 14px; padding-left: 9px; padding-right: 4px; }
+  .sphoto .pline input, .sphoto .pline select, .sphoto .pname { min-width: 0; width: 100%; }
+  .sphoto .phave { font-size: 12px; line-height: 1.35; color: var(--ep-secondary-text); overflow-wrap: anywhere; }
+  .sphoto .pbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; color: var(--ep-secondary-text); }
   .stockadd .lfield { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--ep-secondary-text); }
   .stockadd .locs { display: flex; flex-wrap: wrap; gap: 6px; }
   .stockadd .locs .chip { font-size: 13.5px; padding: 8px 13px; min-height: 38px; }
@@ -2785,9 +2797,9 @@ class EssensplanerPanel extends HTMLElement {
   _renderStock() {
     const inv = this._data.inventory || {};
     const items = inv.items || [];
-    const add = `<button class="btn primary" data-action="stock-add">＋ Vorrat</button>`;
+    const add = `<button class="btn" data-action="stock-photo" title="Vorrat per Foto erfassen">📷 Foto</button><button class="btn primary" data-action="stock-add">＋ Vorrat</button>`;
     if (!items.length) {
-      return `<div class="empty"><div class="big">🏠</div>Noch nichts im Vorrat.<br><span class="hint">Abgehakte Einkäufe landen hier von selbst – oder trag ein, was du da hast. Der Plan nutzt es zuerst, und die Einkaufsliste kauft es nicht doppelt.</span><div style="margin-top:16px">${add}</div></div>`;
+      return `<div class="empty"><div class="big">🏠</div>Noch nichts im Vorrat.<br><span class="hint">Abgehakte Einkäufe landen hier von selbst – oder trag ein, was du da hast, auch per Foto vom Regal. Der Plan nutzt es zuerst, und die Einkaufsliste kauft es nicht doppelt.</span><div class="row" style="margin-top:16px;justify-content:center">${add}</div></div>`;
     }
     const q = fold(this._stockQuery.trim());
     const shown = q ? items.filter((i) => fold(`${i.name} ${i.note || ""} ${i.product?.title || ""}`).includes(q)) : items;
@@ -2929,6 +2941,200 @@ class EssensplanerPanel extends HTMLElement {
       });
       if (!it && window.innerWidth >= 600) name.focus();
     });
+  }
+
+  /* ------------------------------------------------------------ stock from a photo (1.7.1) */
+  /** "📷 Foto" in the stock: a photo of the shelf, the fridge or the shopping → the AI lists
+   *  what it sees → the user reviews → the stock. Only the photo is sent to the AI task and
+   *  it is deleted after reading; nothing is stored before "übernehmen". */
+  _openStockPhoto() {
+    this._stockPhoto = { busy: null, error: null, items: null };
+    this._renderStockPhoto();
+  }
+
+  _renderStockPhoto() {
+    const st = this._stockPhoto;
+    if (!st) return;
+    const ai = this._aiState();
+    const touch = window.matchMedia?.("(pointer: coarse)")?.matches;
+    const locations = this._data.inventory?.locations || [];
+    const baseUnits = ["", "g", "ml", "Pck.", "Dose", "Glas", "Becher", "Flasche", "Bund"];
+    const err = st.error ? `<div class="notice err">${esc(st.error)}</div>` : "";
+    let body;
+    let footer;
+    if (st.items) {
+      const rows = st.items
+        .map((it, i) => {
+          const units = baseUnits.includes(it.unit) ? baseUnits : [...baseUnits, it.unit];
+          return `<div class="prow ${it.on ? "" : "off"}" data-i="${i}">
+            <label class="pck"><input type="checkbox" class="pon" ${it.on ? "checked" : ""} aria-label="${esc(it.name)} übernehmen"></label>
+            <div class="pmain">
+              <input class="pname" value="${esc(it.name)}" aria-label="Name" autocomplete="off">
+              <div class="pline">
+                <input class="pamount" inputmode="decimal" value="${esc(String(it.amount).replace(".", ","))}" aria-label="Menge ${esc(it.name)}">
+                <select class="punit" aria-label="Einheit ${esc(it.name)}">${units.map((u) => `<option value="${esc(u)}" ${it.unit === u ? "selected" : ""}>${u ? esc(u) : "Stück"}</option>`).join("")}</select>
+                <select class="ploc" aria-label="Ort ${esc(it.name)}">${locations.map((l) => `<option value="${esc(l.id)}" ${it.location === l.id ? "selected" : ""}>${esc(l.label)}</option>`).join("")}</select>
+              </div>
+              ${it.have ? `<div class="phave">🏠 schon im Vorrat: ${esc(it.have)} – angehakt kommt es dazu</div>` : ""}
+            </div>
+          </div>`;
+        })
+        .join("");
+      const on = st.items.filter((i) => i.on).length;
+      body = `<div class="sphoto">
+        <div class="pbar"><span>${st.items.length === 1 ? "1 Sache erkannt" : `${st.items.length} Sachen erkannt`} – prüfe Namen und Mengen.</span><button class="btn small pall">${on === st.items.length ? "Keine" : "Alle"}</button></div>
+        ${err}
+        <div class="splist">${rows}</div>
+      </div>`;
+      footer = `<button class="btn pagain" ${st.busy ? "disabled" : ""}>📷 Anderes Foto</button><button class="btn primary psave" ${st.busy || !on ? "disabled" : ""}>${st.busy === "save" ? "⏳ Speichern …" : on ? `${on} in den Vorrat` : "Nichts ausgewählt"}</button>`;
+    } else {
+      const busy = st.busy === "upload" ? "⏳ Foto wird hochgeladen …" : st.busy === "ai" ? "⏳ Die KI schaut sich das Foto an … (bis zu ein paar Minuten)" : "";
+      const noAi = ai.available
+        ? ""
+        : `<div class="notice warn">${ai.entity ? `Die KI-Aufgabe ${esc(ai.entity)} ist gerade nicht erreichbar.` : `Dafür braucht es eine KI-Aufgabe, die Bilder lesen kann (z. B. Claude) – ${this._isAdmin() ? "⚙️ Einstellungen → KI" : "ein Admin richtet sie in den Einstellungen ein"}.`}</div>`;
+      body = `<div class="sphoto">
+        <div class="hint">Fotografiere ein Regal, den Kühlschrank oder deinen Einkauf. Die KI listet auf, was sie erkennt – du prüfst die Liste, bevor etwas in den Vorrat kommt. Der KI wird nur das Foto geschickt; es wird danach gelöscht.</div>
+        ${noAi}
+        ${busy ? `<div class="notice">${busy}</div>` : ""}
+        ${err}
+        <div class="row" style="margin:0">
+          ${touch ? `<button class="btn primary pcam" ${st.busy || !ai.available ? "disabled" : ""}>📷 Foto aufnehmen</button>` : ""}
+          <button class="btn ${touch ? "" : "primary"} pfile" ${st.busy || !ai.available ? "disabled" : ""}>🖼️ Foto auswählen</button>
+          <input type="file" accept="image/*" capture="environment" class="pcamin" hidden>
+          <input type="file" accept="image/*" class="pfilein" hidden>
+        </div>
+        <div class="hint">Tipp: lieber mehrere Fotos von nah als eines von weit weg – Etiketten nach vorn.</div>
+      </div>`;
+      footer = `<button class="btn" data-close>Schließen</button>`;
+    }
+    this._showModal(
+      "📷 Vorrat per Foto",
+      body,
+      footer,
+      (root) => {
+        const camIn = root.querySelector(".pcamin");
+        const fileIn = root.querySelector(".pfilein");
+        root.querySelector(".pcam")?.addEventListener("click", () => camIn.click());
+        root.querySelector(".pfile")?.addEventListener("click", () => fileIn.click());
+        const onFile = (ev) => {
+          const file = ev.target.files?.[0];
+          ev.target.value = "";
+          if (file) this._stockPhotoFile(file);
+        };
+        camIn?.addEventListener("change", onFile);
+        fileIn?.addEventListener("change", onFile);
+        if (!st.items) return;
+        const sync = () => {
+          const on = st.items.filter((i) => i.on).length;
+          const save = root.querySelector(".psave");
+          save.disabled = Boolean(st.busy) || !on;
+          save.textContent = on ? `${on} in den Vorrat` : "Nichts ausgewählt";
+          root.querySelector(".pall").textContent = on === st.items.length ? "Keine" : "Alle";
+        };
+        root.querySelector(".splist").addEventListener("input", (ev) => {
+          const row = ev.target.closest(".prow");
+          const it = row && st.items[Number(row.dataset.i)];
+          if (!it) return;
+          if (ev.target.classList.contains("pon")) {
+            it.on = ev.target.checked;
+            row.classList.toggle("off", !it.on);
+            sync();
+          } else if (ev.target.classList.contains("pname")) it.name = ev.target.value;
+          else if (ev.target.classList.contains("pamount")) it.amount = ev.target.value;
+          else if (ev.target.classList.contains("punit")) it.unit = ev.target.value;
+          else if (ev.target.classList.contains("ploc")) it.location = ev.target.value;
+        });
+        root.querySelector(".pall").addEventListener("click", () => {
+          const all = st.items.every((i) => i.on);
+          st.items.forEach((i) => (i.on = !all));
+          this._renderStockPhoto();
+        });
+        root.querySelector(".pagain").addEventListener("click", () => {
+          if (!confirm("Die erkannte Liste verwerfen und ein anderes Foto nehmen?")) return;
+          this._openStockPhoto();
+        });
+        root.querySelector(".psave").addEventListener("click", () => this._stockPhotoSave());
+      },
+      {
+        // an upload, the AI's answer or the reviewed list is not lost by a tap beside the dialog
+        sticky: () => Boolean(st.busy || st.items),
+        guard: () => this._stockPhoto !== st || !(st.busy === "ai" || st.items) || confirm(st.busy === "ai" ? "Die KI schaut sich das Foto noch an. Trotzdem abbrechen?" : "Die erkannte Liste verwerfen?"),
+      },
+    );
+    const modal = this._modalRoot.querySelector(".modal");
+    if (modal && st.items) modal.style.width = "min(640px, 100%)";
+  }
+
+  async _stockPhotoFile(file) {
+    const st = this._stockPhoto;
+    if (!st || st.busy) return;
+    const shown = () => this._stockPhoto === st && Boolean(this._modalRoot.querySelector(".sphoto"));
+    if (!/^image\//.test(file.type || "") && !/\.(jpe?g|png|webp)$/i.test(file.name || "")) {
+      st.error = "Bitte ein Foto (JPG, PNG oder WebP) wählen.";
+      return this._renderStockPhoto();
+    }
+    st.busy = "upload";
+    st.error = null;
+    this._renderStockPhoto();
+    try {
+      const small = await this._shrinkImage(file);
+      if (small.size > RECEIPT_MAX_BYTES) throw new Error("Das Foto ist zu groß (höchstens 10 MB).");
+      const upload = await this._uploadReceiptFile(small);
+      st.busy = "ai";
+      if (shown()) this._renderStockPhoto();
+      const res = await this._hass.callWS({ type: `${DOMAIN}/inventory_scan`, upload_id: upload.upload_id });
+      // what the stock already holds is not ticked: a shelf photographed twice counts once
+      st.items = (res.items || []).map((i) => ({ ...i, on: !i.have }));
+    } catch (e) {
+      st.error = errText(e);
+    } finally {
+      st.busy = null;
+    }
+    if (shown()) this._renderStockPhoto();
+  }
+
+  async _stockPhotoSave() {
+    const st = this._stockPhoto;
+    if (!st?.items || st.busy) return;
+    const items = [];
+    for (const it of st.items.filter((i) => i.on)) {
+      const name = String(it.name || "").trim();
+      const amount = Number(String(it.amount ?? "").trim().replace(",", "."));
+      if (!name || !Number.isFinite(amount) || amount <= 0) {
+        st.error = `Bitte Name und Menge prüfen${name ? ` („${name}“)` : ""} – die Menge muss eine Zahl größer 0 sein.`;
+        return this._renderStockPhoto();
+      }
+      const row = { name, amount, unit: it.unit || "", location: it.location || null };
+      if (it.best_before) row.best_before = it.best_before;
+      items.push(row);
+    }
+    if (!items.length) return;
+    st.busy = "save";
+    st.error = null;
+    this._renderStockPhoto();
+    try {
+      const res = await this._hass.callWS({ type: `${DOMAIN}/inventory_add_many`, items });
+      if (res.inventory) this._data.inventory = res.inventory;
+      const failed = res.failed || [];
+      if (failed.length) {
+        // what did not fit stays in the dialog with its reason
+        const bad = new Set(failed.map((f) => f.name));
+        st.items = st.items.filter((i) => i.on && bad.has(String(i.name || "").trim()));
+        st.error = `${failed.length === 1 ? "1 Sache wurde" : `${failed.length} Sachen wurden`} nicht übernommen: ${failed[0].error}`;
+        st.busy = null;
+        this._renderContent();
+        return this._renderStockPhoto();
+      }
+      this._stockPhoto = null;
+      this._closeModal();
+      this._renderContent();
+      const n = (res.added || []).length;
+      this._toast(`🏠 ${n === 1 ? "1 Sache liegt" : `${n} Sachen liegen`} jetzt im Vorrat`);
+    } catch (e) {
+      st.busy = null;
+      st.error = errText(e);
+      this._renderStockPhoto();
+    }
   }
 
   /* ------------------------------------------------------------ article search ("Artikel hinzufügen") */
@@ -3597,6 +3803,9 @@ class EssensplanerPanel extends HTMLElement {
         break;
       case "stock-add":
         this._openStockItem(null);
+        break;
+      case "stock-photo":
+        this._openStockPhoto();
         break;
       case "stock-edit":
         this._openStockItem(d.id);
