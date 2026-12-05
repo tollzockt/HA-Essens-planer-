@@ -10,9 +10,13 @@ No price of another chain is ever estimated from a receipt.
 Storage: its own file essensplaner.receipts.<entry_id> {version, receipts: [...],
 uploads: {upload_id: ...}, aliases: {...}} (≤ MAX_RECEIPTS receipts, the oldest go) and
 the images in <config>/.storage/essensplaner_receipts/<id>.<ext> – not in a media folder,
-which every Home Assistant user may browse: only admins see them (image view, panel); the
-AI Task gets them through the integration's own media source (media_source.py), which
-lists nothing. Only receipt files (<hex id>.<ext>) are ever deleted.
+which lists them for everybody outside the panel: they are only shown in the panel
+(image view); the AI Task gets them through the integration's own media source
+(media_source.py), which lists nothing. Only receipt files (<hex id>.<ext>) are ever
+deleted.
+
+1.5.1: every user of the household may add receipts (panel, services, upload); a receipt
+remembers who added it (added_by, added_by_id) and is deleted by that user or an admin.
 """
 
 from __future__ import annotations
@@ -29,7 +33,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
-from homeassistant.components.http import HomeAssistantView, require_admin
+from homeassistant.components.http import HomeAssistantView
 from homeassistant.components.http.const import KEY_HASS_REFRESH_TOKEN_ID
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -1817,7 +1821,25 @@ def _clean_items(raw_items: Any) -> list[dict[str, Any]]:
     return items
 
 
-async def async_save_receipt(manager: EssensplanerManager, data: dict[str, Any]) -> dict[str, Any]:
+def receipt_user(user: Any) -> tuple[str, str] | None:
+    """(user id, display name) of a Home Assistant user for added_by (None: no user)."""
+    if user is None or not getattr(user, "id", None):
+        return None
+    return (str(user.id), str(getattr(user, "name", None) or "").strip() or "Benutzer")
+
+
+def may_delete_receipt(receipt: dict[str, Any], user: Any = None) -> bool:
+    """Who added a receipt and admins may delete it (calls without a user: always)."""
+    return bool(
+        user is None
+        or getattr(user, "is_admin", False)
+        or (receipt.get("added_by_id") and receipt.get("added_by_id") == getattr(user, "id", None))
+    )
+
+
+async def async_save_receipt(
+    manager: EssensplanerManager, data: dict[str, Any], user: Any = None
+) -> dict[str, Any]:
     """Store a reviewed receipt and set its mapped articles as the store's own prices.
 
     data: {branch | branch_id | store, date, items: [{name, key?, price, amount?, unit?,
@@ -1829,10 +1851,13 @@ async def async_save_receipt(manager: EssensplanerManager, data: dict[str, Any])
     saved, kept, offer, unknown}. A line at the price of a leaflet offer of the store on
     the receipt's day (status "offer", see receipt_offer()) only goes into the price
     history, unless the item says "regular": true ("trotzdem als Normalpreis").
+    user (1.5.1): the Home Assistant user who adds the receipt – stored as added_by /
+    added_by_id (a corrected receipt keeps who added it).
     """
     from .manager import _error
 
     store = manager.receipts
+    added = receipt_user(user)
     branch, retailer = _resolve_store(manager, data)
     day = _receipt_day(manager, data.get("date"))
     items = _clean_items(data.get("items"))
@@ -1930,6 +1955,8 @@ async def async_save_receipt(manager: EssensplanerManager, data: dict[str, Any])
         "upload_id": (previous or {}).get("upload_id"),
         "created": (previous or {}).get("created") or dt_util.utcnow().isoformat(),
         "updated": dt_util.utcnow().isoformat(),
+        "added_by": previous.get("added_by") if previous else (added[1] if added else None),
+        "added_by_id": previous.get("added_by_id") if previous else (added[0] if added else None),
     }
     if receipt["source"] not in (SOURCE_PHOTO, SOURCE_TEXT):
         receipt["source"] = SOURCE_TEXT
@@ -1958,7 +1985,7 @@ async def async_save_receipt(manager: EssensplanerManager, data: dict[str, Any])
         manager._after_price_change("prices")
     store.save_later()
     return {
-        "receipt": receipt_view(manager, receipt),
+        "receipt": receipt_view(manager, receipt, user=user),
         "prices": prices,
         "saved": sum(1 for p in prices if p["status"] == "saved"),
         "kept": sum(1 for p in prices if p["status"] == "kept"),
@@ -1968,15 +1995,19 @@ async def async_save_receipt(manager: EssensplanerManager, data: dict[str, Any])
 
 
 async def async_delete_receipt(
-    manager: EssensplanerManager, receipt_id: str, remove_prices: bool = False
+    manager: EssensplanerManager, receipt_id: str, remove_prices: bool = False, user: Any = None
 ) -> dict[str, Any]:
-    """Delete a receipt and its image; its prices stay unless remove_prices."""
+    """Delete a receipt and its image; its prices stay unless remove_prices. Given a
+    user: only who added the receipt or an admin (receipt_delete_forbidden)."""
     from .manager import _error
 
     store = manager.receipts
-    receipt = store.pop(receipt_id)
+    receipt = store.get(receipt_id)
     if receipt is None:
         raise _error("receipt_not_found", id=receipt_id)
+    if not may_delete_receipt(receipt, user):
+        raise _error("receipt_delete_forbidden", name=receipt.get("added_by") or "jemand anderes")
+    store.pop(receipt_id)
     removed = manager.remove_receipt_prices(receipt_id) if remove_prices else 0
     images = await store.async_delete_files([receipt.get("image")])
     if removed:
@@ -1987,11 +2018,13 @@ async def async_delete_receipt(
 
 
 def receipt_view(
-    manager: EssensplanerManager, receipt: dict[str, Any], sign: Any = None
+    manager: EssensplanerManager, receipt: dict[str, Any], sign: Any = None, user: Any = None
 ) -> dict[str, Any]:
     """A stored receipt for services / the panel (with the media id and, given a signer,
-    a signed image link)."""
-    view = {k: v for k, v in receipt.items() if k != "upload_id"}
+    a signed image link); added_by: who added it, can_delete: for this user."""
+    view = {k: v for k, v in receipt.items() if k not in ("upload_id", "added_by_id")}
+    view["added_by"] = receipt.get("added_by") or None
+    view["can_delete"] = may_delete_receipt(receipt, user)
     view["retailer_name"] = retailer_name(receipt.get("retailer"))
     view["media_content_id"] = (
         manager.receipts.media_content_id({"file": receipt["image"].rsplit("/", 1)[-1]})
@@ -2004,7 +2037,7 @@ def receipt_view(
 
 
 def receipts_view(
-    manager: EssensplanerManager, limit: int = 50, sign: Any = None
+    manager: EssensplanerManager, limit: int = 50, sign: Any = None, user: Any = None
 ) -> dict[str, Any]:
     """The newest receipts first: {count, receipts: [...], ai: {entity, available}}."""
     receipts = sorted(
@@ -2014,7 +2047,7 @@ def receipts_view(
     )
     return {
         "count": len(receipts),
-        "receipts": [receipt_view(manager, r, sign) for r in receipts[: max(1, int(limit))]],
+        "receipts": [receipt_view(manager, r, sign, user) for r in receipts[: max(1, int(limit))]],
         **receipts_summary(manager),
     }
 
@@ -2444,7 +2477,8 @@ def async_register_views(hass: HomeAssistant) -> None:
 
 
 class ReceiptUploadView(HomeAssistantView):
-    """POST multipart field "file" (jpg, png, webp or pdf, ≤ 10 MB, admins only).
+    """POST multipart field "file" (jpg, png, webp or pdf, ≤ 10 MB; every signed-in user
+    of the household, 1.5.1).
 
     Result {upload_id, media_content_id, url (signed preview link), content_type, size}.
     Errors (JSON {message, code}): 400 receipt_file_missing, 413 receipt_file_too_large,
@@ -2454,7 +2488,6 @@ class ReceiptUploadView(HomeAssistantView):
     url = UPLOAD_URL
     name = "api:essensplaner:receipt_upload"
 
-    @require_admin
     async def post(self, request: web.Request) -> web.Response:
         """Store an uploaded receipt."""
         hass: HomeAssistant = request.app[KEY_HASS]
@@ -2547,12 +2580,12 @@ class ReceiptUploadView(HomeAssistantView):
 
 
 class ReceiptImageView(HomeAssistantView):
-    """GET the image of a receipt or pending upload (admins; signed links work)."""
+    """GET the image of a receipt or pending upload (signed-in users; signed links
+    work)."""
 
     url = IMAGE_URL
     name = "api:essensplaner:receipt_image"
 
-    @require_admin
     async def get(self, request: web.Request, receipt_id: str) -> web.StreamResponse:
         """Send the file."""
         hass: HomeAssistant = request.app[KEY_HASS]

@@ -482,10 +482,13 @@ async def test_receipt_files_are_private_and_tidy(
         await media_source.async_resolve_media(
             hass, "media-source://essensplaner/receipt/0123456789abcdef.jpg", None
         )
-    # a non-admin reaches nothing: neither websockets nor services
+    # 1.5.1: a user without admin rights sees the receipts, but only deletes the own ones
     reader = await hass_ws_client(hass, hass_read_only_access_token)
-    for msg_id, (service, data) in enumerate(
-        (("get_receipts", {}), ("delete_receipt", {"id": receipt_id, "remove_prices": True})),
+    for msg_id, (service, data, ok) in enumerate(
+        (
+            ("get_receipts", {}, True),
+            ("delete_receipt", {"id": receipt_id, "remove_prices": True}, False),
+        ),
         start=1,
     ):
         await reader.send_json(
@@ -499,7 +502,9 @@ async def test_receipt_files_are_private_and_tidy(
             }
         )
         msg = await reader.receive_json()
-        assert not msg["success"] and "Unauthorized" in msg["error"]["message"], service
+        assert msg["success"] is ok, service
+        if not ok:
+            assert msg["error"]["translation_key"] == "receipt_delete_forbidden"
     assert len(store.receipts) == 1
     # a new photo of the saved receipt: the old file goes
     second = await store.async_add_upload(PNG, "image/png")

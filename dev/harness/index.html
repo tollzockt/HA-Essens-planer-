@@ -111,6 +111,7 @@
     <script type="module">
       /* Fake `hass` for the real panel: answers come from data.json (make_dump.py).
        *   ?theme=dark|light  &admin=1|0  &user=<name>  &tab=<tab>  &sidebar=1
+       *   (admin=0: the answers of "Sam", the user without admin rights – people, receipts)
        *   &pref.<key>=<value>   a remembered choice of the panel (localStorage essensplaner-<key>)
        *   &now=real             the real clock instead of the day of the dump
        *   &data=<file>          another dump
@@ -345,6 +346,78 @@
         return Promise.resolve({});
       };
 
+      /* 1.5.1 – the people at the table: the recorded view (of the admin, or with ?admin=0
+       * the one of the user without admin rights), changed in memory like the server would */
+      const people = () => (!admin && dump.ws["essensplaner/people@reader"]?.[0]?.result) || dump.ws["essensplaner/people"]?.[0]?.result;
+      if (!admin && dump.ws["essensplaner/me@reader"]) live().me = dump.ws["essensplaner/me@reader"][0].result;
+      const person = (id) => {
+        const view = people();
+        const found = view?.people.find((x) => x.id === (id || view.me));
+        if (!found) throw { code: "home_assistant_error", message: "Diese Person gibt es nicht (mehr)." };
+        if (!found.editable) throw { code: "home_assistant_error", message: "Den Geschmack einer anderen Person können nur Administratoren ändern." };
+        return found;
+      };
+      const adminOnly = (action) => {
+        if (!admin) throw { code: "home_assistant_error", message: `${action} können nur Administratoren.` };
+      };
+      const tasteSummary = (pr) => {
+        const label = (kind, value) => (people().choices[kind] || []).find((c) => c.value === value)?.label.split(/ [(/]/)[0] || value;
+        const some = (list) => list.slice(0, 3).join(", ") + (list.length > 3 ? ` +${list.length - 3}` : "");
+        const parts = [];
+        if (pr.diet && pr.diet !== "alles") parts.push(label("diet", pr.diet));
+        if (pr.allergies?.length) parts.push(`⚠️ ${pr.allergies.map((a) => label("allergies", a)).join(", ")}`);
+        if (pr.dislikes?.length) parts.push(`mag nicht: ${some(pr.dislikes)}`);
+        if (pr.favorites?.length) parts.push(`⭐ ${some(pr.favorites)}`);
+        else if (pr.favorite_recipes?.length) parts.push(`⭐ ${pr.favorite_recipes.length} Lieblingsrezept${pr.favorite_recipes.length === 1 ? "" : "e"}`);
+        if (pr.cuisines?.length) parts.push(`😋 ${some(pr.cuisines.map((c) => label("cuisines", c)))}`);
+        else if (pr.flavors?.length) parts.push(`😋 ${some(pr.flavors.map((f) => label("flavors", f)))}`);
+        return parts.join(" · ");
+      };
+      const recipeName = (id) => live().recipes.find((r) => r.id === id)?.name || id;
+      const WS_HANDLERS = {
+        "essensplaner/people": () => people(),
+        "essensplaner/person_save"({ person_id, profile = {} }) {
+          const who = person(person_id);
+          const { name, favorite_recipes: dishes, ...taste } = profile;
+          if (name && !who.login) who.name = who.short = name;
+          if (dishes) taste.favorite_recipes = dishes.map((id) => ({ id, name: recipeName(id) }));
+          Object.assign(who.profile, taste);
+          who.eats = who.profile.eats;
+          who.summary = tasteSummary(who.profile);
+          if (who.me && dishes) live().me.favorite_recipes = [...dishes];
+          return people();
+        },
+        "essensplaner/person_add"({ name }) {
+          adminOnly("Personen hinzufügen");
+          const id = `p_${uid().slice(-5)}`;
+          const profile = { eats: true, diet: "alles", allergies: [], cuisines: [], flavors: [], dislikes: [], favorites: [], favorite_recipes: [] };
+          people().people.push({ id, name, short: name, login: false, me: false, eats: true, summary: "", editable: true, removable: true, profile });
+          return { id, ...people() };
+        },
+        "essensplaner/person_remove"({ person_id }) {
+          adminOnly("Personen entfernen");
+          const view = people();
+          view.people = view.people.filter((x) => x.id !== person_id || x.login);
+          return view;
+        },
+        "essensplaner/person_favorite"({ recipe_id, favorite = true }) {
+          const who = person();
+          const dishes = who.profile.favorite_recipes.filter((r) => r.id !== recipe_id);
+          if (favorite) dishes.push({ id: recipe_id, name: recipeName(recipe_id) });
+          who.profile.favorite_recipes = dishes;
+          who.summary = tasteSummary(who.profile);
+          const d = live();
+          d.me.favorite_recipes = dishes.map((r) => r.id);
+          const text = `⭐ Lieblingsessen von ${who.short}`;
+          const likes = (d.recipe_likes ||= {});
+          likes[recipe_id] = (likes[recipe_id] || []).filter((t) => t !== text);
+          if (favorite) likes[recipe_id].unshift(text);
+          if (!likes[recipe_id].length) delete likes[recipe_id];
+          return { recipe_id, favorite, favorite_recipes: d.me.favorite_recipes };
+        },
+      };
+      harness.wsHandlers = WS_HANDLERS;
+
       const hass = {
         user: { id: "harness-user", name: params.get("user") || "Alex", is_admin: admin, is_owner: admin },
         language: "de",
@@ -373,7 +446,8 @@
             return { context: { id: "harness" }, response: {} };
           }
           if (!admin && (dump.admin_only || []).includes(type)) return Promise.reject({ code: "unauthorized", message: "Unauthorized" });
-          const entry = pick(dump.ws[type], rest);
+          if (WS_HANDLERS[type]) return clone(WS_HANDLERS[type](rest));
+          const entry = pick((!admin && dump.ws[`${type}@reader`]) || dump.ws[type], rest);
           if (entry) return answer(entry);
           unmocked(`ws ${type}`, rest);
           return {};

@@ -706,15 +706,13 @@ def suggest_reasons(
     """Why a recipe is suggested: ["⭐ Favorit", "🍂 Saison: Kürbis", "🏷️ Angebot: Hack"];
     1.5.1: a liked cuisine ("😋 Italienisch") and a recipe over the day's time limit ("⏱️
     45 min – länger als deine 30 min")."""
-    from .profile import CUISINE_NAMES, CUISINES, recipe_cuisines
+    from .profile import profile_likes
 
     reasons: list[str] = []
     if recipe.get("favorite"):
         reasons.append("⭐ Favorit")
-    liked = recipe_cuisines(recipe) & manager.profile.cuisines
-    if liked:
-        first = next(c for c in CUISINES if c in liked)
-        reasons.append(f"😋 {CUISINE_NAMES[first].split(' /')[0]}")
+    # "😋 Italienisch"; with personal tastes "⭐ Lieblingsessen von Sam", "😋 Alex liebt …"
+    reasons.extend(profile_likes(recipe, manager.profile))
     if season:
         reasons.extend(recipe_season(manager, recipe, day)["hints"])
     cost = manager.recipe_cost(recipe, servings, day)

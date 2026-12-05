@@ -3,8 +3,8 @@
 The files are kept outside the media folders (every Home Assistant user may browse those).
 The AI Task resolves an attachment through a media source and needs the local path, so
 "media-source://essensplaner/receipt/<file>" resolves to the file of a pending upload or
-a saved receipt; its URL is the admin-only image view. Browsing lists nothing, the ids
-are random and only admins get them (upload view, receipt websockets and services).
+a saved receipt; its URL is the image view (signed-in users). Browsing lists nothing, the
+ids are random and only come from the upload view, the receipt websockets and services.
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ class ReceiptMediaSource(MediaSource):
         return PlayMedia(IMAGE_URL.format(receipt_id=ident), content_type, path=path)
 
     async def async_browse_media(self, item: MediaSourceItem) -> BrowseMediaSource:
-        """Nothing to browse: receipts are only shown in the Essensplaner panel (admins)."""
+        """Nothing to browse: receipts are only shown in the Essensplaner panel."""
         if item.identifier:
             raise BrowseError("Kassenzettel sind nur im Essensplaner-Panel zu sehen.")
         return BrowseMediaSource(

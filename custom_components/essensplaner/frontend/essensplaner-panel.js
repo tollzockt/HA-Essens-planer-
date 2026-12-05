@@ -324,8 +324,9 @@ const drinkItem = (d) => {
  * validation come from the backend (options_schema.py). Home Assistant's own options
  * dialog (Geräte & Dienste → Konfigurieren) only toggles the sidebar panel since 1.4. */
 const SETTINGS_GROUPS = [
-  ["Dein Geschmack", ["flavors", "cuisines", "dislikes"]],
-  ["Essen", ["diet", "allergies", "kitchen", "pantry"]],
+  ["Dein Geschmack", ["p_flavors", "p_cuisines", "p_dislikes", "p_favorites", "p_diet", "p_allergies", "table"]],
+  ["Für alle", ["flavors", "cuisines", "dislikes", "diet", "allergies"]],
+  ["Essen", ["kitchen", "pantry"]],
   ["Dein Plan", ["household", "meals", "days", "time", "budget", "strategy", "season", "packs", "drinks", "cooked"]],
   ["Einkauf", ["mainstore", "split", "branches", "stock", "todo"]],
   ["Angebote & Preise", ["sources", "zip", "chains", "watch"]],
@@ -333,11 +334,18 @@ const SETTINGS_GROUPS = [
   ["System & Hilfe", ["voice", "sidebar", "about"]],
 ];
 const SETTINGS_PAGES = {
-  flavors: { emoji: "😋", title: "Aromen, die du liebst", fields: ["liked_flavors"] },
-  cuisines: { emoji: "🍽️", title: "Was du gern isst", fields: ["liked_cuisines"] },
-  dislikes: { emoji: "🙅", title: "Lebensmittel, die du nicht magst", fields: ["excluded"] },
-  diet: { emoji: "🥗", title: "Deine Ernährung", fields: ["diet"] },
-  allergies: { emoji: "⚠️", title: "Allergien & Unverträglichkeiten", fields: ["allergies"] },
+  p_flavors: { emoji: "😋", title: "Aromen, die du liebst", other: "Aromen", fields: ["p_flavors"] },
+  p_cuisines: { emoji: "🍽️", title: "Was du gern isst", other: "Isst gern", fields: ["p_cuisines"] },
+  p_dislikes: { emoji: "🙅", title: "Lebensmittel, die du nicht magst", other: "Mag nicht", fields: ["p_dislikes"] },
+  p_favorites: { emoji: "⭐", title: "Lieblingsessen", other: "Lieblingsessen", fields: ["p_favorites", "p_recipes"] },
+  p_diet: { emoji: "🥗", title: "Deine Ernährung", other: "Ernährung", fields: ["p_diet"] },
+  p_allergies: { emoji: "⚠️", title: "Allergien & Unverträglichkeiten", other: "Allergien", fields: ["p_allergies"] },
+  table: { emoji: "👥", title: "Am Tisch", fields: [] },
+  flavors: { emoji: "😋", title: "Aromen, die du liebst", all: "Aromen für alle", fields: ["liked_flavors"] },
+  cuisines: { emoji: "🍽️", title: "Was du gern isst", all: "Küchen für alle", fields: ["liked_cuisines"] },
+  dislikes: { emoji: "🙅", title: "Lebensmittel, die du nicht magst", all: "Das isst hier niemand", fields: ["excluded"] },
+  diet: { emoji: "🥗", title: "Deine Ernährung", all: "Ernährung für alle", fields: ["diet"] },
+  allergies: { emoji: "⚠️", title: "Allergien & Unverträglichkeiten", all: "Allergien für alle", fields: ["allergies"] },
   kitchen: { emoji: "🍞", title: "Deine Küche", fields: ["kitchen"] },
   pantry: { emoji: "🧂", title: "Vorrat", fields: ["pantry_staples"] },
   household: { emoji: "👨‍👩‍👧", title: "Haushalt", fields: ["default_servings"] },
@@ -368,7 +376,21 @@ const SETTINGS_PAGES = {
 /* the sections of the deep links of 1.4 (⚙️ buttons all over the panel) -> their page */
 const SETTINGS_LINKS = { general: null, planning: "budget", offers: "sources", stores: "split", receipts: "receipts", ai: "ai", profile: null };
 const SETTINGS_README = "https://github.com/tollzockt/HA-Essens-planer-#readme";
+/* 1.5.1 – everybody's own taste (people.py, websockets people / person_save): the pages
+ * of a person (saved at once, no reload), the household pages ("Für alle", shown in
+ * "👥 Am Tisch") and the fields of a person in the form */
+const PERSON_PAGES = ["p_flavors", "p_cuisines", "p_dislikes", "p_favorites", "p_diet", "p_allergies"];
+const HOUSE_PAGES = ["flavors", "cuisines", "dislikes", "diet", "allergies"];
+const PERSON_FIELDS = { p_diet: { type: "select" }, p_allergies: { type: "multi" }, p_cuisines: { type: "multi" }, p_flavors: { type: "multi" }, p_dislikes: { type: "text" }, p_favorites: { type: "text" }, p_recipes: { type: "multi" } };
+/* Home Assistant's "Integration hinzufügen" for an AI provider (⚙️ → 🤖 KI) */
+const AI_ADD_URL = "/config/integrations/dashboard/add?domain=";
 const SETTING_INFO = {
+  p_flavors: ["Lieblingsaromen", "Gerichte mit diesen Aromen kommen etwas öfter dran – ein Wunsch, kein Filter. Mögen es mehrere am Tisch, zählt es mehr."],
+  p_cuisines: ["Lieblingsküchen", "Gerichte dieser Küchen kommen bei Vorschlägen und im Auto-Plan öfter dran – die anderen bleiben dabei. Nichts gewählt = alles gleich gern."],
+  p_dislikes: ["Das schmeckt nicht", "Solange die Person mitisst, meiden Vorschläge und Auto-Plan Rezepte mit diesen Zutaten oder Tags, z. B. „Pilze“, „Kokos“, „Fisch“. Am Rezept steht dann, wer es nicht mag."],
+  p_favorites: ["Lieblingsessen", "Gerichte oder Lebensmittel, z. B. „Lasagne“, „Pizza“, „Käse“. Passende Rezepte kommen deutlich öfter dran und bekommen ein ⭐."],
+  p_diet: ["Ernährung", "Am Tisch zählt die strengste Ernährung aller, die mitessen: Isst jemand vegetarisch, wird vegetarisch geplant."],
+  p_allergies: ["Allergien & Unverträglichkeiten", "Rezepte mit diesen Zutaten werden nie automatisch geplant oder vorgeschlagen, solange die Person mitisst. Erkannt wird über die Zutatenliste – bei Fertigprodukten bitte selbst auf die Packung schauen."],
   diet: ["Ernährung", "Rezepte, die nicht dazu passen, plant der Auto-Plan nie und schlägt sie nicht vor – auch nicht bei Anlässen. Im Tab „Rezepte“ bleiben sie sichtbar, mit Hinweis."],
   allergies: ["Allergien & Unverträglichkeiten", "Rezepte mit diesen Zutaten werden nie automatisch geplant oder vorgeschlagen (auch nicht bei Anlässen). Erkannt wird über die Zutatenliste – bei Fertigprodukten bitte selbst auf die Packung schauen."],
   liked_cuisines: ["Lieblingsküchen", "Gerichte dieser Küchen kommen bei Vorschlägen und im Auto-Plan öfter dran – die anderen bleiben dabei. Nichts gewählt = alles gleich gern."],
@@ -426,8 +448,8 @@ const ENTITY_CHOICES = {
   receipt_ai_task_entity: { list: "ai_task_entities", none: "– keine (nur Text einfügen) –", empty: "Keine KI-Aufgabe gefunden – richte z. B. Anthropic (Claude), OpenAI, Google Gemini oder Ollama in Home Assistant ein." },
   ai_entity: { list: "ai_entities", none: "– keine KI –", empty: "Keine KI gefunden – richte z. B. Anthropic (Claude), OpenAI, Google Gemini oder Ollama in Home Assistant ein (Einstellungen → Geräte & Dienste).", groups: { ai_task: "🧠 KI-Aufgaben", conversation: "💬 Gesprächsagenten" } },
 };
-const SELECT_CHOICES = { default_meal: "meals", plan_strategy: "strategies", store_split_mode: "split_modes", offers_source: "offers_sources", diet: "diets" };
-const MULTI_CHOICES = { enabled_meals: "meals", offer_stores: "stores", ai_features: "ai_features", allergies: "allergens", liked_cuisines: "cuisines", liked_flavors: "flavors", kitchen: "devices", cook_days: "weekdays" };
+const SELECT_CHOICES = { default_meal: "meals", plan_strategy: "strategies", store_split_mode: "split_modes", offers_source: "offers_sources", diet: "diets", p_diet: "diets" };
+const MULTI_CHOICES = { enabled_meals: "meals", offer_stores: "stores", ai_features: "ai_features", allergies: "allergens", liked_cuisines: "cuisines", liked_flavors: "flavors", kitchen: "devices", cook_days: "weekdays", p_allergies: "allergens", p_cuisines: "cuisines", p_flavors: "flavors" };
 const AI_KIND_LABELS = { ai_task: "KI-Aufgabe", conversation: "Gesprächsagent" };
 /* 1.5.1: the profile – emojis of the choices, the diets explained, list fields as chips */
 const PROFILE_EMOJI = {
@@ -437,6 +459,7 @@ const PROFILE_EMOJI = {
   liked_flavors: { herzhaft: "🥓", wuerzig: "🧄", scharf: "🌶️", mild: "😌", suess: "🍯", frisch: "🍋", deftig: "🍖", cremig: "🥣" },
   kitchen: { backofen: "🔥", herd: "🍳", mikrowelle: "📡", heissluftfritteuse: "🍟", grill: "🍖", kuechenmaschine: "🥣", schnellkochtopf: "♨️", slowcooker: "🍲", raclette: "🧀", fondue: "🫕", waffeleisen: "🧇" },
 };
+Object.assign(PROFILE_EMOJI, { p_allergies: PROFILE_EMOJI.allergies, p_cuisines: PROFILE_EMOJI.liked_cuisines, p_flavors: PROFILE_EMOJI.liked_flavors });
 const DIET_INFO = {
   alles: "Alles darf auf den Tisch.",
   flexitarisch: "Wenig Fleisch: höchstens zwei Fleischgerichte pro Woche im Auto-Plan, Vorschläge eher ohne.",
@@ -445,6 +468,8 @@ const DIET_INFO = {
   vegan: "Keine tierischen Produkte – auch keine Milch, Eier oder Honig.",
 };
 const TAG_FIELDS = {
+  p_dislikes: { empty: "Noch nichts eingetragen.", placeholder: "z. B. Pilze, Kokos" },
+  p_favorites: { empty: "Noch kein Lieblingsessen eingetragen.", placeholder: "z. B. Lasagne, Pizza" },
   excluded: { empty: "Noch nichts eingetragen.", placeholder: "z. B. Pilze, Kokos" },
   pantry_staples: { empty: "Noch keine Vorratszutaten.", placeholder: "z. B. Öl, Zucker" },
   offers_watchlist: { empty: "Die Merkliste ist leer.", placeholder: "z. B. Kaffee, Butter" },
@@ -892,6 +917,30 @@ const STYLE = `
   .srow .sval.warn { color: var(--ep-orange); }
   .srow .schev { flex: none; width: 16px; text-align: center; font-size: 22px; line-height: 1; color: var(--ep-secondary-text); }
   .srow .schev.on { color: var(--ep-primary); font-size: 18px; font-weight: 700; }
+  .srow.tprow { cursor: default; gap: 8px; padding-right: 12px; }
+  .srow.tprow:hover { background: none; }
+  .tprow .pmain { display: flex; align-items: center; gap: 12px; flex: 1 1 0; min-width: 0; min-height: 44px; padding: 2px 0; background: none; border: none; color: inherit; font: inherit; text-align: left; border-radius: 10px; }
+  .tprow button.pmain { cursor: pointer; }
+  .tprow button.pmain:focus-visible { outline: 2px solid var(--ep-primary); outline-offset: 2px; }
+  .tprow .pav { flex: none; width: 34px; height: 34px; border-radius: 50%; background: var(--ep-accent-bg); color: var(--ep-primary); font-size: 15px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+  .tprow.out .pmain { opacity: .55; }
+  .tprow .pinfo { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+  .tprow .pname { font-size: 15px; line-height: 1.3; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; overflow-wrap: anywhere; }
+  .tprow .psum { font-size: 12.5px; color: var(--ep-secondary-text); line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+  .tprow .pswitch { flex: none; font-size: 12.5px; min-height: 44px; gap: 5px; color: var(--ep-secondary-text); }
+  .tprow .pswitch input { width: 20px; height: 20px; }
+  .tprow .pchev { flex: none; width: 16px; text-align: center; font-size: 22px; line-height: 1; color: var(--ep-secondary-text); }
+  .aiprov .chips { gap: 8px; }
+  .aiprov .btn.small { min-height: 36px; }
+  .aisteps { font-size: 13.5px; line-height: 1.5; }
+  .aisteps summary { cursor: pointer; font-weight: 500; min-height: 40px; display: flex; align-items: center; gap: 6px; list-style: none; }
+  .aisteps summary::-webkit-details-marker { display: none; }
+  .aisteps summary::before { content: "▸"; color: var(--ep-secondary-text); width: 14px; flex: none; }
+  .aisteps[open] summary::before { content: "▾"; }
+  .aisteps ol { margin: 2px 0 8px; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; }
+  .bdg.like { background: color-mix(in srgb, #f9a825 24%, transparent); font-size: 11px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .chips.likes .chip { background: color-mix(in srgb, #f9a825 24%, transparent); cursor: default; font-size: 12.5px; padding: 4px 11px; }
+  .btn.myfav.on { background: color-mix(in srgb, #f9a825 26%, transparent); border-color: #f9a825; }
   .sintro { margin: 14px 4px 0; line-height: 1.45; }
   .scard { margin-top: 12px; padding: 4px 16px; }
   .scard > .sfield:first-child { border-top: none; }
@@ -1697,7 +1746,8 @@ class EssensplanerPanel extends HTMLElement {
     this._updateGear();
   }
 
-  /** Settings are for admins (the websockets refuse others): a hint instead. */
+  /** The household settings are for admins (their websockets refuse others); everybody
+   *  has the own taste and "Am Tisch" behind the gear (1.5.1). */
   _isAdmin() {
     return this._hass?.user?.is_admin !== false;
   }
@@ -1705,10 +1755,9 @@ class EssensplanerPanel extends HTMLElement {
   _updateGear() {
     const gear = this._gear;
     if (!gear) return;
-    const admin = this._isAdmin();
-    gear.classList.toggle("off", !admin);
-    gear.setAttribute("aria-disabled", admin ? "false" : "true");
-    gear.title = admin ? "Einstellungen" : "Einstellungen – nur für Administratoren";
+    gear.classList.remove("off");
+    gear.setAttribute("aria-disabled", "false");
+    gear.title = this._isAdmin() ? "Einstellungen" : "Dein Geschmack & Am Tisch";
   }
 
   get hass() {
@@ -2635,7 +2684,7 @@ class EssensplanerPanel extends HTMLElement {
           <button class="btn" data-action="shopping-next-week">🗓️ Aus Plan<span class="wide-only"> (7 Tage) erstellen</span></button>
           ${open.length ? `<button class="btn" data-action="share-list">📤 Teilen<span class="wide-only"> / Kopieren</span></button>` : ""}
           ${split && open.length ? `<button class="btn" data-action="assign-stores" title="Alle offenen Artikel neu auf die Läden verteilen">🔄 Läden neu zuordnen</button>` : ""}
-          ${this._isAdmin() ? `<button class="btn" data-action="receipt-new" title="Kassenzettel fotografieren oder Text einfügen – seine Preise werden die Preise des Ladens">🧾 Kassenzettel</button>` : ""}
+          <button class="btn" data-action="receipt-new" title="Kassenzettel fotografieren oder Text einfügen – seine Preise werden die Preise des Ladens">🧾 Kassenzettel</button>
           <span class="spacer"></span>
           ${done.length ? `<button class="btn ghost" data-action="clear-done">🧹 Erledigte entfernen (${done.length})</button>` : ""}
           ${total ? `<button class="btn danger" data-action="clear-all">🗑 Liste leeren</button>` : ""}
@@ -4165,7 +4214,8 @@ class EssensplanerPanel extends HTMLElement {
         <div class="meta">${[r.prep_time ? `Vorbereitung ${r.prep_time} min` : "", r.cook_time ? `Kochen ${r.cook_time} min` : "", r.total_time ? `Gesamt ${r.total_time} min` : "", current.cooked_count ? `🍳 ${current.cooked_count}× gekocht${current.last_cooked ? `, zuletzt ${this._dateLabel(current.last_cooked)}` : ""}` : ""].filter(Boolean).join(" · ")}</div>
         <div class="chips">${(r.tags || []).map((t) => `<span class="chip">${esc(t)}</span>`).join("")}</div>
         ${season?.hints?.length ? `<div class="meta">${esc(season.hints.join(" · "))}</div>` : ""}${season?.out?.length ? `<div class="meta">⏳ Gerade nicht in Saison: ${esc(season.out.join(", "))}</div>` : ""}
-        ${this._profileBadges(id, true)}
+        ${this._profileBadges(id, true) || `<div class="pfwrap"></div>`}
+        ${this._myFavHtml(id) ? `<div>${this._myFavHtml(id)}</div>` : ""}
         ${r.cost ? `<div class="section"><div class="costbox"><span class="big">≈ ${eur(r.cost.total)}</span><span class="meta">${eur(r.cost.per_serving)} pro Portion${r.cost.savings ? ` · 🏷️ ${eur(r.cost.savings)} gespart` : ""} · Schätzung</span></div>${r.cost.on_offer?.length ? `<div class="meta">🏷️ Im Angebot: ${r.cost.on_offer.map((o) => `${esc(o.ingredient)} (${esc(o.store)} ${eur(o.price)}${o.valid_to ? ` bis ${shortDate(o.valid_to)}` : ""})`).join(", ")}</div>` : ""}${r.cost.unknown?.length ? `<div class="hint">Ohne Preis: ${esc(r.cost.unknown.join(", "))}</div>` : ""}</div>` : ""}
         ${isDrinkRecipe(r) ? "" : `<div class="section drinkbox"><h4>🍷 Passt dazu</h4><div class="dchips"><span class="hint">⏳ Suche passende Getränke …</span></div><div class="dinfo" hidden></div></div>`}
         <div><h4>Zutaten</h4>${(r.ingredient_lines || []).length ? `<ul>${r.ingredient_lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>` : '<div class="hint">Keine Zutaten hinterlegt.</div>'}</div>
@@ -4222,6 +4272,7 @@ class EssensplanerPanel extends HTMLElement {
           root.querySelector(".fav").textContent = current.favorite ? "★ Favorit" : "☆ Favorit";
         });
         root.querySelector(".share").addEventListener("click", () => this._share(r.name, this._recipeText(r)));
+        root.querySelector(".myfav")?.addEventListener("click", () => this._toggleMyFav(id, root));
         root.querySelector(".edit").addEventListener("click", () => this._openEditor(this._recipe(id)));
         root.querySelector(".cookbtn").addEventListener("click", () => {
           this._closeModal();
@@ -5072,7 +5123,7 @@ class EssensplanerPanel extends HTMLElement {
           <span class="icons">
             ${b.main ? "" : `<button class="icon" data-action="branch-move" data-id="${esc(b.id)}" data-delta="-1" title="Nach oben" aria-label="Nach oben" ${pos <= 0 ? "disabled" : ""}>▲</button><button class="icon" data-action="branch-move" data-id="${esc(b.id)}" data-delta="1" title="Nach unten" aria-label="Nach unten" ${pos === others.length - 1 ? "disabled" : ""}>▼</button>`}
             <button class="icon" data-action="branch-edit" data-id="${esc(b.id)}" title="Bearbeiten" aria-label="Bearbeiten">✏️</button>
-            <button class="icon" data-action="branch-remove" data-id="${esc(b.id)}" title="Entfernen" aria-label="Entfernen">🗑</button>
+            ${this._isAdmin() ? `<button class="icon" data-action="branch-remove" data-id="${esc(b.id)}" title="Entfernen" aria-label="Entfernen">🗑</button>` : ""}
           </span>
         </div>
       </div>`;
@@ -6910,10 +6961,44 @@ class EssensplanerPanel extends HTMLElement {
    *  small badges on the card, a line in the recipe. */
   _profileBadges(id, detail = false) {
     const list = this._data?.recipe_profile?.[id] || [];
-    if (!list.length) return "";
-    if (detail) return `<div class="notice warn pfnote">Passt nicht zu deinem Profil: ${esc(list.join(" · "))} – wird nicht automatisch geplant.</div>`;
-    const shown = list.slice(0, 2).map((t) => `<span class="bdg pf">${esc(t)}</span>`).join("");
-    return `<div class="pfbadges" title="${esc(list.join(" · "))}">${shown}${list.length > 2 ? `<span class="bdg pf">+${list.length - 2}</span>` : ""}</div>`;
+    // what somebody at the table likes ("⭐ Lieblingsessen von Sam", "😋 Alex liebt Italienisch")
+    const likes = this._data?.recipe_likes?.[id] || [];
+    if (!list.length && !likes.length) return "";
+    if (detail) {
+      const liked = likes.length ? `<div class="chips likes">${likes.map((t) => `<span class="chip">${esc(t)}</span>`).join("")}</div>` : "";
+      const personal = Object.keys(this._data?.recipe_likes || {}).length || list.some((t) => t.startsWith("🙅"));
+      return `<div class="pfwrap">${liked}${list.length ? `<div class="notice warn pfnote">${personal ? "Passt nicht für alle am Tisch" : "Passt nicht zu deinem Profil"}: ${esc(list.join(" · "))} – wird nicht automatisch geplant.</div>` : ""}</div>`;
+    }
+    const all = [...likes.map((t) => ["like", t]), ...list.map((t) => ["pf", t])];
+    const shown = all.slice(0, 2).map(([cls, t]) => `<span class="bdg ${cls}">${esc(t)}</span>`).join("");
+    return `<div class="pfbadges" title="${esc(all.map((x) => x[1]).join(" · "))}">${shown}${all.length > 2 ? `<span class="bdg pf">+${all.length - 2}</span>` : ""}</div>`;
+  }
+
+  /** "⭐ Mein Lieblingsessen" of the recipe detail (the own person, people.py). */
+  _myFavHtml(id) {
+    const me = this._data?.me;
+    if (!me?.id) return "";
+    const on = (me.favorite_recipes || []).includes(id);
+    return `<button class="btn small myfav ${on ? "on" : ""}" aria-pressed="${on}" title="Dein Lieblingsessen kommt bei Vorschlägen und im Auto-Plan deutlich öfter dran">${on ? "⭐ Mein Lieblingsessen" : "☆ Mein Lieblingsessen"}</button>`;
+  }
+
+  async _toggleMyFav(id, root) {
+    const me = this._data?.me;
+    if (!me?.id) return;
+    const on = !(me.favorite_recipes || []).includes(id);
+    try {
+      const res = await this._hass.callWS({ type: `${DOMAIN}/person_favorite`, recipe_id: id, favorite: on });
+      me.favorite_recipes = res.favorite_recipes || [];
+    } catch (err) {
+      return this._toast(errText(err));
+    }
+    this._toast(on ? "⭐ Als dein Lieblingsessen gemerkt" : "Kein Lieblingsessen mehr");
+    await this._load();
+    const btn = root.querySelector(".myfav");
+    if (btn) btn.outerHTML = this._myFavHtml(id);
+    root.querySelector(".myfav")?.addEventListener("click", () => this._toggleMyFav(id, root));
+    const wrap = root.querySelector(".pfwrap");
+    if (wrap) wrap.outerHTML = this._profileBadges(id, true) || `<div class="pfwrap"></div>`;
   }
 
   _seasonOf(id) {
@@ -8004,10 +8089,12 @@ class EssensplanerPanel extends HTMLElement {
   /** Opens the settings: the overview list, or a page (a page id of SETTINGS_PAGES or a
    *  section of the 1.4 deep links, see SETTINGS_LINKS). */
   async _openSettings(target = null) {
-    if (!this._isAdmin()) return this._toast("⚙️ Die Einstellungen können nur Administratoren ändern.");
+    const admin = this._isAdmin();
     const page = this._settingsTarget(target);
+    // 1.5.1: everybody has the own taste and "Am Tisch"; the household settings are for admins
+    if (!admin && page && !this._settingsAllowed(page, false)) return this._toast("⚙️ Das stellt bei euch ein Administrator ein – deinen Geschmack findest du hinter dem ⚙️.");
     if (this._settings) return this._settingsGoPage(page);
-    this._settings = { loading: true, data: null, values: null, original: null, errors: {}, saving: false, phase: "edit", message: null, page, confirm: null };
+    this._settings = { loading: true, admin, data: null, people: null, who: null, values: null, original: null, errors: {}, saving: false, phase: "edit", message: null, page, confirm: null };
     this._renderSettings();
     await this._settingsLoad();
     if (!this._settings) return;
@@ -8021,19 +8108,109 @@ class EssensplanerPanel extends HTMLElement {
     return SETTINGS_LINKS[target] ?? null;
   }
 
-  /** get_settings into the open settings (values and their stored copy). */
+  /** The pages a user may open: everything for admins, else the own taste, the table
+   *  and the help. */
+  _settingsAllowed(page, admin = this._settings?.admin) {
+    return Boolean(admin) || PERSON_PAGES.includes(page) || page === "table" || page === "about";
+  }
+
+  /** get_settings (admins) and the people (everybody) into the open settings (values
+   *  and their stored copy). */
   async _settingsLoad() {
     const st = this._settings;
     try {
-      const data = await this._hass.callWS({ type: `${DOMAIN}/get_settings` });
+      const [data, people] = await Promise.all([
+        st.admin ? this._hass.callWS({ type: `${DOMAIN}/get_settings` }) : null,
+        this._hass.callWS({ type: `${DOMAIN}/people` }).catch((err) => {
+          if (!st.admin) throw err;
+          return null; // the household settings still work
+        }),
+      ]);
       if (this._settings !== st) return false;
-      Object.assign(st, { loading: false, data, values: JSON.parse(JSON.stringify(data.values)), original: JSON.parse(JSON.stringify(data.values)), message: null });
+      this._settingsApply(data, people);
       return true;
     } catch (err) {
       if (this._settings !== st) return false;
       Object.assign(st, { loading: false, message: errText(err) });
       return false;
     }
+  }
+
+  /** The form: the household settings (admins) plus the fields of the person shown
+   *  (p_*, see PERSON_FIELDS) – one set of values, so pages, changes and the save bar
+   *  work the same for both. */
+  _settingsApply(data, people) {
+    const st = this._settings;
+    const base = data || { values: {}, defaults: {}, fields: {}, choices: {}, warnings: [], version: people?.version || null };
+    const choices = { ...(base.choices || {}) };
+    if (people?.choices) {
+      choices.diets = choices.diets || people.choices.diet;
+      choices.allergens = choices.allergens || people.choices.allergies;
+      choices.cuisines = choices.cuisines || people.choices.cuisines;
+      choices.flavors = choices.flavors || people.choices.flavors;
+    }
+    st.people = people || null;
+    st.who = this._person(st.who)?.editable ? st.who : people?.me || null;
+    const values = { ...JSON.parse(JSON.stringify(base.values || {})), ...this._personValues(st.who) };
+    Object.assign(st, { loading: false, data: { ...base, fields: { ...(base.fields || {}), ...PERSON_FIELDS }, choices }, values, original: JSON.parse(JSON.stringify(values)), message: null });
+  }
+
+  _person(id) {
+    return (this._settings?.people?.people || []).find((x) => x.id === id) || null;
+  }
+
+  /** The taste of a person as form values (lists of words as comma text). */
+  _personValues(id) {
+    const pr = this._person(id)?.profile || {};
+    return {
+      p_diet: pr.diet || "alles",
+      p_allergies: [...(pr.allergies || [])],
+      p_cuisines: [...(pr.cuisines || [])],
+      p_flavors: [...(pr.flavors || [])],
+      p_dislikes: (pr.dislikes || []).join(", "),
+      p_favorites: (pr.favorites || []).join(", "),
+      p_recipes: (pr.favorite_recipes || []).map((r) => r.id),
+    };
+  }
+
+  /** Another person in the form (admins, from "Am Tisch"); null: the own one. */
+  _settingsSetWho(id) {
+    const st = this._settings;
+    st.who = this._person(id)?.editable ? id : st.people?.me || null;
+    const values = this._personValues(st.who);
+    Object.assign(st.values, JSON.parse(JSON.stringify(values)));
+    Object.assign(st.original, JSON.parse(JSON.stringify(values)));
+  }
+
+  /** New people data (the answer of a people websocket) into the open settings. */
+  _settingsPeople(people) {
+    const st = this._settings;
+    st.people = people;
+    this._settingsSetWho(st.who);
+  }
+
+  /** {recipe id: name} of the favourite recipes of the person shown. */
+  _personRecipeNames() {
+    const names = {};
+    for (const r of this._person(this._settings?.who)?.profile?.favorite_recipes || []) names[r.id] = r.name;
+    return names;
+  }
+
+  /** True while the pages of somebody else are open (an admin, from "Am Tisch"). */
+  _settingsOther() {
+    const st = this._settings;
+    return Boolean(st?.who && st.who !== (st.people?.me || null));
+  }
+
+  /** The title of a page: the own taste in the second person, somebody else's with the
+   *  name, the household values as "… für alle". */
+  _settingsPageTitle(id) {
+    const st = this._settings;
+    const page = SETTINGS_PAGES[id];
+    if (PERSON_PAGES.includes(id) && this._settingsOther()) return `${this._person(st.who)?.short || ""}: ${page.other}`;
+    if (id === "table" && st.page === "table" && this._settingsOther()) return this._person(st.who)?.name || page.title;
+    if (page.all && st.people) return page.all;
+    return page.title;
   }
 
   _settingsField(key) {
@@ -8061,11 +8238,12 @@ class EssensplanerPanel extends HTMLElement {
       root.innerHTML = "";
       return;
     }
-    const pageId = st.page && SETTINGS_PAGES[st.page] ? st.page : null;
+    const pageId = st.page && SETTINGS_PAGES[st.page] && this._settingsAllowed(st.page) ? st.page : null;
     const page = pageId ? SETTINGS_PAGES[pageId] : null;
     // the scroll position stays while the same page is drawn again (errors, saving)
     const before = root.querySelector(".sview");
-    const scroll = before && before.dataset.page === (pageId || "") ? root.querySelector(".sbody")?.scrollTop : null;
+    const viewKey = `${pageId || ""}${pageId === "table" && this._settingsOther() ? `:${st.who}` : ""}`;
+    const scroll = before && before.dataset.page === viewKey ? root.querySelector(".sbody")?.scrollTop : null;
     let body;
     if (st.loading) body = `<div class="loading">Lade Einstellungen …</div>`;
     else if (!st.data) body = `<div class="notice err" style="margin-top:14px">${esc(st.message || "Die Einstellungen konnten nicht geladen werden.")}</div>`;
@@ -8073,16 +8251,16 @@ class EssensplanerPanel extends HTMLElement {
     let banner = "";
     if (st.phase === "reloading") banner = `<div class="card sbanner notice">⏳ <span><b>Gespeichert – Essensplaner lädt neu …</b><br><span class="hint">Die Einstellungen werden übernommen; das dauert ein paar Sekunden.</span></span></div>`;
     else if (st.phase === "failed") banner = `<div class="card sbanner notice err">⚠️ <span><b>Gespeichert, aber der Essensplaner antwortet noch nicht.</b><br>${esc(st.message || "")} <button class="btn small" data-sreload>Seite neu laden</button></span></div>`;
-    const title = page ? `${page.emoji} ${page.title}` : "⚙️ Einstellungen";
+    const title = page ? `${pageId === "table" && this._settingsOther() ? "🧑" : page.emoji} ${st.data ? this._settingsPageTitle(pageId) : page.title}` : "⚙️ Einstellungen";
     const busy = st.saving || st.phase === "reloading";
     const foot = page && st.data ? `<div class="sfoot" ${this._settingsFootShown() ? "" : "hidden"}>
             <span class="sstate" aria-live="polite"></span>
             <button class="btn" data-sdiscard ${busy ? "disabled" : ""}>Verwerfen</button>
             <button class="btn primary" data-ssave ${busy ? "disabled" : ""}>💾 Speichern</button>
           </div>` : "";
-    const confirmBox = st.confirm ? `<div class="sconfirm" role="alertdialog" aria-modal="true" aria-labelledby="s-ctext"><div class="card sbox"><p id="s-ctext">${esc(st.confirm.text)}</p><div class="row"><button class="btn" data-sconfno>Weiter bearbeiten</button><button class="btn primary" data-sconfyes>${esc(st.confirm.ok || "Verwerfen")}</button></div></div></div>` : "";
+    const confirmBox = st.confirm ? `<div class="sconfirm" role="alertdialog" aria-modal="true" aria-labelledby="s-ctext"><div class="card sbox"><p id="s-ctext">${esc(st.confirm.text)}</p><div class="row"><button class="btn" data-sconfno>${esc(st.confirm.cancel || "Weiter bearbeiten")}</button><button class="btn primary" data-sconfyes>${esc(st.confirm.ok || "Verwerfen")}</button></div></div></div>` : "";
     root.innerHTML = `
-      <div class="sview" role="dialog" aria-modal="true" aria-labelledby="s-title" data-page="${esc(pageId || "")}">
+      <div class="sview" role="dialog" aria-modal="true" aria-labelledby="s-title" data-page="${esc(viewKey)}">
         <div class="spage">
           <div class="shead ${page ? "sub" : ""}">${page ? `<button class="icon sback" data-sback title="Zurück" aria-label="Zurück zu den Einstellungen">‹</button>` : ""}<h2 id="s-title">${esc(title)}</h2><button class="icon" data-sclose title="Schließen" aria-label="Schließen">✕</button></div>
           <div class="sbody">${banner}${body}</div>
@@ -8101,6 +8279,14 @@ class EssensplanerPanel extends HTMLElement {
       if (ev.key === "Enter" && ev.target.dataset?.stagin) {
         ev.preventDefault();
         this._settingsTagAdd(ev.target.dataset.stagin);
+      }
+      if (ev.key === "Enter" && ev.target.dataset?.paddin != null) {
+        ev.preventDefault();
+        this._personAdd();
+      }
+      if (ev.key === "Enter" && ev.target.dataset?.pnamein != null) {
+        ev.preventDefault();
+        this._personRename();
       }
     });
     if (st.confirm) root.querySelector("[data-sconfno]")?.focus();
@@ -8134,6 +8320,15 @@ class EssensplanerPanel extends HTMLElement {
     if (add) return this._settingsTagAdd(add.dataset.stagadd);
     const main = t.closest("[data-smain]");
     if (main) return this._settingsSetMain(main.dataset.smain);
+    const provider = t.closest("[data-sprov]");
+    if (provider) return this._settingsAddIntegration(provider.dataset.sprov);
+    const who = t.closest("[data-pwho]");
+    if (who) return this._settingsOpenPerson(who.dataset.pwho);
+    if (t.closest("[data-padd]")) return this._personAdd();
+    if (t.closest("[data-prename]")) return this._personRename();
+    if (t.closest("[data-premove]")) return this._personRemove();
+    const recipe = t.closest("[data-precdel]");
+    if (recipe) return this._personRecipeRemove(Number(recipe.dataset.precdel));
     const row = t.closest("[data-spage]");
     if (row) return this._settingsGoPage(row.dataset.spage);
     const go = t.closest("[data-sgo]");
@@ -8169,10 +8364,12 @@ class EssensplanerPanel extends HTMLElement {
     const st = this._settings;
     if (!st) return;
     if ((st.page || null) === (page || null)) return;
+    if (page && !this._settingsAllowed(page)) return;
     this._settingsLeave(() => {
       const from = st.page;
       st.page = page || null;
       st.errors = {};
+      if (!page && st.values) this._settingsSetWho(null); // the overview is the own one
       if (page !== "ai" && !st.aiTest?.running) st.aiTest = null;
       this._renderSettings();
       const body = this._settingsRoot.querySelector(".sbody");
@@ -8182,7 +8379,18 @@ class EssensplanerPanel extends HTMLElement {
     });
   }
 
+  /** Back: the pages of a person opened from "Am Tisch" lead to her overview, that one
+   *  and the household pages ("Für alle") to the table, everything else to the overview. */
   _settingsBack() {
+    const st = this._settings;
+    if (!st) return;
+    const other = this._settingsOther();
+    if (st.page === "table" && other) {
+      this._settingsSetWho(null);
+      this._renderSettings();
+      return this._settingsRoot.querySelector("[data-sback]")?.focus();
+    }
+    if ((PERSON_PAGES.includes(st.page) && other) || (HOUSE_PAGES.includes(st.page) && st.people)) return this._settingsGoPage("table");
     this._settingsGoPage(null);
   }
 
@@ -8195,14 +8403,35 @@ class EssensplanerPanel extends HTMLElement {
   }
 
   /* ---------- the overview */
-  _settingsOverviewHtml() {
-    return SETTINGS_GROUPS.map(([title, ids]) => `<section class="sgroup" aria-label="${esc(title)}"><h3>${esc(title)}</h3><div class="slist">${ids.map((id) => this._settingsRowHtml(id)).join("")}</div></section>`).join("");
+  /** The groups of the overview: the own taste first; the household values ("Für alle")
+   *  are in "👥 Am Tisch"; users without admin rights only see their taste and the help. */
+  _settingsGroups() {
+    const st = this._settings;
+    let groups = SETTINGS_GROUPS.map(([title, ids]) => [title, [...ids]]);
+    if (!st.people) {
+      // no people data: the household values as before
+      groups = groups.filter(([title]) => title !== "Dein Geschmack").map(([title, ids]) => [title === "Für alle" ? "Dein Geschmack" : title, ids]);
+    } else {
+      groups = groups.filter(([title]) => title !== "Für alle");
+      const me = this._person(st.people.me);
+      if (me) groups[0][0] = `Dein Geschmack – ${me.short || me.name}`;
+      else groups[0] = ["Am Tisch", ["table"]];
+    }
+    if (!st.admin) groups = [groups[0], ["Hilfe", ["about"]]];
+    return groups;
   }
 
-  _settingsRowHtml(id) {
+  _settingsOverviewHtml() {
+    const st = this._settings;
+    const hello = st.admin ? "" : `<div class="hint sintro">Hier trägst du ein, was du magst und was nicht – es zählt, sobald du mitisst. Plan, Läden, Angebote und KI stellt bei euch ein Administrator ein.</div>`;
+    return hello + this._settingsGroups().map(([title, ids]) => `<section class="sgroup" aria-label="${esc(title)}"><h3>${esc(title)}</h3><div class="slist">${ids.map((id) => this._settingsRowHtml(id)).join("")}</div></section>`).join("");
+  }
+
+  _settingsRowHtml(id, name = null) {
     const p = SETTINGS_PAGES[id];
+    const title = name || this._settingsPageTitle(id);
     const { text, warn } = this._settingsSummary(id);
-    return `<button class="srow" data-spage="${esc(id)}" aria-label="${esc(`${p.title}: ${text}`)}"><span class="sico" aria-hidden="true">${p.emoji}</span><span class="stitle">${esc(p.title)}</span><span class="sval ${warn ? "warn" : ""}">${warn ? "⚠️ " : ""}${esc(text)}</span><span class="schev" aria-hidden="true">›</span></button>`;
+    return `<button class="srow" data-spage="${esc(id)}" aria-label="${esc(`${title}: ${text}`)}"><span class="sico" aria-hidden="true">${p.emoji}</span><span class="stitle">${esc(title)}</span><span class="sval ${warn ? "warn" : ""}">${warn ? "⚠️ " : ""}${esc(text)}</span><span class="schev" aria-hidden="true">›</span></button>`;
   }
 
   /** The value of a row in short ("2 Personen", "Gluten, Laktose", "Mo–Fr"). */
@@ -8221,9 +8450,34 @@ class EssensplanerPanel extends HTMLElement {
       return v[key] ? c?.label || v[key] : null;
     };
     const fields = SETTINGS_PAGES[id].fields;
-    const warn = (d.warnings || []).some((w) => fields.includes(w.key) && w.key !== "offers_source");
+    let warn = (d.warnings || []).some((w) => fields.includes(w.key) && w.key !== "offers_source");
     let text = "";
     switch (id) {
+      case "p_flavors":
+        text = few(labels("p_flavors"), "Aromen hinzufügen");
+        break;
+      case "p_cuisines":
+        text = few(labels("p_cuisines").map((l) => l.split(" /")[0]), "Alles");
+        break;
+      case "p_dislikes":
+        text = few(splitList(v.p_dislikes), "Nichts");
+        break;
+      case "p_favorites": {
+        const names = this._personRecipeNames();
+        text = few([...splitList(v.p_favorites), ...(v.p_recipes || []).map((r) => names[r]).filter(Boolean)], "Hinzufügen");
+        break;
+      }
+      case "p_diet":
+        text = String(label("diets", v.p_diet) || "").replace(/ \(.*\)$/, "");
+        break;
+      case "p_allergies":
+        text = few(labels("p_allergies"), "Keine");
+        break;
+      case "table": {
+        const eating = (st.people?.people || []).filter((x) => x.eats).map((x) => x.short || x.name);
+        text = few(eating, "Niemand");
+        break;
+      }
       case "flavors":
         text = few(labels("liked_flavors"), "Aromen hinzufügen");
         break;
@@ -8310,9 +8564,16 @@ class EssensplanerPanel extends HTMLElement {
       case "watch":
         text = few(splitList(v.offers_watchlist), "Leer");
         break;
-      case "ai":
+      case "ai": {
         text = entity("ai_entity") || "Keine KI";
+        // the chosen AI is gone or its integration does not answer: say so in the row
+        const chosen = (d.choices?.ai_entities || []).find((x) => x.value === v.ai_entity);
+        if (v.ai_entity && (!chosen || chosen.missing || chosen.available === false)) {
+          text = `${text} – nicht verfügbar`;
+          warn = true;
+        }
         break;
+      }
       case "receipts": {
         const own = entity("receipt_ai_task_entity");
         text = own || (String(v.ai_entity || "").startsWith("ai_task.") ? "wie 🤖 KI" : "Nur Text einfügen");
@@ -8353,10 +8614,23 @@ class EssensplanerPanel extends HTMLElement {
     const foreign = Object.keys(st.errors).filter((k) => !own.includes(k) && d.fields?.[k]);
     const fix = foreign.length ? `<div class="card scard sfix"><div class="notice err">Bitte auch das hier prüfen:</div>${foreign.map(f).join("")}</div>` : "";
     let intro = "";
+    let before = "";
     let inner = "";
     let after = "";
     const storesBtn = `<button class="btn small" data-sgo="stores" data-sec="mine">🏪 Läden & Preise</button>`;
+    if (PERSON_PAGES.includes(id) && this._settingsOther()) intro = `Du bearbeitest den Geschmack von <b>${esc(this._person(st.who)?.name || "")}</b>.`;
+    else if (HOUSE_PAGES.includes(id) && st.people) intro = "Gilt immer für alle am Tisch – zusätzlich zu dem, was jede Person für sich einträgt (👥 Am Tisch).";
     switch (id) {
+      case "table":
+        return this._settingsTableHtml();
+      case "p_favorites": {
+        const names = this._personRecipeNames();
+        const ids = st.values.p_recipes || [];
+        const chips = ids.map((rid, i) => `<span class="chip stag">⭐ ${esc(names[rid] || this._recipe(rid)?.name || "Rezept")}<button class="stagx" data-precdel="${i}" title="Nicht mehr Lieblingsessen" aria-label="„${esc(names[rid] || "Rezept")}“ entfernen">×</button></span>`).join("");
+        inner = `${f("p_favorites")}
+          <div class="sfield" data-field="p_recipes"><div class="flabel">Lieblingsrezepte</div>${ids.length ? `<div class="chips stags" role="list">${chips}</div>` : `<div class="hint">Noch kein Rezept markiert.</div>`}<div class="fhelp">Öffne ein Rezept und tippe auf „☆ Mein Lieblingsessen“ – es kommt dann deutlich öfter auf den Plan und bekommt ein ⭐.</div></div>`;
+        break;
+      }
       case "meals": {
         const times = ["fruehstueck", "mittagessen", "snack", "abendessen"].map((m) => f(`time_${m}`)).join("");
         inner = `${f("enabled_meals")}${f("default_meal")}
@@ -8381,15 +8655,20 @@ class EssensplanerPanel extends HTMLElement {
         inner = f("zip_code");
         if (st.values.offers_source !== "marktguru") after = `<div class="hint sintro">Gebraucht wird die Postleitzahl nur für marktguru: <button class="btn small" data-spage="sources">🏷️ Angebotsquellen</button></div>`;
         break;
-      case "ai":
+      case "ai": {
         intro = `Optional – der Essensplaner funktioniert komplett ohne KI. Die KI läuft über Home Assistant, hier werden keine Schlüssel gespeichert: richte dort z. B. <b>Anthropic</b> (Claude), <b>OpenAI</b>, <b>Google Gemini</b> oder <b>Ollama</b> (lokal oder mit Cloud-Modellen) ein – sie bringen eine KI-Aufgabe und/oder einen Gesprächsagenten mit.`;
+        // "Anbieter einrichten": first while there is no AI to choose, else below the picker
+        const providers = this._aiProvidersHtml();
+        if ((d.choices?.ai_entities || []).some((c) => !c.missing)) after = providers;
+        else before = providers;
         inner = `${f("ai_entity")}
           <div class="sfield"><div class="aitestrow"><button class="btn" data-saitest ${st.aiTest?.running ? "disabled" : ""}>🔌 Verbindung testen</button><div class="aitest" data-aitest aria-live="polite">${this._aiTestHtml()}</div></div></div>
           ${f("ai_features")}
           ${this._data?.ai?.sort ? `<div class="sfield"><div class="fhelp">🗂️ <b>Sortieren:</b> ${this._aiSortLine("products", true)}<br>${this._aiSortLine("recipes", true)}</div></div>` : ""}`;
-        after = `<div class="hint sintro">📷 Kassenzettel-Fotos brauchen eine <b>KI-Aufgabe</b>, die Bilder lesen kann – ein Gesprächsagent bekommt keine Bilder. Eine eigene KI-Aufgabe dafür: <button class="btn small" data-spage="receipts">🧾 Kassenzettel-KI</button></div>
-          <div class="hint sintro">🔒 Die KI bekommt nur Rezeptnamen, Tags und Zutaten, Kettennamen, Angebotspreise, Monat, Gästezahl und dein Profil (Ernährung, Allergien, Geräte, Zeiten) – keine Adressen, Postleitzahlen, Notizen oder Kassenzettel-Texte. Antworten werden gegen deine Rezepte geprüft und nie ungefragt übernommen; während einer Anfrage sind die Essensplaner-Sprachbefehle für die KI gesperrt (keine Schleifen).</div>`;
+        after += `<div class="hint sintro">📷 Kassenzettel-Fotos brauchen eine <b>KI-Aufgabe</b>, die Bilder lesen kann – ein Gesprächsagent bekommt keine Bilder. Eine eigene KI-Aufgabe dafür: <button class="btn small" data-spage="receipts">🧾 Kassenzettel-KI</button></div>
+          <div class="hint sintro">🔒 Die KI bekommt nur Rezeptnamen, Tags und Zutaten, Kettennamen, Angebotspreise, Monat, Gästezahl und euer Profil (Ernährung, Allergien, Geräte, Zeiten; mit eigenem Geschmack: Vornamen und was jemand mag oder nicht isst) – keine Adressen, Postleitzahlen, Notizen oder Kassenzettel-Texte. Antworten werden gegen deine Rezepte geprüft und nie ungefragt übernommen; während einer Anfrage sind die Essensplaner-Sprachbefehle für die KI gesperrt (keine Schleifen).</div>`;
         break;
+      }
       case "receipts":
         inner = f("receipt_ai_task_entity");
         after = `<div class="hint sintro">Kassenzettel erfasst du im Tab „🏪 Läden & Preise“ oder über „🧾 Kassenzettel“ in der Einkaufsliste.</div>`;
@@ -8402,7 +8681,191 @@ class EssensplanerPanel extends HTMLElement {
       default:
         inner = own.map(f).join("");
     }
-    return `${fix}${intro ? `<div class="hint sintro">${intro}</div>` : ""}<div class="card scard ${own.length === 1 ? "single" : ""}">${inner}</div>${after}`;
+    return `${fix}${intro ? `<div class="hint sintro">${intro}</div>` : ""}${before}<div class="card scard ${own.length === 1 ? "single" : ""}">${inner}</div>${after}`;
+  }
+
+  /* ---------- 👥 Am Tisch (1.5.1): who eats along, people without login, "Für alle" */
+  _settingsTableHtml() {
+    const st = this._settings;
+    const pv = st.people;
+    if (!pv) return `<div class="notice err" style="margin-top:14px">Die Personen konnten nicht geladen werden.</div>`;
+    if (this._settingsOther()) return this._settingsPersonHtml(this._person(st.who));
+    const admin = Boolean(pv.is_admin);
+    const rows = pv.people.map((x) => this._personRowHtml(x, admin)).join("");
+    const intro = `<div class="hint sintro">Wer mitisst, dessen Geschmack zählt: Was jemand nicht mag oder nicht verträgt, wird nicht vorgeschlagen – was jemand liebt, kommt öfter dran. ${admin ? "Tippe auf eine Person, um ihren Geschmack einzutragen." : "Jede Person trägt ihren Geschmack selbst ein (⚙️ → Dein Geschmack)."}</div>`;
+    const add = admin
+      ? `<div class="card scard"><div class="sfield"><label class="flabel" for="s-padd">Person ohne Anmeldung</label><div class="staginput"><input id="s-padd" data-paddin autocomplete="off" maxlength="40" enterkeyhint="done" placeholder="z. B. Oma, Kind"><button class="btn" data-padd>＋ Hinzufügen</button></div><div class="fhelp">Für alle, die mitessen, aber kein eigenes Home-Assistant-Konto haben – du trägst ihren Geschmack ein.</div></div></div>`
+      : "";
+    const house = admin
+      ? `<section class="sgroup" aria-label="Für alle"><h3>🏠 Für alle</h3><div class="slist">${HOUSE_PAGES.map((id) => this._settingsRowHtml(id)).join("")}</div></section><div class="hint sintro">„Für alle“ gilt immer – auch wenn gerade niemand mit eigenem Geschmack mitisst.</div>`
+      : pv.household?.summary
+        ? `<div class="hint sintro">🏠 <b>Für alle gilt:</b> ${esc(pv.household.summary)}</div>`
+        : "";
+    return `${intro}<div class="card scard slist ptable">${rows}</div>${add}${house}`;
+  }
+
+  _personRowHtml(x, admin) {
+    const initial = String(x.short || x.name || "?").trim().charAt(0).toUpperCase();
+    const summary = x.summary || "Noch kein Geschmack eingetragen";
+    const info = `<span class="sico pav" aria-hidden="true">${esc(initial)}</span><span class="pinfo"><span class="pname">${esc(x.name)}${x.me ? ' <span class="bdg">du</span>' : ""}${x.login ? "" : ' <span class="bdg">ohne Anmeldung</span>'}</span><span class="psum">${esc(summary)}</span></span>`;
+    const main = admin ? `<button class="pmain" data-pwho="${esc(x.id)}" aria-label="${esc(`Geschmack von ${x.name} bearbeiten: ${summary}`)}">${info}</button>` : `<span class="pmain">${info}</span>`;
+    return `<div class="srow tprow ${x.eats ? "" : "out"}">${main}<label class="switch pswitch" title="${x.editable ? "Isst mit: der Geschmack zählt beim Planen" : "Das stellt die Person selbst ein"}"><input type="checkbox" data-peats="${esc(x.id)}" ${x.eats ? "checked" : ""} ${x.editable ? "" : "disabled"} aria-label="${esc(`${x.name} isst mit`)}"><span>isst mit</span></label>${admin ? `<span class="pchev" aria-hidden="true">›</span>` : ""}</div>`;
+  }
+
+  /** A person opened from the table (admins): the six pages, "isst mit", and for people
+   *  without login the name and "entfernen". */
+  _settingsPersonHtml(x) {
+    if (!x) return "";
+    const rows = PERSON_PAGES.map((id) => this._settingsRowHtml(id, SETTINGS_PAGES[id].other)).join("");
+    const manual = x.removable
+      ? `<div class="sfield"><label class="flabel" for="s-pname">Name</label><div class="staginput"><input id="s-pname" data-pnamein autocomplete="off" maxlength="40" value="${esc(x.name)}"><button class="btn" data-prename>Umbenennen</button></div></div>
+         <div class="sfield"><div><button class="btn danger" data-premove>🗑 Person entfernen</button></div></div>`
+      : `<div class="sfield"><div class="fhelp">${esc(x.name)} hat ein eigenes Home-Assistant-Konto und kann den Geschmack auch selbst eintragen (⚙️ → Dein Geschmack).</div></div>`;
+    return `<section class="sgroup" aria-label="Geschmack"><h3>Geschmack von ${esc(x.short || x.name)}</h3><div class="slist">${rows}</div></section>
+      <div class="card scard"><div class="sfield"><label class="switch"><input type="checkbox" data-peats="${esc(x.id)}" ${x.eats ? "checked" : ""}> Isst mit</label><div class="fhelp">Ausgeschaltet zählt der Geschmack gerade nicht (z. B. verreist) – er bleibt gespeichert.</div></div>${manual}</div>`;
+  }
+
+  _settingsOpenPerson(id) {
+    const st = this._settings;
+    if (!st?.people?.is_admin || !this._person(id)?.editable) return;
+    if (id === st.people.me) return this._settingsGoPage(null); // the own taste is the overview
+    this._settingsSetWho(id);
+    this._renderSettings();
+    const body = this._settingsRoot.querySelector(".sbody");
+    if (body) body.scrollTop = 0;
+    this._settingsRoot.querySelector("[data-sback]")?.focus();
+  }
+
+  /** A people websocket; its answer (the people) goes into the open settings. Returns
+   *  the answer, or null after a toast with the German error. */
+  async _peopleCall(msg) {
+    const st = this._settings;
+    try {
+      const res = await this._hass.callWS(msg);
+      if (this._settings !== st) return null;
+      this._settingsPeople(res);
+      return res;
+    } catch (err) {
+      this._toast(errText(err));
+      return null;
+    }
+  }
+
+  async _personEats(id, eats) {
+    const st = this._settings;
+    if (!st?.people) return;
+    const res = await this._peopleCall({ type: `${DOMAIN}/person_save`, person_id: id, profile: { eats } });
+    if (this._settings !== st) return;
+    this._renderSettings();
+    const x = this._person(id);
+    if (res && x) this._toast(x.me ? (eats ? "🍽️ Du isst wieder mit" : "Du isst gerade nicht mit – dein Geschmack zählt so lange nicht") : `${x.short || x.name} isst ${eats ? "wieder mit" : "gerade nicht mit"}`);
+  }
+
+  async _personAdd() {
+    const st = this._settings;
+    const input = this._settingsRoot.querySelector("[data-paddin]");
+    const name = String(input?.value || "").trim();
+    if (!name) return input?.focus();
+    const res = await this._peopleCall({ type: `${DOMAIN}/person_add`, name });
+    if (!res || this._settings !== st) return;
+    this._settingsSetWho(res.id);
+    this._renderSettings();
+    this._toast(`👤 ${this._person(res.id)?.name || name} sitzt jetzt mit am Tisch`);
+  }
+
+  async _personRename() {
+    const st = this._settings;
+    const input = this._settingsRoot.querySelector("[data-pnamein]");
+    const name = String(input?.value || "").trim();
+    if (!name || name === this._person(st.who)?.name) return;
+    const res = await this._peopleCall({ type: `${DOMAIN}/person_save`, person_id: st.who, profile: { name } });
+    if (!res || this._settings !== st) return;
+    this._renderSettings();
+    this._toast("✏️ Umbenannt");
+  }
+
+  _personRemove() {
+    const st = this._settings;
+    const x = this._person(st.who);
+    if (!x?.removable) return;
+    st.confirm = {
+      text: `${x.name} vom Tisch entfernen? Der eingetragene Geschmack geht dabei verloren.`,
+      ok: "Entfernen",
+      cancel: "Abbrechen",
+      then: async () => {
+        this._renderSettings();
+        const res = await this._peopleCall({ type: `${DOMAIN}/person_remove`, person_id: x.id });
+        if (this._settings !== st) return;
+        this._renderSettings();
+        if (res) this._toast(`${x.name} wurde entfernt`);
+      },
+    };
+    this._renderSettings();
+  }
+
+  _personRecipeRemove(index) {
+    const st = this._settings;
+    if (!st?.values) return;
+    const ids = [...(st.values.p_recipes || [])];
+    ids.splice(index, 1);
+    st.values.p_recipes = ids;
+    this._renderSettings();
+  }
+
+  /** Saves the changed fields of the person shown (person_save: at once, no reload). */
+  async _savePerson(changes) {
+    const st = this._settings;
+    const profile = {};
+    for (const [key, name] of [["p_diet", "diet"], ["p_allergies", "allergies"], ["p_cuisines", "cuisines"], ["p_flavors", "flavors"], ["p_recipes", "favorite_recipes"]]) if (key in changes) profile[name] = changes[key];
+    if ("p_dislikes" in changes) profile.dislikes = splitList(changes.p_dislikes);
+    if ("p_favorites" in changes) profile.favorites = splitList(changes.p_favorites);
+    const other = this._settingsOther();
+    st.saving = true;
+    this._renderSettings();
+    const res = await this._peopleCall({ type: `${DOMAIN}/person_save`, person_id: st.who, profile });
+    if (this._settings !== st) return;
+    st.saving = false;
+    if (res) {
+      st.errors = {};
+      st.page = other ? "table" : null;
+    }
+    this._renderSettings();
+    if (res) this._toast(other ? `😋 Geschmack von ${this._person(st.who)?.short || ""} gespeichert` : "😋 Dein Geschmack ist gespeichert");
+  }
+
+  /* ---------- 🤖 KI: the providers of Home Assistant */
+  _aiProvidersHtml() {
+    const st = this._settings;
+    const list = st.data.ai_providers || [];
+    if (!list.length) return "";
+    const buttons = list.map((x) => `<button class="btn small" data-sprov="${esc(x.domain)}" title="${esc(`${x.name} in Home Assistant ${x.configured ? "ist eingerichtet – weiteren Eintrag hinzufügen" : "hinzufügen"}`)}">${x.configured ? "✓" : "＋"} ${esc(x.name)}</button>`).join("");
+    const anthropic = list.find((x) => x.domain === "anthropic");
+    return `<div class="card scard aiprov"><div class="sfield">
+        <div class="flabel">Anbieter einrichten</div>
+        <div class="fhelp">Die KI kommt aus einer Integration von Home Assistant. Ein Tipp öffnet dort „Integration hinzufügen“ (✓ = schon eingerichtet):</div>
+        <div class="chips">${buttons}</div>
+        <details class="aisteps" ${anthropic?.configured && st.values.ai_entity ? "" : "open"}>
+          <summary>So geht es mit Anthropic (Claude Haiku)</summary>
+          <ol>
+            <li>Auf <b>console.anthropic.com</b> einen API-Schlüssel erstellen.</li>
+            <li>In Home Assistant die Integration <b>„Anthropic“</b> hinzufügen (Knopf oben) und den Schlüssel dort eintragen.</li>
+            <li>Beim Eintrag <b>KI-Aufgabe</b> („Claude AI Task“) als Modell <b>Claude Haiku</b> wählen (aktuell Claude Haiku 5.5) – schnell und günstig, für den Essensplaner reicht es.</li>
+            <li>Hier unter <b>„KI (über Home Assistant)“</b> die neue KI-Aufgabe auswählen und speichern.</li>
+            <li><b>„🔌 Verbindung testen“</b> drücken.</li>
+          </ol>
+          <div class="fhelp">Dieselbe KI-Aufgabe liest auch die Fotos von Kassenzetteln. Abgerechnet wird bei Anthropic nach Verbrauch – die aktuellen Preise stehen dort.</div>
+        </details>
+      </div></div>`;
+  }
+
+  /** Home Assistant's "Integration hinzufügen" dialog for an AI provider. */
+  _settingsAddIntegration(domain) {
+    if (!/^[a-z0-9_]+$/.test(String(domain || ""))) return;
+    this._settingsLeave(() => {
+      this._closeSettings(true);
+      history.pushState(null, "", `${AI_ADD_URL}${domain}`);
+      window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+    });
   }
 
   /** "Einkauf bei": the saved branches – one tap makes it the main store (save_branch). */
@@ -8551,7 +9014,7 @@ class EssensplanerPanel extends HTMLElement {
           const on = value === "marktguru";
           return `<div class="sfield ${error ? "invalid" : ""}" data-field="${esc(key)}"><label class="switch"><input type="checkbox" ${aria} ${on ? "checked" : ""}> ${esc(label)}</label><div class="notice warn">⚠️ ${esc(MG_WARNING)}</div><div class="fhelp">${esc(help)}</div>${errHtml}</div>`;
         }
-        if (key === "diet") {
+        if (key === "diet" || key === "p_diet") {
           const opts = choice(d.choices?.[SELECT_CHOICES[key]])
             .map((c) => `<label><input type="radio" name="s-diet" data-skey="${esc(key)}" value="${esc(c.value)}" ${c.value === value ? "checked" : ""}><span class="cemo" aria-hidden="true">${PROFILE_EMOJI.diet[c.value] || ""}</span><span><b>${esc(c.label)}</b>${DIET_INFO[c.value] ? `<br><span class="meta">${esc(DIET_INFO[c.value])}</span>` : ""}</span></label>`)
             .join("");
@@ -8598,12 +9061,15 @@ class EssensplanerPanel extends HTMLElement {
       case "entity": {
         const spec = ENTITY_CHOICES[key] || { list: "", none: "– keine –", empty: "" };
         const list = choice(d.choices?.[spec.list]);
-        const option = (c) => `<option value="${esc(c.value)}" ${c.value === value ? "selected" : ""}>${esc(c.label)}${c.label !== c.value ? ` (${esc(c.value)})` : ""}${c.missing ? " – nicht gefunden" : c.available === false ? " – nicht erreichbar" : ""}</option>`;
+        // 1.5.1: with the integration the entity comes from ("Anthropic · Claude AI Task")
+        const option = (c) => `<option value="${esc(c.value)}" ${c.value === value ? "selected" : ""}>${c.integration_name ? `${esc(c.integration_name)} · ` : ""}${esc(c.label)}${c.label !== c.value ? ` (${esc(c.value)})` : ""}${c.missing ? " – nicht gefunden" : c.available === false ? " – nicht verfügbar" : ""}</option>`;
         let opts = list.map(option).join("");
         if (spec.groups) {
-          // AI Tasks and conversation agents in their own groups (a missing value last)
+          // AI Tasks and conversation agents in their own groups, by integration (a
+          // missing value last)
           const kinds = Object.keys(spec.groups);
-          opts = kinds.map((k) => list.filter((c) => c.kind === k && !c.missing)).map((items, i) => (items.length ? `<optgroup label="${esc(spec.groups[kinds[i]])}">${items.map(option).join("")}</optgroup>` : "")).join("") + list.filter((c) => c.missing || !kinds.includes(c.kind)).map(option).join("");
+          const byIntegration = (a, b) => String(a.integration_name || "~").localeCompare(String(b.integration_name || "~"), "de");
+          opts = kinds.map((k) => list.filter((c) => c.kind === k && !c.missing).sort(byIntegration)).map((items, i) => (items.length ? `<optgroup label="${esc(spec.groups[kinds[i]])}">${items.map(option).join("")}</optgroup>` : "")).join("") + list.filter((c) => c.missing || !kinds.includes(c.kind)).map(option).join("");
         }
         const empty = !list.length && spec.empty ? `<div class="fhelp">${esc(spec.empty)}</div>` : "";
         return wrap(`<select ${aria} class="wide"><option value="">${esc(this._settingsNone(key, spec))}</option>${opts}</select>`, { after: empty });
@@ -8673,6 +9139,11 @@ class EssensplanerPanel extends HTMLElement {
   _onSettingsInput(ev) {
     const st = this._settings;
     const t = ev.target;
+    if (t.dataset?.peats) {
+      // "isst mit" (👥 Am Tisch): saved at once
+      if (ev.type === "change") this._personEats(t.dataset.peats, t.checked);
+      return;
+    }
     const key = t.dataset?.skey;
     if (!st?.values || !key) return;
     const field = this._settingsField(key);
@@ -8780,7 +9251,11 @@ class EssensplanerPanel extends HTMLElement {
     for (const input of this._settingsRoot.querySelectorAll("[data-stagin]")) if (input.value.trim()) this._settingsTagAdd(input.dataset.stagin, false);
     const changes = this._settingsChanges();
     if (!Object.keys(changes).length) return this._settingsBack();
+    // the taste of a person: its own websocket, saved at once without a reload
+    if (Object.keys(changes).some((key) => key in PERSON_FIELDS)) return this._savePerson(changes);
     for (const key of Object.keys(SETTINGS_REQUIRED)) if (st.errors[key]) return this._settingsFocusError();
+    // the household values ("Für alle") live in "👥 Am Tisch": back there after saving
+    st.next = HOUSE_PAGES.includes(st.page) && st.people ? "table" : null;
     st.saving = true;
     this._renderSettings();
     let res;
@@ -8800,7 +9275,7 @@ class EssensplanerPanel extends HTMLElement {
     st.errors = {};
     st.original = JSON.parse(JSON.stringify(st.values));
     if (!res.reload) {
-      st.page = null;
+      st.page = st.next || null;
       this._renderSettings();
       return this._toast("⚙️ Einstellungen gespeichert");
     }
@@ -8879,7 +9354,7 @@ class EssensplanerPanel extends HTMLElement {
       // 1.5.1: back to the overview with the settings as they are now
       const loaded = await this._settingsLoad();
       if (this._settings === st) {
-        if (loaded) Object.assign(st, { phase: "edit", page: null, errors: {}, confirm: null });
+        if (loaded) Object.assign(st, { phase: "edit", page: st.next || null, errors: {}, confirm: null });
         else this._settings = null;
         this._renderSettings();
       }
@@ -8911,14 +9386,13 @@ class EssensplanerPanel extends HTMLElement {
   }
 
   _receiptSectionHtml() {
-    if (!this._isAdmin()) return `<div class="hint">🧾 Kassenzettel erfassen und ihre Preise übernehmen können nur Administratoren.</div>`;
     // after an error (e.g. a backend not restarted after the update) only the next data
     // change asks again – never in a loop
     const need = (this._receipts === null && !this._receiptsError) || this._receiptsStale;
     if (need && !this._receiptsLoading) this._fetchReceipts();
     const ai = this._aiState();
-    const intro = `<div class="hint">Fotografiere einen Kassenzettel oder füge seinen Text ein: nach deiner Prüfung werden seine Preise die eigenen Preise des Ladens (mit Datum, 🧾 in der Preisliste).${ai.entity ? (ai.available ? ` Fotos liest die KI-Aufgabe ${esc(ai.entity)}.` : ` Die KI-Aufgabe ${esc(ai.entity)} ist gerade nicht erreichbar – Text einfügen geht immer.`) : " Für Fotos braucht es eine KI-Aufgabe – ohne sie fügst du den Text ein (Handy: „Text aus Foto kopieren“)."}</div>`;
-    const actions = `<div class="row" style="margin:0"><button class="btn primary" data-action="receipt-new">🧾 Kassenzettel erfassen</button>${ai.entity ? "" : this._settingsLink("receipts", "⚙️ KI-Aufgabe wählen")}</div>`;
+    const intro = `<div class="hint">Fotografiere einen Kassenzettel oder füge seinen Text ein: nach deiner Prüfung werden seine Preise die eigenen Preise des Ladens (mit Datum, 🧾 in der Preisliste).${ai.entity ? (ai.available ? ` Fotos liest die KI-Aufgabe ${esc(ai.entity)}.` : ` Die KI-Aufgabe ${esc(ai.entity)} ist gerade nicht erreichbar – Text einfügen geht immer.`) : ` Für Fotos braucht es eine KI-Aufgabe${this._isAdmin() ? "" : " (richtet ein Administrator ein)"} – ohne sie fügst du den Text ein (Handy: „Text aus Foto kopieren“).`}</div>`;
+    const actions = `<div class="row" style="margin:0"><button class="btn primary" data-action="receipt-new">🧾 Kassenzettel erfassen</button>${ai.entity || !this._isAdmin() ? "" : this._settingsLink("receipts", "⚙️ KI-Aufgabe wählen")}</div>`;
     let list = "";
     if (this._receiptsError) list = `<div class="notice err">${esc(this._receiptsError)}</div>`;
     else if (!this._receipts) list = `<div class="hint">⏳ Lade Kassenzettel …</div>`;
@@ -8936,9 +9410,9 @@ class EssensplanerPanel extends HTMLElement {
           const total = r.total ?? r.sum;
           return `<div class="rrow">
             <button class="icon" data-action="receipt-show" data-id="${esc(r.id)}" title="Ansehen" aria-label="Kassenzettel ansehen" style="width:auto;height:auto;border-radius:8px;padding:0">${thumb}</button>
-            <div class="rinfo"><b>${esc(r.store_label || r.retailer_name || "")}</b><div class="meta">${esc(dayText(r.date))}${r.date ? esc(String(r.date).slice(0, 4)) : ""} · ${esc(this._receiptCountText(r))}${pdf ? " · 📄 PDF" : r.source === "photo" ? " · 📷 Foto" : ""}</div></div>
+            <div class="rinfo"><b>${esc(r.store_label || r.retailer_name || "")}</b><div class="meta">${esc(dayText(r.date))}${r.date ? esc(String(r.date).slice(0, 4)) : ""} · ${esc(this._receiptCountText(r))}${pdf ? " · 📄 PDF" : r.source === "photo" ? " · 📷 Foto" : ""}${r.added_by ? ` · von ${esc(r.added_by)}` : ""}</div></div>
             <div class="rsum"><b>${eur(total)}</b></div>
-            <button class="icon" data-action="receipt-delete" data-id="${esc(r.id)}" title="Löschen" aria-label="Kassenzettel löschen">🗑</button>
+            ${r.can_delete === false ? `<span class="icon" aria-hidden="true" title="Löschen kann, wer den Kassenzettel erfasst hat, oder ein Administrator" style="opacity:.3;cursor:default">🗑</span>` : `<button class="icon" data-action="receipt-delete" data-id="${esc(r.id)}" title="Löschen" aria-label="Kassenzettel löschen">🗑</button>`}
           </div>`;
         })
         .join("")}</div>${count > items.length ? `<div class="row" style="margin:6px 0 0;align-items:center"><span class="meta">${items.length} von ${count}</span><button class="btn small" data-action="receipts-more" ${this._receiptsLoading ? "disabled" : ""}>${this._receiptsLoading ? "⏳ Lade …" : "Mehr anzeigen"}</button></div>` : ""}`;
@@ -8999,7 +9473,7 @@ class EssensplanerPanel extends HTMLElement {
     } catch (e) {
       /* not JSON */
     }
-    if (!resp.ok) throw new Error(json.message || (resp.status === 401 || resp.status === 403 ? "Nur Administratoren können Kassenzettel hochladen." : `Hochladen fehlgeschlagen (HTTP ${resp.status}).`));
+    if (!resp.ok) throw new Error(json.message || (resp.status === 401 || resp.status === 403 ? "Das Hochladen wurde abgelehnt – bitte neu anmelden und noch einmal versuchen." : `Hochladen fehlgeschlagen (HTTP ${resp.status}).`));
     return json;
   }
 
@@ -9016,7 +9490,6 @@ class EssensplanerPanel extends HTMLElement {
 
   /** The capture dialog: photo / PDF (read by the AI Task) or pasted text, then review. */
   _openReceipt() {
-    if (!this._isAdmin()) return this._toast("🧾 Kassenzettel können nur Administratoren speichern.");
     this._receipt = { step: "input", upload: null, text: "", busy: null, error: null, proposal: null, store: "" };
     this._renderReceiptInput();
   }

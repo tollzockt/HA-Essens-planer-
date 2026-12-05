@@ -340,6 +340,19 @@ ERROR_MESSAGES_DE = {
     "receipt_media_invalid": (
         "„{media}“ ist kein Kassenzettel-Bild aus dem Medienordner (JPG, PNG, WebP oder PDF)."
     ),
+    "receipt_delete_forbidden": (
+        "Diesen Kassenzettel hat {name} erfasst – löschen kann ihn nur, wer ihn erfasst hat, "
+        "oder ein Administrator."
+    ),
+    # people and their taste (1.5.1, people.py)
+    "person_forbidden": (
+        "Den Geschmack einer anderen Person können nur Administratoren ändern – deinen "
+        "eigenen findest du unter ⚙️ → Dein Geschmack."
+    ),
+    "person_not_found": "Diese Person habe ich nicht gefunden.",
+    "person_name_required": "Bitte gib einen Namen für die Person ein.",
+    "person_limit": "Mehr als {count} Personen ohne Anmeldung sind nicht möglich.",
+    "admin_required": "{action} können nur Administratoren.",
     # product database (1.5, products.py)
     "product_not_found": "Den Artikel „{id}“ gibt es nicht in der Artikel-Datenbank.",
     "invalid_remember": (
@@ -466,6 +479,11 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         # set when the config entry is unloaded: late results of long refreshes are dropped
         # instead of overwriting the data of the new manager (options change = reload)
         self.unloaded = False
+        # people and their taste (1.5.1, people.py): {person id: taste}, stored in the
+        # main file; the Home Assistant users and a counter for the profile cache
+        self.people: dict[str, dict[str, Any]] = {}
+        self.people_users: dict[str, dict[str, Any]] = {}
+        self.people_rev = 0
         self._offers_task: asyncio.Task[dict[str, Any]] | None = None  # running offer refresh
         from .catalog import OfferCatalog  # the catalog imports the mixins
 
@@ -535,16 +553,22 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
     @property
     def profile(self) -> Profile:
         """The profile options (1.5.1, profile.py): diet, allergies, cuisines, flavours,
-        kitchen, cooking days, time limits and the excluded ingredients."""
+        kitchen, cooking days, time limits and the excluded ingredients – merged with the
+        taste of everybody who eats along (people.py)."""
         options = self.options
-        key = tuple(
-            tuple(v) if isinstance(v, list) else v
-            for v in (options.get(k) for k in (*PROFILE_KEYS, CONF_EXCLUDED))
+        key = (
+            self.people_rev,
+            *(
+                tuple(v) if isinstance(v, list) else v
+                for v in (options.get(k) for k in (*PROFILE_KEYS, CONF_EXCLUDED))
+            ),
         )
         cached = getattr(self, "_profile_cache", None)
         if cached is not None and cached[0] == key:
             return cached[1]
-        profile = profile_from_options(options, self.excluded)
+        from .people import table_people
+
+        profile = profile_from_options(options, self.excluded, table_people(self))
         self._profile_cache = (key, profile)
         return profile
 
@@ -576,6 +600,19 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
     def profile_conflicts(self, recipe: dict[str, Any], devices: bool = True) -> list[str]:
         """Why a recipe does not fit the profile (German badges, empty when it fits)."""
         return profile_conflicts(recipe, self.profile, devices=devices)
+
+    def recipe_likes(self) -> dict[str, list[str]]:
+        """What somebody at the table likes: {recipe id: German badges}."""
+        from .profile import profile_likes
+
+        profile = self.profile
+        if not profile.people:
+            return {}
+        return {
+            rid: likes
+            for rid, recipe in self.recipes.items()
+            if (likes := profile_likes(recipe, profile, personal_only=True))
+        }
 
     @property
     def auto_mark_cooked(self) -> bool:
@@ -615,6 +652,10 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         if data is None:
             data = {"recipes": {}, "plan": {}, "shopping": [], "starter_names": []}
         self.recipes = data.get("recipes", {})
+        from .people import async_setup_people, load_people
+
+        self.people = load_people(data.get("people"))
+        await async_setup_people(self)
         # names of bundled recipes that were offered before (1.0/1.1 shipped 15 recipes)
         self.starter_names = list(
             data.get("starter_names", [] if new_install else ORIGINAL_STARTER_NAMES)
@@ -698,6 +739,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
     def _data_to_store(self) -> dict[str, Any]:
         return {
             "starter_names": self.starter_names,
+            "people": self.people,
             "recipes": self.recipes,
             "plan": self.plan,
             "shopping": self.shopping,
@@ -3468,6 +3510,9 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
                 for rid, recipe in self.recipes.items()
                 if (conflicts := profile_conflicts(recipe, self.profile))
             },
+            # what somebody at the table likes (people.py): {recipe id: ["⭐ Lieblingsessen
+            # von Sam", "😋 Alex liebt Italienisch"]} – empty without personal tastes
+            "recipe_likes": self.recipe_likes(),
         }
 
 

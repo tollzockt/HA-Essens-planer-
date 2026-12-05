@@ -2426,12 +2426,13 @@ def ai_payload(
             }
             for i in occasion.get("items") or []
         ],
-        "ausgeschlossen": manager.excluded,
-        # 1.5.1: diet and allergies (preferences only, no personal data)
+        "ausgeschlossen": list(manager.profile.excluded),
+        # 1.5.1: diet and allergies (preferences only, no personal data; with personal
+        # tastes: first names and what they like or do not eat)
         "profil": {
             k: v
             for k, v in summary_texts(manager.profile).items()
-            if k in ("ernaehrung", "allergien", "kuechen", "aromen")
+            if k in ("ernaehrung", "allergien", "kuechen", "aromen", "personen")
         },
         "richtwerte": {
             "getraenke_l": (quantities or {}).get("liters"),

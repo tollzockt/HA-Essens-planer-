@@ -930,14 +930,15 @@ async def test_scan_uses_the_option_and_websockets(
     assert manager.economy_export()["receipts"]["ai_available"] is True
 
 
-async def test_receipt_websockets_need_an_admin(
+async def test_receipt_websockets_work_without_admin(
     hass: HomeAssistant, receipts_setup, hass_ws_client, hass_read_only_access_token
 ) -> None:
-    """Receipts are for admins (like the upload)."""
+    """1.5.1: receipts are for every user of the household (like the upload; details:
+    test_people_receipts_1_5_1.py)."""
     client = await hass_ws_client(hass, hass_read_only_access_token)
     await client.send_json({"id": 1, "type": f"{DOMAIN}/receipts"})
     msg = await client.receive_json()
-    assert not msg["success"] and msg["error"]["code"] == "unauthorized"
+    assert msg["success"] and msg["result"]["count"] == 0
 
 
 # ----------------------------------------------------------------------
@@ -960,8 +961,9 @@ async def test_upload_and_image_views(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Admins upload jpg/png/webp/pdf ≤ 10 MB; the type must match the content; the image
-    is served with the token or the signed link, never without."""
+    """Signed-in users (1.5.1: not only admins) upload jpg/png/webp/pdf ≤ 10 MB; the type
+    must match the content; the image is served with the token or the signed link, never
+    without."""
     client = await hass_client()
     resp = await client.post("/api/essensplaner/receipt_upload", data=_form(JPEG, "image/jpeg"))
     assert resp.status == 200, await resp.text()
@@ -996,7 +998,7 @@ async def test_upload_and_image_views(
         "/api/essensplaner/receipt_upload", data=_form(PNG, "application/octet-stream")
     )
     assert resp.status == 200 and (await resp.json())["content_type"] == "image/png"
-    # wrong type, type not matching the content, no file, too large, not an admin
+    # wrong type, type not matching the content, no file, too large, not signed in
     resp = await client.post("/api/essensplaner/receipt_upload", data=_form(b"hello", "text/plain"))
     assert resp.status == 415 and (await resp.json())["code"] == "receipt_file_type"
     resp = await client.post("/api/essensplaner/receipt_upload", data=_form(b"<svg/>", "image/png"))
@@ -1008,13 +1010,16 @@ async def test_upload_and_image_views(
     monkeypatch.setattr(receipts_module, "MAX_UPLOAD_BYTES", 100)
     resp = await client.post("/api/essensplaner/receipt_upload", data=_form(JPEG, "image/jpeg"))
     assert resp.status == 413 and (await resp.json())["code"] == "receipt_file_too_large"
-    reader = await hass_client(hass_read_only_access_token)
-    resp = await reader.post("/api/essensplaner/receipt_upload", data=_form(PNG, "image/png"))
-    assert resp.status == 401
     resp = await anonymous.post("/api/essensplaner/receipt_upload", data=_form(PNG, "image/png"))
     assert resp.status == 401
     pending = receipts_setup.runtime_data.receipts.data["uploads"]
     assert len(pending) == 3
+    # 1.5.1: a user without admin rights uploads too
+    monkeypatch.undo()
+    reader = await hass_client(hass_read_only_access_token)
+    resp = await reader.post("/api/essensplaner/receipt_upload", data=_form(PNG, "image/png"))
+    assert resp.status == 200, await resp.text()
+    assert len(pending) == 4
 
 
 async def test_old_uploads_are_removed_on_load(

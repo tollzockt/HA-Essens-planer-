@@ -413,6 +413,24 @@
     "receipt_media_invalid": {
       "message": "„{media}“ ist kein Kassenzettel-Bild aus dem Medienordner (JPG, PNG, WebP oder PDF)."
     },
+    "receipt_delete_forbidden": {
+      "message": "Diesen Kassenzettel hat {name} erfasst – löschen kann ihn nur, wer ihn erfasst hat, oder ein Administrator."
+    },
+    "person_forbidden": {
+      "message": "Den Geschmack einer anderen Person können nur Administratoren ändern – deinen eigenen findest du unter ⚙️ → Dein Geschmack."
+    },
+    "person_not_found": {
+      "message": "Diese Person habe ich nicht gefunden."
+    },
+    "person_name_required": {
+      "message": "Bitte gib einen Namen für die Person ein."
+    },
+    "person_limit": {
+      "message": "Mehr als {count} Personen ohne Anmeldung sind nicht möglich."
+    },
+    "admin_required": {
+      "message": "{action} können nur Administratoren."
+    },
     "ai_not_configured": {
       "message": "Dafür brauche ich eine KI: wähle unter Essensplaner-Panel → Einstellungen → 🤖 KI eine KI-Aufgabe oder einen Gesprächsagenten aus Home Assistant (z. B. Claude, OpenAI oder Ollama). Ohne KI funktionieren die Vorschläge nach Regeln."
     },
