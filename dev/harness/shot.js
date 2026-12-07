@@ -8,6 +8,7 @@
  *   --device phone|desktop   393x852 at 2x (default) or 1440x900 at 1x (with the sidebar)
  *   --theme dark|light       default dark
  *   --admin 0|1  --user <name>  --tab <tab>  --pref key=value (repeatable)
+ *   --query key=value        another parameter of index.html (repeatable, e.g. stockask=0)
  *   --do <step> (repeatable, in order):
  *        click:<css>   text:<visible text>   fill:<css>=<value>   press:<key>
  *        wait:<ms>     scroll:<css>          eval:<js>            shot:<file>
@@ -89,6 +90,10 @@ async function open(options = {}) {
     const [key, ...value] = String(pref).split("=");
     query.set(`pref.${key}`, value.join("="));
   }
+  for (const extra of [].concat(options.query || [])) {
+    const [key, ...value] = String(extra).split("=");
+    query.set(key, value.join("="));
+  }
   await page.goto(`http://127.0.0.1:${server.address().port}/dev/harness/index.html?${query}`);
   await page.waitForFunction(() => window.harness?.ready && window.harness.panel?._data, null, { timeout: 15000 });
   await page.waitForTimeout(options.settle ?? 500);
@@ -155,11 +160,11 @@ async function open(options = {}) {
 }
 
 function parseArgs(argv) {
-  const options = { do: [], pref: [] };
+  const options = { do: [], pref: [], query: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const key = argv[i].replace(/^--/, "");
     if (key === "full" || key === "quiet") options[key] = true;
-    else if (key === "do" || key === "pref") options[key].push(argv[(i += 1)]);
+    else if (key === "do" || key === "pref" || key === "query") options[key].push(argv[(i += 1)]);
     else options[key] = argv[(i += 1)];
   }
   return options;

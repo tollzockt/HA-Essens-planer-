@@ -256,6 +256,9 @@ CONF_WHOLE_PACKS: Final = "whole_packs"
 DEFAULT_WHOLE_PACKS: Final = True
 CONF_STOCK_FROM_SHOPPING: Final = "stock_from_shopping"
 DEFAULT_STOCK_FROM_SHOPPING: Final = True
+# 1.8.0: ticked-off shopping waits for "🏠 Einräumen" (inventory.shopping_review/apply)
+CONF_STOCK_SHOPPING_ASK: Final = "stock_shopping_ask"
+DEFAULT_STOCK_SHOPPING_ASK: Final = False
 CONF_STOCK_FROM_COOKING: Final = "stock_from_cooking"
 DEFAULT_STOCK_FROM_COOKING: Final = True
 # sources of refresh_prices

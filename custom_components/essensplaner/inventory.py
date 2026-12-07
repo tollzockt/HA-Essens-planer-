@@ -13,6 +13,14 @@ piece as pieces, everything else by its pack (its product, else packs.pack_of())
 - cooked(): a cooked meal takes its ingredients out of the stock.
 - context() / factor() / reasons(): recipes that use the stock are suggested more often
   ("🏠 aus dem Vorrat: Reis", "⏳ Sahne muss weg (bis 12.12.)").
+
+1.8.0: a row may know its pack ("pack": the content of one pack in the row's unit, the
+amount stays the total: 3 × 400 g Spätzle are amount 1200, pack 400). Rows of the same thing
+at the same place in the same unit form a group in the panel (one row per best-before
+date: groups_view(), save_group(), take()). Minimum stock rules (manager.stock_rules,
+check_rules()) put a thing on the shopping list when the stock falls below them; ticked-off
+shopping can wait for a review before it goes into the stock (shopping_review() /
+shopping_apply(), option "Vor dem Einräumen auswählen").
 """
 
 from __future__ import annotations
@@ -20,6 +28,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, timedelta
 from functools import lru_cache
+import logging
 import math
 from typing import TYPE_CHECKING, Any
 import uuid
@@ -33,8 +42,10 @@ import voluptuous as vol
 from .const import (
     CONF_STOCK_FROM_COOKING,
     CONF_STOCK_FROM_SHOPPING,
+    CONF_STOCK_SHOPPING_ASK,
     DEFAULT_STOCK_FROM_COOKING,
     DEFAULT_STOCK_FROM_SHOPPING,
+    DEFAULT_STOCK_SHOPPING_ASK,
     DOMAIN,
 )
 from .ingredients import (
@@ -42,6 +53,7 @@ from .ingredients import (
     aggregate,
     fold,
     format_amount,
+    format_number,
     guess_category,
     ingredient_key,
     is_nonfood_category,
@@ -54,11 +66,20 @@ from .ingredients import (
     to_base,
 )
 from .packs import FRESH, pack_of, shelf
-from .pricing import _PACKAGE_UNITS, COUNT_UNITS, convert, piece_weight_known, to_pricing_base
-from .quantity import item_count, item_pack, multiplies
+from .pricing import (
+    _PACKAGE_UNITS,
+    _PCK_WEIGHTS,
+    COUNT_UNITS,
+    convert,
+    piece_weight_known,
+    to_pricing_base,
+)
+from .quantity import item_count, item_pack, multiplies, user_count
 
 if TYPE_CHECKING:
     from .manager import EssensplanerManager
+
+_LOGGER = logging.getLogger(__name__)
 
 LOCATION_PANTRY = "vorratsraum"
 LOCATION_FRIDGE = "kuehlschrank"
@@ -100,6 +121,7 @@ _LOCATION_WORDS = {
 _FRIDGE_CATEGORIES = frozenset({"Milchprodukte & Eier", "Fleisch & Fisch", "Käse & Aufschnitt"})
 
 MAX_ITEMS = 500
+MAX_RULES = 200
 NAME_MAX = 120
 NOTE_MAX = 200
 MAX_AMOUNT = 100000.0
@@ -146,6 +168,11 @@ _PROCESSED = frozenset(
 _CANNED = frozenset({"Dose", "Glas"})
 # package units with a usual size of their own (pricing._SMALL_UNITS)
 _SIZED_UNITS = frozenset({"Dose", "Glas", "Becher"})
+# the panel's minimum stock items on the shopping list (1.8.0)
+RULE_DESCRIPTION = "🏠 Mindestbestand"
+# the changes after which the stock may be below a minimum (manager._changed)
+RULE_CHANGES = frozenset({"inventory", "shopping", "cooked", "plan"})
+_WEIGHTS = ("g", "ml")
 
 
 def _error(key: str, **placeholders: Any) -> ServiceValidationError:
@@ -166,6 +193,18 @@ def stock_from_cooking(manager: EssensplanerManager) -> bool:
     return bool(manager.options.get(CONF_STOCK_FROM_COOKING, DEFAULT_STOCK_FROM_COOKING))
 
 
+def stock_shopping_ask(manager: EssensplanerManager) -> bool:
+    """Option "Vor dem Einräumen auswählen" (1.8.0): ticked-off shopping waits for the
+    review (shopping_apply()) instead of going into the stock at once."""
+    return bool(manager.options.get(CONF_STOCK_SHOPPING_ASK, DEFAULT_STOCK_SHOPPING_ASK))
+
+
+def shopping_ask_active(manager: EssensplanerManager) -> bool:
+    """Ticked-off shopping waits for the review: "Vor dem Einräumen auswählen" while
+    "Abgehakte Einkäufe in den Vorrat legen" is on (off, nothing goes in by itself)."""
+    return stock_from_shopping(manager) and stock_shopping_ask(manager)
+
+
 # ----------------------------------------------------------------------
 # Items
 # ----------------------------------------------------------------------
@@ -184,6 +223,48 @@ def _number(value: Any) -> float | None:
 def _amount(value: Any) -> float:
     number = _number(value)
     return round(min(max(number or 0.0, 0.0), MAX_AMOUNT), 3)
+
+
+def _pack_value(value: Any) -> float | None:
+    """A stored pack: a positive finite number (capped like amounts), else None."""
+    number = _number(value)
+    if number is None or number <= _EPS:
+        return None
+    return round(min(number, MAX_AMOUNT), 3)
+
+
+def _base_pack(pack: Any, unit: Any) -> tuple[float | None, str]:
+    """A pack given in a unit in its base unit: (400, 'g') of (0.4, 'kg'); (None, base) of
+    nothing, 0 or "" – and of a pack of one in a unit that is no weight (a pack of "1 Dose"
+    is just the can)."""
+    base_unit = to_base(1.0, normalize_unit(str(unit or "")))[1]
+    number = _number(pack) if pack not in (None, "") else None
+    if number is None or number <= _EPS:
+        return None, base_unit
+    value, base_unit = to_base(number, normalize_unit(str(unit or "")))
+    size = _pack_value(value)
+    if size is not None and base_unit not in _WEIGHTS and abs(size - 1.0) < _EPS:
+        return None, base_unit
+    return size, base_unit
+
+
+def split_packs(amount: float, pack: float | None) -> tuple[int | None, float]:
+    """(full packs, rest of the opened one) of an amount: (2, 150.0) of 950 g in packs of
+    400 g; (None, 0.0) without a pack."""
+    if not pack or pack <= _EPS:
+        return None, 0.0
+    count = max(0, math.floor(amount / pack + 1e-6))
+    rest = round(max(0.0, amount - count * pack), 3)
+    return count, (0.0 if rest <= _EPS else rest)
+
+
+def pack_text(pack: float | None, unit: str) -> str | None:
+    """'400 g', '1 kg', '10 Stück', '3 Dosen' – one pack (None without)."""
+    if not pack:
+        return None
+    if unit == "":
+        return f"{format_number(pack)} Stück"
+    return format_amount(_nice(pack, unit), unit)
 
 
 def _day(value: Any) -> str | None:
@@ -262,6 +343,7 @@ def load(data: Any) -> list[dict[str, Any]]:
             "added": str(raw.get("added") or ""),
             "updated": str(raw.get("updated") or raw.get("added") or ""),
             "note": str(raw.get("note") or "")[:NOTE_MAX],
+            "pack": _pack_value(raw.get("pack")),
         }
         result.append(item)
     return result[:MAX_ITEMS]
@@ -343,12 +425,96 @@ def add(
     category: str | None = None,
     notify: bool = True,
     parse: bool = True,
+    pack: Any = None,
+    count: Any = None,
 ) -> dict[str, Any]:
     """Put something into the stock. name may carry the amount ("2 Dosen Tomaten", "1 kg
-    Reis"; parse False: it is the name as it is); product_id: a product of the product database (its name and – without an
-    amount – one pack of it). The same thing at the same place in the same unit and with
-    the same date adds up. Errors: inventory_name_required, inventory_amount_invalid,
-    inventory_location_invalid, inventory_date_invalid, product_not_found."""
+    Reis"; parse False: it is the name as it is); product_id: a product of the product
+    database (its name and – without an amount – one pack of it). pack (1.8.0): the content
+    of one pack in unit (converted like the amount: 0.4 kg is 400 g); count: the packs –
+    with a pack the amount is count × pack, without one the count is the amount when none
+    is given. The same thing at the same place in the same unit and with the same date adds
+    up (when the packs agree; a row without a pack takes the new one). Errors:
+    inventory_name_required, inventory_amount_invalid, inventory_location_invalid,
+    inventory_date_invalid, inventory_full, product_not_found."""
+    return _add(
+        manager,
+        name,
+        amount=amount,
+        unit=unit,
+        product_id=product_id,
+        location=location,
+        best_before=best_before,
+        note=note,
+        key=key,
+        category=category,
+        notify=notify,
+        parse=parse,
+        pack=pack,
+        count=count,
+    )[0]
+
+
+def _packs_fit(old: Any, new: float | None) -> bool:
+    """Do two packs allow one row (equal, or one of them unknown)?"""
+    return not old or not new or abs(float(old) - new) < 0.001
+
+
+def _add(
+    manager: EssensplanerManager,
+    name: str | None = None,
+    amount: Any = None,
+    unit: Any = None,
+    product_id: str | None = None,
+    location: Any = None,
+    best_before: Any = None,
+    note: str | None = None,
+    key: str | None = None,
+    category: str | None = None,
+    notify: bool = True,
+    parse: bool = True,
+    pack: Any = None,
+    count: Any = None,
+) -> tuple[dict[str, Any], float, str]:
+    """add(): (the row, the amount added, its base unit)."""
+    spec = _prepare(
+        manager,
+        name,
+        amount=amount,
+        unit=unit,
+        product_id=product_id,
+        location=location,
+        best_before=best_before,
+        note=note,
+        key=key,
+        category=category,
+        parse=parse,
+        pack=pack,
+        count=count,
+    )
+    item = _place(manager, spec)
+    if notify:
+        manager._changed("inventory")
+    return item, spec["amount"], spec["unit"]
+
+
+def _prepare(
+    manager: EssensplanerManager,
+    name: str | None = None,
+    amount: Any = None,
+    unit: Any = None,
+    product_id: str | None = None,
+    location: Any = None,
+    best_before: Any = None,
+    note: str | None = None,
+    key: str | None = None,
+    category: str | None = None,
+    parse: bool = True,
+    pack: Any = None,
+    count: Any = None,
+) -> dict[str, Any]:
+    """What add() puts into the stock (checked, nothing changed yet): {name, key,
+    category, amount, unit, pack, product_id, location, best_before, note}."""
     product = None
     if product_id:
         from .products import product_pack, product_title, require_product
@@ -364,17 +530,40 @@ def add(
     text = text.strip()[:NAME_MAX]
     if not text:
         raise _error("inventory_name_required")
-    if amount is not None and str(amount).strip() != "":
-        value, base = _unit(amount, unit if unit is not None else parsed_unit)
+    given = unit if unit is not None else parsed_unit
+    size, size_unit = _base_pack(pack, given)
+    number = _number(count) if count not in (None, "") else None
+    if number is not None and number < 0:
+        raise _error("inventory_amount_invalid")
+    has_amount = amount is not None and str(amount).strip() != ""
+    found = (
+        product_pack(product)
+        if size is None and product is not None and not has_amount and not parsed_amount
+        else None
+    )
+    if found:
+        pack_amount, pack_unit = to_pricing_base(float(found[0]), str(found[1]))
+        if pack_amount:
+            size = _pack_value(pack_amount)
+            size_unit = "" if pack_unit == "Stück" else pack_unit
+            if size is not None and size_unit not in _WEIGHTS and abs(size - 1.0) < _EPS:
+                size = None  # one piece: no pack
+    if size is not None and number is not None:
+        value, base = _amount(number * size), size_unit
+    elif has_amount:
+        value, base = _unit(amount, given)
+    elif number is not None and number > _EPS:
+        value, base = _unit(number, given)
     elif parsed_amount:
         value, base = _amount(parsed_amount), parsed_unit
-    elif product is not None and (pack := product_pack(product)):
-        pack_amount, pack_unit = to_pricing_base(float(pack[0]), str(pack[1]))
-        value, base = _amount(pack_amount), "" if pack_unit == "Stück" else pack_unit
+    elif size is not None:
+        value, base = size, size_unit  # one pack
     else:
         value, base = 1.0, ""
     if value <= 0:
         raise _error("inventory_amount_invalid")
+    if size is not None and size_unit != base:
+        size = None  # the pack is in another unit than the amount
     if product is not None and not key:
         keys = [str(k) for k in product.get("keys") or [] if k]
         own = ingredient_key(text)
@@ -383,57 +572,81 @@ def add(
     category = category or _category(text, base)
     place = guess_location(text, category)
     if location not in (None, ""):
-        found = location_of(location)
-        if found is None:
+        found_place = location_of(location)
+        if found_place is None:
             raise _error("inventory_location_invalid", location=str(location))
-        place = found
+        place = found_place
     until = None
     if best_before not in (None, ""):
         until = _day(best_before)
         if until is None:
             raise _error("inventory_date_invalid", date=str(best_before))
+    return {
+        "name": text,
+        "key": key,
+        "category": category,
+        "amount": value,
+        "unit": base,
+        "pack": size,
+        "product_id": product["id"] if product is not None else None,
+        "location": place,
+        "best_before": until,
+        "note": str(note or "")[:NOTE_MAX],
+    }
+
+
+def _same_row(item: dict[str, Any], spec: dict[str, Any]) -> bool:
+    """Does a prepared row add up with a stock row (the same thing at the same place in the
+    same unit with the same date, product and pack)?"""
+    return (
+        item["key"] == spec["key"]
+        and fold(item["name"]) == fold(spec["name"])
+        and item["unit"] == spec["unit"]
+        and item["location"] == spec["location"]
+        and item.get("best_before") == spec["best_before"]
+        and (item.get("product_id") or None) == (spec["product_id"] or None)
+        and _packs_fit(item.get("pack"), spec["pack"])
+    )
+
+
+def _place(manager: EssensplanerManager, spec: dict[str, Any]) -> dict[str, Any]:
+    """Store a prepared row: added to the same row, else a new one (error inventory_full)."""
     now = dt_util.utcnow().isoformat()
     for item in manager.inventory:
-        if (
-            item["key"] == key
-            and fold(item["name"]) == fold(text)
-            and item["unit"] == base
-            and item["location"] == place
-            and item.get("best_before") == until
-            and (item.get("product_id") or None) == ((product or {}).get("id") or None)
-        ):
-            item["amount"] = _amount(item["amount"] + value)
+        if _same_row(item, spec):
+            item["amount"] = _amount(item["amount"] + spec["amount"])
             item["updated"] = now
-            if note:
-                item["note"] = str(note)[:NOTE_MAX]
-            break
-    else:
-        if len(manager.inventory) >= MAX_ITEMS:
-            raise _error("inventory_full", count=MAX_ITEMS)
-        item = {
-            "id": uuid.uuid4().hex,
-            "name": text,
-            "key": key,
-            "category": category,
-            "amount": value,
-            "unit": base,
-            "product_id": product["id"] if product is not None else None,
-            "location": place,
-            "best_before": until,
-            "added": now,
-            "updated": now,
-            "note": str(note or "")[:NOTE_MAX],
-        }
-        manager.inventory.append(item)
-    if notify:
-        manager._changed("inventory")
+            if spec["pack"] is not None and not item.get("pack"):
+                item["pack"] = spec["pack"]
+            if spec["note"]:
+                item["note"] = spec["note"]
+            return item
+    if len(manager.inventory) >= MAX_ITEMS:
+        raise _error("inventory_full", count=MAX_ITEMS)
+    item = {
+        "id": uuid.uuid4().hex,
+        **{k: spec[k] for k in ("name", "key", "category", "amount", "unit", "product_id")},
+        "location": spec["location"],
+        "best_before": spec["best_before"],
+        "added": now,
+        "updated": now,
+        "note": spec["note"],
+        "pack": spec["pack"],
+    }
+    manager.inventory.append(item)
     return item
 
 
 def update(manager: EssensplanerManager, item_id: Any, changes: dict[str, Any]) -> dict[str, Any]:
-    """Change a stock item: name, amount (+ unit), location, best_before ("" clears it),
-    note. An amount of 0 removes it. Returns the item (with "removed": True when gone)."""
+    """Change a stock item: name, amount (+ unit), pack (1.8.0, in the unit of the amount;
+    "" / 0 / None clears it; another unit without a pack clears it too), location,
+    best_before ("" clears it), note. An amount of 0 removes it. Returns the item (with
+    "removed": True when gone)."""
     item = require(manager, item_id)
+    before = item["unit"]
+    if "pack" in changes:
+        unit = changes.get("unit")
+        size, size_unit = _base_pack(changes["pack"], item["unit"] if unit is None else unit)
     if "name" in changes and changes["name"] is not None:
         name = str(changes["name"]).strip()[:NAME_MAX]
         if not name:
@@ -452,6 +665,10 @@ def update(manager: EssensplanerManager, item_id: Any, changes: dict[str, Any]) 
         item["amount"], item["unit"] = _unit(value, item["unit"] if unit is None else unit)
     elif changes.get("unit") is not None:
         item["amount"], item["unit"] = _unit(item["amount"], changes["unit"])
+    if "pack" in changes:
+        item["pack"] = size if size_unit == item["unit"] else None
+    elif item["unit"] != before and item.get("pack"):
+        item["pack"] = None  # its pack was counted in the old unit (cans, pieces -> grams)
     if "location" in changes and changes["location"] is not None:
         found = location_of(changes["location"])
         if found is None:
@@ -595,7 +812,8 @@ def item_view(
         "location_label": LOCATION_LABELS[item["location"]],
         "days_left": left,
         "state": state,
-        "step": step_of(item),
+        "step": item.get("pack") or step_of(item),
+        "pack_text": pack_text(item.get("pack"), item["unit"]),
     }
     if item.get("product_id"):
         store = getattr(manager, "products", None)
@@ -621,17 +839,14 @@ def step_of(item: dict[str, Any]) -> float:
 
 def view(manager: EssensplanerManager) -> dict[str, Any]:
     """The stock for the panel: {items (by location, then what has to go first, then by
-    name), locations [{id, label, emoji, count}], count, soon (items that have to go)}."""
+    name), locations [{id, label, emoji, count}], count, soon (items that have to go),
+    groups (1.8.0, groups_view()), rules (rules_view()), shopping_ask (ticked-off shopping
+    waits for the review, shopping_ask_active()), shopping_pending (shopping_pending()),
+    shopping_stock (option "Abgehakte Einkäufe in den Vorrat legen")}."""
     day = manager.today()
     items = [item_view(manager, i, day) for i in manager.inventory]
-    items.sort(
-        key=lambda i: (
-            LOCATIONS.index(i["location"]),
-            i["state"] == "ok",
-            i.get("best_before") or "9999",
-            fold(i["name"]),
-        )
-    )
+    items.sort(key=_view_order)
+    rules = rules_view(manager)
     return {
         "items": items,
         "locations": [
@@ -645,6 +860,153 @@ def view(manager: EssensplanerManager) -> dict[str, Any]:
         ],
         "count": len(items),
         "soon": sum(1 for i in items if i["state"] != "ok"),
+        "groups": groups_view(manager, items, rules),
+        "rules": rules,
+        "shopping_ask": shopping_ask_active(manager),
+        "shopping_pending": shopping_pending(manager),
+        "shopping_stock": stock_from_shopping(manager),
+    }
+
+
+def _view_order(view: dict[str, Any]) -> tuple[int, bool, str, str]:
+    """Location, then what has to go first (not ok, earliest date), then the name."""
+    return (
+        LOCATIONS.index(view["location"]),
+        view["state"] == "ok",
+        view.get("best_before") or "9999",
+        fold(view["name"]),
+    )
+
+
+# ----------------------------------------------------------------------
+# Groups (1.8.0): one thing at one place in one unit, one row per best-before date
+# ----------------------------------------------------------------------
+
+_STATES = ("ok", "soon", "urgent", "expired")
+
+
+def group_key(item: dict[str, Any]) -> str:
+    """'<folded name>|<unit>|<location>' – the rows the panel shows as one."""
+    return f"{fold(item['name'])}|{item.get('unit') or ''}|{item['location']}"
+
+
+def group_rows(manager: EssensplanerManager, item: dict[str, Any]) -> list[dict[str, Any]]:
+    """The rows of an item's group, the one to use first first (undated last)."""
+    key = group_key(item)
+    return sorted((i for i in manager.inventory if group_key(i) == key), key=_use_first)
+
+
+def _group_pack(rows: list[dict[str, Any]]) -> float | None:
+    """The pack of a group: the first row's that has one."""
+    return next((float(r["pack"]) for r in rows if r.get("pack")), None)
+
+
+def _same_pack(a: Any, b: Any) -> bool:
+    """Two packs (or none) alike."""
+    if not a or not b:
+        return not a and not b
+    return abs(float(a) - float(b)) < 0.001
+
+
+def _row_pack(row: dict[str, Any], pack: float | None) -> float | None:
+    """A row's own pack (another brand, another size in the group), else the group's."""
+    return float(row.get("pack") or 0.0) or pack
+
+
+def groups_view(
+    manager: EssensplanerManager,
+    views: list[dict[str, Any]] | None = None,
+    rules: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """The stock as the panel shows it: one entry per thing at a place in a unit (its rows
+    are the lots with their own best-before dates), ordered like view()["items"]. See
+    _group_view()."""
+    if views is None:
+        day = manager.today()
+        views = [item_view(manager, i, day) for i in manager.inventory]
+    if rules is None:
+        rules = rules_view(manager)
+    by_key: dict[str, list[dict[str, Any]]] = {}
+    for row in sorted(views, key=_use_first):
+        by_key.setdefault(group_key(row), []).append(row)
+    rule_of = _rule_lookup(rules)
+    result = [_group_view(key, rows, rule_of(rows[0])) for key, rows in by_key.items()]
+    result.sort(key=_view_order)
+    return result
+
+
+def _group_view(
+    key: str, rows: list[dict[str, Any]], rule: dict[str, Any] | None
+) -> dict[str, Any]:
+    """{key, ids, name, unit, pack, pack_text, location, location_label, emoji, amount,
+    amount_text, count (full packs | None), rest, rest_text, qty_text, step, best_before
+    (earliest), days_left, state (the worst), lots [{id, amount, amount_text, count, rest,
+    best_before, days_left, state}], product, note, rule, category, product_id}. A row with
+    a pack of its own size (another brand) is counted in its packs; such a group shows its
+    total."""
+    first = rows[0]
+    unit = first.get("unit") or ""
+    pack = _group_pack(rows)
+    mixed = any(r.get("pack") and not _same_pack(r["pack"], pack) for r in rows)
+    total = round(sum(float(r["amount"]) for r in rows), 3)
+    lots: list[dict[str, Any]] = []
+    full = 0
+    rest = 0.0
+    for row in rows:
+        count, opened = split_packs(float(row["amount"]), _row_pack(row, pack))
+        full += count or 0
+        rest += opened
+        lots.append(
+            {
+                "id": row["id"],
+                "amount": row["amount"],
+                "amount_text": row["amount_text"],
+                "count": count,
+                "rest": opened,
+                "best_before": row.get("best_before"),
+                "days_left": row.get("days_left"),
+                "state": row["state"],
+            }
+        )
+    rest = round(rest, 3)
+    dated = [r["best_before"] for r in rows if r.get("best_before")]
+    left = [r["days_left"] for r in rows if r.get("days_left") is not None]
+    amount_text = format_amount(_nice(total, unit), unit)
+    rest_text = format_amount(_nice(rest, unit), unit) if pack and rest else None
+    if pack and mixed:
+        qty_text = amount_text  # 4 × 400 g and 1 × 500 g
+    elif pack and full:
+        qty_text = f"{full} × {pack_text(pack, unit)}"
+    elif pack:
+        qty_text = rest_text or amount_text
+    else:
+        qty_text = amount_text
+    return {
+        "key": key,
+        "ids": [r["id"] for r in rows],
+        "name": first["name"],
+        "unit": unit,
+        "pack": pack,
+        "pack_text": pack_text(pack, unit),
+        "location": first["location"],
+        "location_label": LOCATION_LABELS[first["location"]],
+        "emoji": LOCATION_EMOJI[first["location"]],
+        "amount": total,
+        "amount_text": amount_text,
+        "count": full if pack else None,
+        "rest": rest if pack else 0.0,
+        "rest_text": rest_text,
+        "qty_text": qty_text,
+        "step": _row_pack(first, pack) or step_of(first),
+        "best_before": min(dated) if dated else None,
+        "days_left": min(left) if left else None,
+        "state": max((r["state"] for r in rows), key=_STATES.index),
+        "lots": lots,
+        "product": next((r["product"] for r in rows if r.get("product")), None),
+        "product_id": next((r["product_id"] for r in rows if r.get("product_id")), None),
+        "note": next((r["note"] for r in rows if r.get("note")), ""),
+        "category": first.get("category"),
+        "rule": rule,
     }
 
 
@@ -736,6 +1098,8 @@ class Pool:
     pack: float | None
     total: float = 0.0
     taken: float = 0.0
+    # 1.8.0: the row's own pack ("pack") in the pool's unit – what "1 Packung" of it is
+    pack_size: float | None = None
 
 
 def _stock_pack(
@@ -756,6 +1120,18 @@ def _stock_pack(
 
 
 def _pool(manager: EssensplanerManager, item: dict[str, Any], memo: dict[Any, Any]) -> Pool:
+    pool = _measure(manager, item, memo)
+    size = item.get("pack")
+    if size:
+        own = item.get("unit") or ""
+        if pool.unit == own or (own in COUNT_UNITS and pool.unit == "Stück"):
+            pool.pack_size = float(size)
+        elif pool.pack:
+            pool.pack_size = float(size) * pool.pack  # packs of 2 cans
+    return pool
+
+
+def _measure(manager: EssensplanerManager, item: dict[str, Any], memo: dict[Any, Any]) -> Pool:
     amount = float(item.get("amount") or 0.0)
     unit = item.get("unit") or ""
     key = item["key"]
@@ -794,6 +1170,21 @@ def pools(manager: EssensplanerManager, memo: dict[Any, Any] | None = None) -> l
     return [_pool(manager, item, memo) for item in sorted(manager.inventory, key=_use_first)]
 
 
+def _own_pack(unit: str, pool: Pool, key: str) -> float | None:
+    """The row's own pack for a need of packs ("1 Pck.", "2 Packungen"; 1.8.0) – only of the
+    row's own thing (or a plainer name of it: "Eierspätzle" of a row "Bürger Eierspätzle",
+    not "Vanillin-Zucker" of a row "Zucker") and not of the sachets a recipe means ("1 Pck.
+    Backpulver" of a multipack is one of them). Cans, cups and jars keep their usual size."""
+    if unit != "Pck." or not pool.pack_size:
+        return None
+    words = key.split()
+    if not words or not set(words) <= set(str(pool.item.get("key") or "").split()):
+        return None
+    if words[-1] in _PCK_WEIGHTS:
+        return None
+    return pool.pack_size
+
+
 def _need_in(amount: float, unit: str, pool: Pool, key: str, category: str | None) -> float | None:
     """A needed amount in the unit of a pool (None: not comparable)."""
     unit = "Stück" if unit in COUNT_UNITS else unit
@@ -801,6 +1192,8 @@ def _need_in(amount: float, unit: str, pool: Pool, key: str, category: str | Non
         return amount
     if unit == (pool.item.get("unit") or "") and pool.pack:
         return amount * pool.pack  # "1 Dose" of cans
+    if (own := _own_pack(unit, pool, key)) is not None:
+        return amount * own  # "1 Packung Spätzle": the row's own pack (1.8.0)
     by_piece = piece_weight_known(key)
     if unit in _PACKAGE_UNITS:
         if pool.pack and pool.unit in ("g", "ml"):
@@ -886,6 +1279,9 @@ def _write_back(manager: EssensplanerManager, found: list[Pool]) -> list[dict[st
             else:
                 item["amount"] = _nice(pool.amount, pool.unit)
                 item["unit"] = "" if pool.unit == "Stück" else pool.unit
+                if item.get("pack"):
+                    # its pack in the new unit (1.8.0): 2 cans of 400 g are 800 g
+                    item["pack"] = _pack_value(float(item["pack"]) * pool.pack)
         else:
             item["amount"] = _nice(pool.amount, item.get("unit") or "")
         item["updated"] = now
@@ -1027,57 +1423,130 @@ def _resummarize(item: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
-def bought(manager: EssensplanerManager, item: dict[str, Any]) -> dict[str, Any] | None:
-    """A shopping item was ticked off: what was bought goes into the stock (count × the
-    pack of its product, else its amount, else one). The item remembers it ("stocked") so
-    that unbought() takes it out again. Non-food is not kept."""
-    if not stock_from_shopping(manager) or item.get("stocked"):
-        return None
+def _food_name(manager: EssensplanerManager, item: dict[str, Any]) -> str | None:
+    """The name of a shopping item that can go into the stock (None: non-food – unless a
+    minimum stock rule buys it: "Toilettenpapier" fills its stock again, 1.8.0)."""
     name = manager._item_name(item)
-    category = item.get("category") or guess_category(name)
-    if not name or is_nonfood_category(category):
+    if not name:
         return None
+    category = item.get("category") or guess_category(name)
+    if is_nonfood_category(category) and _rule_of_item(manager, item) is None:
+        return None
+    return name
+
+
+def proposal_of(manager: EssensplanerManager, item: dict[str, Any]) -> dict[str, Any] | None:
+    """What a ticked-off shopping item puts into the stock: {name, amount (total), unit,
+    pack (one pack in unit | None), count (packs; without a pack the pieces, else 1),
+    product_id, key, category} – count × the pack of its product ("2 × 250 g Butter": 500 g
+    in packs of 250 g), else its amount (a count on a weight without a product buys it that
+    often: "2 × 500 g Hackfleisch"), else one. None for non-food and nothing."""
+    name = _food_name(manager, item)
+    if name is None:
+        return None
+    category = item.get("category") or guess_category(name)
     pack = item_pack(item)
     amounts = item.get("amounts") if isinstance(item.get("amounts"), dict) else {}
+    size: float | None = None
+    bare: dict[str, Any] | None = None
     if pack is not None and pack != (1.0, "Stück"):
-        amount, unit = item_count(item) * pack[0], "" if pack[1] == "Stück" else pack[1]
+        size = float(pack[0])
+        amount, unit = item_count(item) * size, "" if pack[1] == "Stück" else pack[1]
     elif amounts:
-        unit = next((u for u in amounts if u in ("g", "ml")), next(iter(amounts)))
+        unit = next((u for u in amounts if u in _WEIGHTS), next(iter(amounts)))
         amount = float(amounts[unit])
         if unit in _WHOLE_UNITS:
             amount = float(math.ceil(amount - 1e-9))
         if multiplies(item, pack):
-            amount *= item_count(item)  # "2 × 500 g Hackfleisch"
+            if user_count(item) is not None and unit in _WEIGHTS:
+                size = amount  # "2 × 500 g Hackfleisch": packs of 500 g
+            amount *= item_count(item)
     else:
         amount, unit = float(item_count(item)), ""
+        bare = _rule_of_item(manager, item)
+        if bare is not None and bare.get("pack"):
+            # "Spätzle" of a minimum stock rule: packs of the rule (so they count for it)
+            amount, unit = amount * float(bare["pack"]), bare.get("unit") or ""
+    rule = _rule_by_id(manager, item.get("stock_rule")) or bare
+    if size is None and rule is not None and rule.get("pack") and rule["unit"] == unit:
+        size = float(rule["pack"])  # a minimum stock item: the pack of its rule
+    amount = _amount(amount)
     if amount <= 0:
         return None
+    size = _pack_value(size)
+    if size is not None and unit not in _WEIGHTS and abs(size - 1.0) < _EPS:
+        size = None
+    if size is not None:
+        count: float = round(amount / size, 3)
+    elif unit in _WHOLE_UNITS:
+        count = amount
+    else:
+        count = 1.0
     product = item.get("product") if isinstance(item.get("product"), dict) else {}
     store = getattr(manager, "products", None)
     product_id = product.get("id")
     if not product_id or store is None or store.get(product_id) is None:
         product_id = None  # the product is gone: the name is enough
+    return {
+        "name": name,
+        "amount": amount,
+        "unit": unit,
+        "pack": size,
+        "count": int(count) if float(count).is_integer() else count,
+        "product_id": product_id,
+        "key": item.get("key") or None,
+        "category": category,
+    }
+
+
+def _remember(item: dict[str, Any], stock: dict[str, Any], amount: float, unit: str) -> None:
+    """A shopping item remembers what it put into the stock (unbought() takes it out)."""
+    item["stocked"] = {"id": stock["id"], "amount": _amount(amount), "unit": unit}
+    item.pop("stock_skip", None)
+
+
+def bought(manager: EssensplanerManager, item: dict[str, Any]) -> dict[str, Any] | None:
+    """A shopping item was ticked off: what was bought goes into the stock (proposal_of():
+    count × the pack of its product, else its amount, else one – with its pack). The item
+    remembers it ("stocked") so that unbought() takes it out again. Non-food is not kept;
+    with the option "Vor dem Einräumen auswählen" nothing goes in before shopping_apply()."""
+    if not stock_from_shopping(manager) or item.get("stocked"):
+        return None
+    if stock_shopping_ask(manager):
+        return None  # it waits for the review ("🏠 Einräumen", 1.8.0)
+    return stock_now(manager, item)
+
+
+def stock_now(manager: EssensplanerManager, item: dict[str, Any]) -> dict[str, Any] | None:
+    """Put a ticked-off item into the stock now (proposal_of(), remembered for unbought();
+    no change event). bought() without its options; a new shopping list stocks what
+    waits for the review before the item goes (1.8.0)."""
+    found = proposal_of(manager, item)
+    if found is None:
+        return None
     try:
-        stock = add(
+        stock, amount, unit = _add(
             manager,
-            name=name,
-            amount=amount,
-            unit=unit,
-            product_id=product_id,
-            key=item.get("key") or None,
-            category=category,
+            name=found["name"],
+            amount=found["amount"],
+            unit=found["unit"],
+            pack=found["pack"],
+            product_id=found["product_id"],
+            key=found["key"],
+            category=found["category"],
             notify=False,
             parse=False,
         )
     except ServiceValidationError:
         return None
-    item["stocked"] = {"id": stock["id"], "amount": _amount(amount), "unit": unit}
+    _remember(item, stock, amount, unit)
     return stock
 
 
 def unbought(manager: EssensplanerManager, item: dict[str, Any]) -> None:
     """A ticked-off item is open again: what it put into the stock goes out (as far as it
-    is still there)."""
+    is still there); it is no longer left out of the review ("stock_skip")."""
+    item.pop("stock_skip", None)
     stocked = item.pop("stocked", None)
     if not isinstance(stocked, dict):
         return
@@ -1096,6 +1565,256 @@ def unbought(manager: EssensplanerManager, item: dict[str, Any]) -> None:
     pool.amount -= take
     pool.taken += take
     _write_back(manager, [pool])
+
+
+# ----------------------------------------------------------------------
+# Ticked-off shopping into the stock with a choice (1.8.0, "🏠 Einräumen")
+# ----------------------------------------------------------------------
+
+
+def waiting(manager: EssensplanerManager, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The items that wait for the review (ticked-off food, not in the stock, not left
+    out; only while ticked-off shopping waits for it, shopping_ask_active())."""
+    if not shopping_ask_active(manager):
+        return []
+    return [
+        item
+        for item in items
+        if item.get("status") == "completed"
+        and not item.get("stocked")
+        and not item.get("stock_skip")
+        and _food_name(manager, item) is not None
+    ]
+
+
+def shopping_pending(manager: EssensplanerManager) -> int:
+    """Ticked-off food on the shopping list that is neither in the stock nor left out (0
+    while ticked-off shopping does not go into the stock)."""
+    if not stock_from_shopping(manager):
+        return 0
+    return sum(
+        1
+        for item in getattr(manager, "shopping", None) or []
+        if item.get("status") == "completed"
+        and not item.get("stocked")
+        and not item.get("stock_skip")
+        and _food_name(manager, item) is not None
+    )
+
+
+def _held(
+    manager: EssensplanerManager, item: dict[str, Any]
+) -> tuple[dict[str, Any] | None, float]:
+    """The stock row a ticked-off item went into and what of it is still there (in the
+    row's own unit; cooked or eaten is gone): (None, 0) when the row is gone."""
+    stocked = item.get("stocked")
+    if not isinstance(stocked, dict):
+        return None, 0.0
+    row = next((i for i in manager.inventory if i["id"] == stocked.get("id")), None)
+    if row is None:
+        return None, 0.0
+    pool = _pool(manager, row, {})
+    held = _need_in(
+        float(stocked.get("amount") or 0.0),
+        str(stocked.get("unit") or ""),
+        pool,
+        row["key"],
+        row.get("category"),
+    )
+    held = pool.amount if held is None else min(held, pool.amount)
+    if pool.pack:
+        held /= pool.pack
+    return row, round(max(held, 0.0), 3)
+
+
+def _stocked_proposal(
+    manager: EssensplanerManager, item: dict[str, Any], found: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """The review's values of an item in the stock: what of it is still there (its row's
+    name, unit and pack) – (proposal, its row); used up ("used_up"): what was bought."""
+    row, held = _held(manager, item)
+    if row is None or held <= _EPS:
+        return {**found, "used_up": True}, None
+    unit = row["unit"]
+    pack = _pack_value(row.get("pack"))
+    if pack is not None:
+        count: float = round(held / pack, 3)
+    elif unit in _WHOLE_UNITS:
+        count = held
+    else:
+        count = 1.0
+    return {
+        **found,
+        "name": row["name"],
+        "key": row["key"],
+        "category": row.get("category") or found.get("category"),
+        "product_id": row.get("product_id"),
+        "amount": held,
+        "unit": unit,
+        "pack": pack,
+        "count": int(count) if float(count).is_integer() else count,
+        "used_up": False,
+    }, row
+
+
+def shopping_review(manager: EssensplanerManager) -> list[dict[str, Any]]:
+    """The ticked-off food of the shopping list for the review: [{uid, name, summary, count,
+    pack, pack_text, unit, amount, amount_text, location, location_label, stocked, used_up,
+    skipped, best_before, product_id, category}] – what proposal_of() would put in; an item
+    in the stock already shows what of it is still there (its row's place and date), one
+    that is used up ("used_up", not "stocked") what was bought."""
+    from .quantity import text as quantity_text
+
+    rows: list[dict[str, Any]] = []
+    for item in manager.shopping:
+        if item.get("status") != "completed":
+            continue
+        found = proposal_of(manager, item)
+        if found is None:
+            continue
+        stocked = isinstance(item.get("stocked"), dict)
+        row = None
+        if stocked:
+            found, row = _stocked_proposal(manager, item, found)
+        place = (
+            row["location"] if row is not None else guess_location(found["name"], found["category"])
+        )
+        unit = found["unit"]
+        rows.append(
+            {
+                "uid": item.get("uid"),
+                "name": found["name"],
+                "summary": quantity_text(item),
+                "count": found["count"],
+                "pack": found["pack"],
+                "pack_text": pack_text(found["pack"], unit),
+                "unit": unit,
+                "amount": found["amount"],
+                "amount_text": format_amount(_nice(found["amount"], unit), unit),
+                "location": place,
+                "location_label": LOCATION_LABELS[place],
+                "stocked": stocked and row is not None,
+                "used_up": stocked and row is None,
+                "skipped": bool(item.get("stock_skip")),
+                "best_before": row.get("best_before") if row is not None else None,
+                "product_id": found["product_id"],
+                "category": found["category"],
+            }
+        )
+    return rows
+
+
+def _apply_spec(
+    manager: EssensplanerManager, row: dict[str, Any], found: dict[str, Any]
+) -> dict[str, Any]:
+    """The stock row a reviewed shopping item becomes (_prepare(); errors as add()): the
+    given values, else those of the proposal (converted when the unit was changed)."""
+    name = str(row.get("name") or "").strip() or str(found.get("name") or "")
+    same = fold(name) == fold(str(found.get("name") or ""))
+    unit = row.get("unit")
+    factor: float | None = 1.0
+    if unit is None:
+        unit = found.get("unit") or ""
+    else:
+        size, base = to_base(1.0, normalize_unit(str(unit)))
+        factor = size if size and base == (found.get("unit") or "") else None
+
+    def proposed(key: str) -> float | None:
+        value = found.get(key)
+        return None if value is None or not factor else float(value) / factor
+
+    pack = row["pack"] if "pack" in row else proposed("pack")
+    count = row.get("count")
+    amount = row.get("amount")
+    if amount is None:
+        amount = proposed("amount")
+        if pack in (None, "", 0) and count is not None and amount and found.get("count"):
+            amount = float(count) * amount / float(found["count"])  # 5 instead of 3 onions
+    return _prepare(
+        manager,
+        name,
+        amount=amount,
+        unit=unit,
+        pack=pack,
+        count=count,
+        product_id=found.get("product_id") if same else None,
+        key=found.get("key") if same else None,
+        category=found.get("category") if same else None,
+        location=row.get("location"),
+        best_before=row.get("best_before"),
+        parse=False,
+    )
+
+
+def shopping_apply(manager: EssensplanerManager, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """The review of ticked-off shopping: rows [{uid, take, name?, count?, pack?, unit?,
+    amount?, location?, best_before?}]. take: into the stock with these values (count ×
+    pack, else the amount; else what shopping_review() shows – for an item in the stock
+    already what of it is still there: it is taken out first and put in again, so a new
+    place or date does not bring back what was eaten; a used-up item only with a quantity),
+    remembered like bought() does; not take: out of the stock again and left out
+    ("stock_skip"). An item that does not fit stays as it was. One change event.
+    {stocked, skipped, failed [{uid, name, error}]}."""
+    from .manager import error_message
+
+    by_uid = {str(i.get("uid")): i for i in manager.shopping}
+    stocked = skipped = 0
+    failed: list[dict[str, str]] = []
+    for row in rows:
+        uid = str(row.get("uid") or "")
+        item = by_uid.get(uid)
+        if item is None:
+            failed.append(
+                {
+                    "uid": uid,
+                    "name": str(row.get("name") or ""),
+                    "error": error_message(_error("shopping_item_not_found")),
+                }
+            )
+            continue
+        if not row.get("take", True):
+            if item.get("stocked"):
+                unbought(manager, item)
+            item["stock_skip"] = True
+            skipped += 1
+            continue
+        proposal = proposal_of(manager, item)
+        found = proposal or {"name": manager._item_name(item)}
+        if proposal is not None and isinstance(item.get("stocked"), dict):
+            found = _stocked_proposal(manager, item, proposal)[0]
+            if found["used_up"] and row.get("count") is None and row.get("amount") is None:
+                continue  # eaten up: nothing goes back without a new quantity
+        before = list(manager.inventory)  # undone when it does not fit
+        held = next(
+            (i for i in manager.inventory if i["id"] == (item.get("stocked") or {}).get("id")),
+            None,
+        )
+        was = dict(held) if held is not None else None
+        flags = {k: item[k] for k in ("stocked", "stock_skip") if k in item}
+        try:
+            spec = _apply_spec(manager, row, found)
+            if item.get("stocked"):
+                unbought(manager, item)
+            stock = _place(manager, spec)
+        except HomeAssistantError as err:
+            manager.inventory = before
+            if held is not None and was is not None:
+                held.clear()
+                held.update(was)
+            item.update(flags)
+            failed.append(
+                {
+                    "uid": uid,
+                    "name": str(row.get("name") or found.get("name") or ""),
+                    "error": error_message(err),
+                }
+            )
+            continue
+        _remember(item, stock, spec["amount"], spec["unit"])
+        stocked += 1
+    if rows:
+        manager._changed("inventory")
+    return {"stocked": stocked, "skipped": skipped, "failed": failed}
 
 
 # ----------------------------------------------------------------------
@@ -1285,8 +2004,814 @@ def soon_for_ai(manager: EssensplanerManager, day: date) -> list[dict[str, Any]]
 
 
 # ----------------------------------------------------------------------
+# Minimum stock (1.8.0, "📌 Immer da haben"): manager.stock_rules
+# ----------------------------------------------------------------------
+
+
+def load_rules(data: Any) -> list[dict[str, Any]]:
+    """The stored minimum stock rules {id, name, key, unit, pack, minimum, product_id,
+    armed, added} (only well-formed ones). minimum counts packs when the rule has a pack,
+    else the amount in its (base) unit; armed: the stock was at the minimum since the rule
+    last put the thing on the shopping list."""
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw in data if isinstance(data, list) else []:
+        if not isinstance(raw, dict) or not raw.get("id") or not str(raw.get("name") or "").strip():
+            continue
+        minimum = _number(raw.get("minimum"))
+        if minimum is None or minimum <= _EPS or str(raw["id"]) in seen:
+            continue
+        seen.add(str(raw["id"]))
+        name = str(raw["name"]).strip()[:NAME_MAX]
+        result.append(
+            {
+                "id": str(raw["id"]),
+                "name": name,
+                "key": str(raw.get("key") or ingredient_key(name)),
+                "unit": str(raw.get("unit") or ""),
+                "pack": _pack_value(raw.get("pack")),
+                "minimum": round(min(minimum, MAX_AMOUNT), 3),
+                "product_id": raw.get("product_id") or None,
+                "armed": bool(raw.get("armed", True)),
+                "added": str(raw.get("added") or ""),
+            }
+        )
+    return result[:MAX_RULES]
+
+
+def _rules(manager: EssensplanerManager) -> list[dict[str, Any]]:
+    rules = getattr(manager, "stock_rules", None)
+    return rules if isinstance(rules, list) else []
+
+
+def _rule_by_id(manager: EssensplanerManager, rule_id: Any) -> dict[str, Any] | None:
+    if not rule_id:
+        return None
+    return next((r for r in _rules(manager) if r["id"] == str(rule_id)), None)
+
+
+def _rule_matches(rule: dict[str, Any], item: dict[str, Any]) -> bool:
+    """Does a stock row count for a rule (the same name or key, the same unit; the place
+    does not matter)?"""
+    if (item.get("unit") or "") != (rule.get("unit") or ""):
+        return False
+    if fold(str(item.get("name") or "")) == fold(rule["name"]):
+        return True
+    return bool(rule.get("key")) and item.get("key") == rule["key"]
+
+
+def _rule_lookup(rules: list[dict[str, Any]]) -> Any:
+    """row -> the first rule (in the order of rules) that counts it (_rule_matches()), found
+    without comparing every rule with every row."""
+    by_name: dict[tuple[str, str], int] = {}
+    by_key: dict[tuple[str, str], int] = {}
+    for index, rule in enumerate(rules):
+        unit = rule.get("unit") or ""
+        by_name.setdefault((unit, fold(rule["name"])), index)
+        if rule.get("key"):
+            by_key.setdefault((unit, rule["key"]), index)
+
+    def rule_of(item: dict[str, Any]) -> dict[str, Any] | None:
+        unit = item.get("unit") or ""
+        found = [
+            n
+            for n in (
+                by_name.get((unit, fold(str(item.get("name") or "")))),
+                by_key.get((unit, item.get("key") or "")) if item.get("key") else None,
+            )
+            if n is not None
+        ]
+        return rules[min(found)] if found else None
+
+    return rule_of
+
+
+def _needed(rule: dict[str, Any]) -> float:
+    return float(rule["minimum"]) * float(rule.get("pack") or 1.0)
+
+
+def _short(rule: dict[str, Any], have: float) -> float:
+    """What is missing up to a rule's minimum (0: enough) – less than 1 g / ml is enough
+    ("999,6 g" of 1 kg Mehl)."""
+    missing = _needed(rule) - have
+    least = 1.0 - _EPS if (rule.get("unit") or "") in _WEIGHTS else _EPS
+    return missing if missing >= least else 0.0
+
+
+StockIndex = dict[str, tuple[dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]]
+
+
+def _stock_index(manager: EssensplanerManager) -> StockIndex:
+    """The stock rows by unit, then by folded name and by key (rule_have() of many rules)."""
+    index: StockIndex = {}
+    for item in manager.inventory:
+        names, keys = index.setdefault(item.get("unit") or "", ({}, {}))
+        names.setdefault(fold(str(item.get("name") or "")), []).append(item)
+        if item.get("key"):
+            keys.setdefault(item["key"], []).append(item)
+    return index
+
+
+def rule_have(
+    manager: EssensplanerManager, rule: dict[str, Any], index: StockIndex | None = None
+) -> float:
+    """What the stock holds of a rule's thing (in its unit; the rows _rule_matches(), each
+    once). index: _stock_index() for several rules."""
+    if index is None:
+        index = _stock_index(manager)
+    names, keys = index.get(rule.get("unit") or "", ({}, {}))
+    rows = {id(i): i for i in names.get(fold(rule["name"]), [])}
+    if rule.get("key"):
+        rows.update((id(i), i) for i in keys.get(rule["key"], []))
+    return round(sum(float(i["amount"]) for i in rows.values()), 3)
+
+
+OpenIndex = dict[str, dict[str, dict[str, Any]]]
+
+
+def _item_products(item: dict[str, Any]) -> list[str]:
+    """The product ids a shopping item buys (its own, the chosen one)."""
+    found = [item.get("product_id")]
+    for field in ("product", "chosen"):
+        if isinstance(item.get(field), dict):
+            found.append(item[field].get("product_id") or item[field].get("id"))
+    return [str(p) for p in found if p]
+
+
+def _open_index(manager: EssensplanerManager) -> OpenIndex:
+    """The open shopping items by what a rule knows its thing by: its id ("stock_rule"),
+    the key, the folded name, the product."""
+    index: OpenIndex = {"rule": {}, "key": {}, "name": {}, "product": {}}
+    for item in getattr(manager, "shopping", None) or []:
+        if item.get("status") == "completed":
+            continue
+        if item.get("stock_rule"):
+            index["rule"].setdefault(str(item["stock_rule"]), item)
+        if item.get("key"):
+            index["key"].setdefault(str(item["key"]), item)
+        index["name"].setdefault(fold(manager._item_name(item)), item)
+        for product_id in _item_products(item):
+            index["product"].setdefault(product_id, item)
+    return index
+
+
+def _rule_item(
+    manager: EssensplanerManager, rule: dict[str, Any], index: OpenIndex | None = None
+) -> dict[str, Any] | None:
+    """The open shopping item that buys a rule's thing: put there by the rule, or the same
+    thing by key (the rule's, its name's own), name or product (a rule whose key comes from
+    its product is still "Spätzle" on the list). index: _open_index() for several rules."""
+    if index is None:
+        index = _open_index(manager)
+    found = index["rule"].get(rule["id"])
+    for key in (rule.get("key"), ingredient_key(rule["name"])):
+        if found is None and key:
+            found = index["key"].get(key)
+    if found is None:
+        found = index["name"].get(fold(rule["name"]))
+    if found is None and rule.get("product_id"):
+        found = index["product"].get(str(rule["product_id"]))
+    return found
+
+
+def _rule_of_item(manager: EssensplanerManager, item: dict[str, Any]) -> dict[str, Any] | None:
+    """The rule a shopping item buys for: its "stock_rule", else the rule of the same thing
+    (key, name)."""
+    rule = _rule_by_id(manager, item.get("stock_rule"))
+    rules = _rules(manager)
+    if rule is not None or not rules:
+        return rule
+    key = item.get("key")
+    folded = fold(manager._item_name(item))
+    return next(
+        (
+            r
+            for r in rules
+            if fold(r["name"]) == folded
+            or (key and key in (r.get("key"), ingredient_key(r["name"])))
+        ),
+        None,
+    )
+
+
+def _packs_word(count: float) -> str:
+    return "Packung" if abs(count - 1.0) < _EPS else "Packungen"
+
+
+def rule_view(
+    manager: EssensplanerManager,
+    rule: dict[str, Any],
+    index: StockIndex | None = None,
+    open_index: OpenIndex | None = None,
+) -> dict[str, Any]:
+    """{id, name, key, unit, pack, pack_text, minimum, minimum_text ("2 Packungen" /
+    "500 g" / "3"), have, have_text, missing (below the minimum), on_list (an open shopping
+    item buys it), armed, product_id}."""
+    pack = rule.get("pack")
+    unit = rule.get("unit") or ""
+    minimum = float(rule["minimum"])
+    have = rule_have(manager, rule, index)
+    if pack:
+        minimum_text = f"{format_number(minimum)} {_packs_word(minimum)}"
+        full, rest = split_packs(have, pack)
+        have_text = f"{full} {_packs_word(float(full or 0))}"
+        if rest:
+            rest_text = format_amount(_nice(rest, unit), unit)
+            have_text = f"{have_text} + {rest_text}" if full else rest_text
+    else:
+        minimum_text = format_amount(_nice(minimum, unit), unit)
+        have_text = format_amount(_nice(have, unit), unit)
+    return {
+        "id": rule["id"],
+        "name": rule["name"],
+        "key": rule.get("key"),
+        "unit": unit,
+        "pack": pack,
+        "pack_text": pack_text(pack, unit),
+        "minimum": minimum,
+        "minimum_text": minimum_text,
+        "have": have,
+        "have_text": have_text,
+        "missing": _short(rule, have) > 0,
+        "on_list": _rule_item(manager, rule, open_index) is not None,
+        "armed": bool(rule.get("armed")),
+        "product_id": rule.get("product_id"),
+    }
+
+
+def rules_view(manager: EssensplanerManager) -> list[dict[str, Any]]:
+    """The rules for the panel: what is missing first, then by name."""
+    rules = _rules(manager)
+    if not rules:
+        return []
+    index = _stock_index(manager)
+    open_index = _open_index(manager)
+    views = [rule_view(manager, r, index, open_index) for r in rules]
+    views.sort(key=lambda r: (not r["missing"], fold(r["name"])))
+    return views
+
+
+def _product_of(manager: EssensplanerManager, product_id: Any) -> dict[str, Any] | None:
+    store = getattr(manager, "products", None)
+    if not product_id or store is None:
+        return None
+    return store.get(str(product_id))
+
+
+def _shop(
+    manager: EssensplanerManager,
+    rule: dict[str, Any],
+    quiet: bool = True,
+    index: StockIndex | None = None,
+) -> dict[str, Any] | None:
+    """Put a rule's thing on the shopping list: what is missing up to the minimum (at least
+    one pack) – "2 × 400 g Spätzle" (count × the pack, shopping_set_count()), "800 g Mehl",
+    "6 Eier", or its product. The item says "🏠 Mindestbestand" and knows its rule
+    ("stock_rule"). quiet: errors are logged (None), else raised."""
+    pack = rule.get("pack")
+    unit = rule.get("unit") or ""
+    name = rule["name"]
+    missing = _short(rule, rule_have(manager, rule, index))
+    product = _product_of(manager, rule.get("product_id"))
+    count = 1
+    if pack:
+        count = max(1, math.ceil(missing / pack - 1e-6)) if missing > _EPS else 1
+        if product is not None:
+            summary = name
+        elif unit in _WEIGHTS:
+            summary = f"{pack_text(pack, unit)} {name}"  # "2 × 400 g Spätzle"
+        else:
+            summary = f"{format_amount(_nice(count * pack, unit), unit)} {name}"
+            count = 1
+    elif unit == "":
+        count = max(1, math.ceil(missing - 1e-6)) if missing > _EPS else 1
+        summary = name
+    else:
+        amount = missing if missing > _EPS else float(rule["minimum"])
+        if unit in _WHOLE_UNITS or unit in _WEIGHTS:
+            amount = float(math.ceil(amount - 1e-6))  # never "0 g Mehl"
+        summary = f"{format_amount(_nice(amount, unit), unit)} {name}"
+        if product is not None:
+            from .products import product_pack
+
+            summary = name
+            size = product_pack(product)
+            if size:
+                size_amount, size_unit = to_pricing_base(float(size[0]), str(size[1]))
+                if size_amount and size_unit == unit:
+                    count = max(1, math.ceil(amount / size_amount - 1e-6))
+    merged = getattr(manager, "last_add_merged", False)
+    try:
+        item = manager.shopping_add(
+            summary,
+            description=RULE_DESCRIPTION,
+            product_id=product["id"] if product is not None else None,
+        )
+        item["stock_rule"] = rule["id"]
+        if count > 1:
+            item = manager.shopping_set_count(item["uid"], min(count, 99))
+    except HomeAssistantError:
+        if not quiet:
+            raise
+        _LOGGER.debug("Minimum stock of %s not put on the shopping list", name)
+        return None
+    finally:
+        manager.last_add_merged = merged
+    return item
+
+
+def check_rules(manager: EssensplanerManager) -> bool:
+    """After a change of the stock or the list: a rule whose stock reached the minimum is
+    armed; an armed rule below it puts its thing on the shopping list – once (it is armed
+    again only when the stock was refilled, so a deleted item does not come back) and not
+    while an open item buys it. Never runs inside itself (shopping_add() reports its own
+    change). Returns whether a rule changed."""
+    rules = _rules(manager)
+    if not rules or getattr(manager, "_stock_rules_busy", False):
+        return False
+    manager._stock_rules_busy = True
+    changed = False
+    try:
+        index = _stock_index(manager)  # shopping_add() does not change the stock
+        open_index: OpenIndex | None = None
+        for rule in list(rules):
+            if not _short(rule, rule_have(manager, rule, index)):
+                if not rule.get("armed"):
+                    rule["armed"] = changed = True
+                continue
+            if not rule.get("armed"):
+                continue
+            if open_index is None:
+                open_index = _open_index(manager)
+            if _rule_item(manager, rule, open_index) is not None:
+                continue
+            if _shop(manager, rule, index=index) is not None:
+                rule["armed"] = False
+                changed = True
+                open_index = None  # a new item is open now
+    finally:
+        manager._stock_rules_busy = False
+    return changed
+
+
+def _require_rule(manager: EssensplanerManager, rule_id: Any) -> dict[str, Any]:
+    rule = _rule_by_id(manager, rule_id)
+    if rule is None:
+        raise _error("inventory_rule_not_found")
+    return rule
+
+
+def _rule_for(
+    manager: EssensplanerManager, name: str, key: str | None, unit: str
+) -> dict[str, Any] | None:
+    """The rule of a thing (its name or key, its unit)."""
+    probe = {"name": name, "key": key, "unit": unit}
+    return next((r for r in _rules(manager) if _rule_matches(r, probe)), None)
+
+
+def _set_rule(
+    manager: EssensplanerManager,
+    rule: dict[str, Any] | None,
+    name: str,
+    key: str,
+    unit: str,
+    pack: float | None,
+    product_id: str | None,
+    minimum: float,
+) -> dict[str, Any]:
+    """Create or change a rule (a new one is armed: below the minimum it goes on the list)."""
+    if rule is None:
+        if len(_rules(manager)) >= MAX_RULES:
+            raise _error("inventory_rules_full", count=MAX_RULES)
+        rule = {
+            "id": uuid.uuid4().hex,
+            "armed": True,
+            "added": dt_util.utcnow().isoformat(),
+        }
+        if not isinstance(getattr(manager, "stock_rules", None), list):
+            manager.stock_rules = []
+        manager.stock_rules.append(rule)
+    rule.update(
+        {
+            "name": name[:NAME_MAX],
+            "key": key or ingredient_key(name),
+            "unit": unit,
+            "pack": _pack_value(pack),
+            "minimum": round(min(minimum, MAX_AMOUNT), 3),
+            "product_id": product_id or None,
+        }
+    )
+    return rule
+
+
+def _drop_rule(manager: EssensplanerManager, rule: dict[str, Any]) -> None:
+    manager.stock_rules = [r for r in _rules(manager) if r is not rule]
+
+
+def rule_set(manager: EssensplanerManager, ident: Any, minimum: Any) -> dict[str, Any] | None:
+    """Set the minimum of a rule (its id) – or of the group of a stock row (its id: the
+    group's rule is created or changed). 0 removes the rule. Returns the rule's view (None
+    when removed). Errors inventory_rule_not_found, inventory_amount_invalid."""
+    value = _number(minimum)
+    if value is None or value < 0:
+        raise _error("inventory_amount_invalid")
+    rule = _rule_by_id(manager, ident)
+    row = None
+    if rule is None:
+        row = next((i for i in manager.inventory if i["id"] == str(ident or "")), None)
+        if row is None:
+            raise _error("inventory_rule_not_found")
+        rule = _rule_for(manager, row["name"], row["key"], row["unit"])
+    if value <= _EPS:
+        if rule is not None:
+            _drop_rule(manager, rule)
+            manager._changed("inventory")
+        return None
+    if row is not None:
+        rows = group_rows(manager, row)
+        rule = _set_rule(
+            manager,
+            rule,
+            row["name"],
+            row["key"],
+            row["unit"],
+            _group_pack(rows),
+            next((r["product_id"] for r in rows if r.get("product_id")), None),
+            value,
+        )
+    else:
+        assert rule is not None
+        rule["minimum"] = round(min(value, MAX_AMOUNT), 3)
+    manager._changed("inventory")
+    return rule_view(manager, rule)
+
+
+def rule_remove(manager: EssensplanerManager, rule_id: Any) -> dict[str, Any]:
+    """Remove a rule (error inventory_rule_not_found)."""
+    rule = _require_rule(manager, rule_id)
+    _drop_rule(manager, rule)
+    manager._changed("inventory")
+    return rule
+
+
+def rule_shop(manager: EssensplanerManager, rule_id: Any) -> dict[str, Any]:
+    """Put a rule's thing on the shopping list now (also when the stock is not below the
+    minimum); an open item that buys it already is the answer. Errors
+    inventory_rule_not_found and those of shopping_add()."""
+    rule = _require_rule(manager, rule_id)
+    item = _rule_item(manager, rule)
+    if item is not None:
+        return item
+    busy = getattr(manager, "_stock_rules_busy", False)
+    manager._stock_rules_busy = True  # no second item from check_rules() meanwhile
+    try:
+        item = _shop(manager, rule, quiet=False)
+    finally:
+        manager._stock_rules_busy = busy
+    assert item is not None
+    rule["armed"] = False
+    return item
+
+
+# ----------------------------------------------------------------------
+# Editing a group (1.8.0): the panel's dialog, − / + of one pack, "leer"
+# ----------------------------------------------------------------------
+
+_UNSET: Any = object()
+
+
+def _lot_amount(lot: dict[str, Any], pack: float | None, factor: float) -> float:
+    """The amount of a lot in the base unit: count × pack + extra (the opened pack) with a
+    pack, else its amount (or its count) in the unit."""
+    count = _number(lot.get("count"))
+    extra = _number(lot.get("extra"))
+    amount = _number(lot.get("amount"))
+    if pack and count is not None:
+        return max(count, 0.0) * pack + max(extra or 0.0, 0.0) * factor
+    if amount is not None:
+        return amount * factor
+    if count is not None:
+        return count * factor
+    if pack and extra:
+        return extra * factor
+    return 0.0
+
+
+def save_group(
+    manager: EssensplanerManager,
+    ids: list[str] | None,
+    name: Any,
+    unit: Any = None,
+    pack: Any = None,
+    location: Any = None,
+    note: Any = None,
+    product_id: Any = None,
+    lots: list[dict[str, Any]] | None = None,
+    minimum: Any = _UNSET,
+) -> dict[str, Any]:
+    """Save the panel's dialog of a group: the rows ids (none: a new thing) become one row
+    per lot (lots of the same date and pack add up). A lot with "id" (one of ids) goes on
+    in that row: it keeps its id, when it was added and its note (a purchase that is put
+    away stays where unbought() finds it); lots without one are new rows. An older client
+    without lot ids: the old rows go to the lots of their date, the rest in order. An
+    unchanged lot of a row with another pack keeps that pack. pack and the lots are in unit
+    (converted to the base unit); location None: guessed for a new thing, kept for an old
+    one; note / product_id None: kept ("" clears). A row that is now like another row of
+    the stock adds up with it. Lots of nothing are dropped – none left: the rows go (a
+    rule stays). minimum (absent: unchanged, the rule follows the thing when only this
+    group counts for it; None / 0: no rule; > 0: packs with a pack, else in unit; a rule
+    that counts other groups too only gets the new minimum). {group (groups_view() entry
+    | None), removed}. Errors as add() / update(), inventory_rules_full."""
+    old: list[dict[str, Any]] = []
+    for row_id in ids or []:
+        row = next((i for i in manager.inventory if i["id"] == str(row_id)), None)
+        if row is None:
+            raise _error("inventory_item_not_found", name=str(row_id))
+        if not any(r is row for r in old):
+            old.append(row)
+    text = str(name or "").strip()[:NAME_MAX]
+    if not text:
+        raise _error("inventory_name_required")
+    first = old[0] if old else None
+    unit_text = str(unit) if unit is not None else (first["unit"] if first else "")
+    factor, base = to_base(1.0, normalize_unit(unit_text))
+    factor = float(factor or 1.0)
+    size, _size_unit = _base_pack(pack, unit_text)
+    product = None
+    if product_id:
+        from .products import require_product
+
+        product = require_product(manager, str(product_id))
+    product_ref: str | None
+    if product is not None:
+        product_ref = product["id"]
+    elif product_id is None and first is not None:
+        product_ref = next((r["product_id"] for r in old if r.get("product_id")), None)
+    else:
+        product_ref = None
+    renamed = first is None or fold(first["name"]) != fold(text)
+    if not renamed and first is not None:
+        key = first["key"]
+    elif product is not None:
+        keys = [str(k) for k in product.get("keys") or [] if k]
+        own = ingredient_key(text)
+        key = own if own in keys or not keys else keys[0]
+    else:
+        key = ingredient_key(text)
+    if first is not None and not renamed and first["unit"] == base:
+        category = first.get("category") or _category(text, base)
+    else:
+        category = _category(text, base)
+    if location not in (None, ""):
+        place = location_of(location)
+        if place is None:
+            raise _error("inventory_location_invalid", location=str(location))
+    elif first is not None:
+        place = first["location"]
+    else:
+        place = guess_location(text, category)
+    old_pack = _group_pack(sorted(old, key=_use_first)) if old else None
+    by_id = {r["id"]: r for r in old}
+    with_ids = any(str(lot.get("id") or "") in by_id for lot in lots or [])
+    claimed: set[str] = set()
+    # (date, pack) -> the amount of its lots and the old rows they go on in
+    buckets: dict[tuple[str | None, float | None], dict[str, Any]] = {}
+    for lot in lots or []:
+        until = None
+        if lot.get("best_before") not in (None, ""):
+            until = _day(lot["best_before"])
+            if until is None:
+                raise _error("inventory_date_invalid", date=str(lot["best_before"]))
+        value = _lot_amount(lot, size, factor)
+        if value <= _EPS:
+            continue
+        own = by_id.get(str(lot.get("id") or ""))
+        if own is not None and own["id"] in claimed:
+            own = None  # the same id twice: the second lot is new
+        lot_pack = size
+        if (
+            own is not None
+            and own.get("pack")
+            and not _same_pack(own["pack"], old_pack)
+            and own["unit"] == base
+            and abs(float(own["amount"]) - value) < 0.001
+        ):
+            lot_pack = float(own["pack"])  # an unchanged row of another pack keeps it
+        bucket = buckets.setdefault((until, lot_pack), {"value": 0.0, "rows": []})
+        bucket["value"] += value
+        if own is not None:
+            claimed.add(own["id"])
+            bucket["rows"].append(own)
+    if not with_ids:
+        # an older client without lot ids: the old rows of a lot's date, the rest in order
+        for (until, _lot_pack), bucket in buckets.items():
+            own = next(
+                (r for r in old if r["id"] not in claimed and r.get("best_before") == until),
+                None,
+            )
+            if own is not None:
+                claimed.add(own["id"])
+                bucket["rows"].append(own)
+        free = [r for r in old if r["id"] not in claimed]
+        for bucket in buckets.values():
+            if not bucket["rows"] and free:
+                bucket["rows"].append(free.pop(0))
+    wanted = minimum is not _UNSET and _number(minimum) is not None and _number(minimum) > _EPS
+    if not buckets and not old and not wanted:
+        raise _error("inventory_amount_invalid")
+    if len(manager.inventory) - len(old) + len(buckets) > MAX_ITEMS:
+        raise _error("inventory_full", count=MAX_ITEMS)
+    # the minimum stock: decided before anything changes (a full rule list changes nothing)
+    gone = {id(r) for r in old}
+
+    def others(rule: dict[str, Any]) -> bool:
+        """Does a rule count rows of other groups too?"""
+        return any(id(i) not in gone and _rule_matches(rule, i) for i in manager.inventory)
+
+    old_rule = _rule_for(manager, first["name"], first["key"], first["unit"]) if first else None
+    shared = old_rule is not None and others(old_rule)
+    rule = None
+    rule_shared = False
+    if minimum is not _UNSET:
+        if shared and first is not None and (renamed or base != first["unit"]):
+            rule = _rule_for(manager, text, key, base)  # the old rule stays with the others
+        else:
+            rule = old_rule or _rule_for(manager, text, key, base)
+        if wanted and rule is None and len(_rules(manager)) >= MAX_RULES:
+            raise _error("inventory_rules_full", count=MAX_RULES)
+        rule_shared = rule is not None and others(rule)
+    now = dt_util.utcnow().isoformat()
+    rows: list[dict[str, Any]] = []
+    moved: dict[str, str] = {}  # old row id -> the row its lot is in now
+    for (until, lot_pack), bucket in buckets.items():
+        reuse = bucket["rows"][0] if bucket["rows"] else None
+        moved.update((other["id"], bucket["rows"][0]["id"]) for other in bucket["rows"][1:])
+        if note is not None:
+            row_note = str(note)[:NOTE_MAX]
+        elif reuse is not None:
+            row_note = reuse.get("note") or ""
+        elif first is not None:
+            row_note = first.get("note") or ""
+        else:
+            row_note = ""
+        rows.append(
+            {
+                "id": reuse["id"] if reuse is not None else uuid.uuid4().hex,
+                "name": text,
+                "key": key,
+                "category": category,
+                "amount": _amount(bucket["value"]),
+                "unit": base,
+                "product_id": product_ref,
+                "location": place,
+                "best_before": until,
+                "added": (reuse.get("added") or now) if reuse is not None else now,
+                "updated": now,
+                "note": row_note,
+                "pack": lot_pack,
+            }
+        )
+    position = next(
+        (n for n, i in enumerate(manager.inventory) if id(i) in gone), len(manager.inventory)
+    )
+    kept = [i for i in manager.inventory if id(i) not in gone]
+    placed: list[dict[str, Any]] = []
+    for row in rows:
+        target = next((i for i in kept if _same_row(i, row)), None)
+        if target is None:
+            placed.append(row)
+            continue
+        target["amount"] = _amount(target["amount"] + row["amount"])  # the same thing there
+        target["updated"] = now
+        if row["pack"] is not None and not target.get("pack"):
+            target["pack"] = row["pack"]
+        moved[row["id"]] = target["id"]
+    manager.inventory = kept[:position] + placed + kept[position:]
+    # a purchase that is put away stays where unbought() finds it
+    for source in list(moved):
+        target_id = moved[source]
+        while target_id in moved:
+            target_id = moved[target_id]
+        moved[source] = target_id
+    for item in manager.shopping:
+        stocked = item.get("stocked")
+        if isinstance(stocked, dict) and stocked.get("id") in moved:
+            stocked["id"] = moved[stocked["id"]]
+    # the minimum stock of the thing
+    if minimum is not _UNSET:
+        value = _number(minimum)
+        if value is None or value <= _EPS:
+            if rule is not None:
+                _drop_rule(manager, rule)
+        elif rule is not None and rule_shared:
+            # the rule counts other groups too: only the minimum, in its own pack
+            needed = value * size if size else value * factor
+            rule["minimum"] = round(min(needed / float(rule.get("pack") or 1.0), MAX_AMOUNT), 3)
+        else:
+            _set_rule(
+                manager,
+                rule,
+                text,
+                key,
+                base,
+                size,
+                product_ref,
+                value if size else value * factor,
+            )
+    elif old_rule is not None and not shared:
+        # the rule follows its thing (renamed, another pack): as many packs as before, or
+        # the same amount when it gets or loses its pack; another kind of unit (ml ->
+        # Stück): the number that was shown
+        if old_rule["unit"] != base:
+            count: float | None = float(old_rule["minimum"])
+        elif renamed or not _same_pack(old_rule.get("pack"), size):
+            if old_rule.get("pack") and size:
+                count = float(old_rule["minimum"])
+            else:
+                count = _needed(old_rule) / size if size else _needed(old_rule)
+        else:
+            count = None
+        if count is not None:
+            _set_rule(
+                manager,
+                old_rule,
+                text,
+                key,
+                base,
+                size,
+                product_ref or old_rule.get("product_id"),
+                count,
+            )
+    manager._changed("inventory")
+    wanted_key = f"{fold(text)}|{base}|{place}"
+    group = next((g for g in groups_view(manager) if g["key"] == wanted_key), None)
+    return {"group": group, "removed": bool(old) and not buckets}
+
+
+def take(manager: EssensplanerManager, item_id: Any, delta: int = -1) -> dict[str, Any]:
+    """− / + of a group (the group of row item_id): − takes |delta| steps (a pack, else
+    step_of() of its first row) out, the row to use first first (an emptied row goes;
+    only an opened pack left: it goes); + puts them into its last row (no date / the
+    latest). {group | None, removed, taken_text ("1 × 400 g")}. Error
+    inventory_item_not_found."""
+    item = next((i for i in manager.inventory if i["id"] == str(item_id or "")), None)
+    if item is None:
+        raise _error("inventory_item_not_found", name=str(item_id or ""))
+    rows = group_rows(manager, item)
+    unit = item.get("unit") or ""
+    steps = int(delta or 0)
+    if steps == 0:
+        raise _error("inventory_amount_invalid")
+    # one pack of the row it takes from / puts into (a pack of its own size counts as one)
+    pack = _row_pack(rows[0] if steps < 0 else rows[-1], _group_pack(rows))
+    step = pack or step_of(rows[0])
+    now = dt_util.utcnow().isoformat()
+    full = abs(steps) * step
+    if steps < 0:
+        left = full
+        for row in rows:
+            if left <= _EPS:
+                break
+            part = min(float(row["amount"]), left)
+            row["amount"] = _amount(float(row["amount"]) - part)
+            row["updated"] = now
+            left -= part
+        changed = full - max(left, 0.0)
+        empty = {id(r) for r in rows if r["amount"] <= _EPS}
+        if empty:
+            manager.inventory = [i for i in manager.inventory if id(i) not in empty]
+    else:
+        last = rows[-1]
+        before = float(last["amount"])
+        last["amount"] = _amount(before + full)
+        last["updated"] = now
+        changed = last["amount"] - before
+    manager._changed("inventory")
+    key = group_key(item)
+    group = next((g for g in groups_view(manager) if g["key"] == key), None)
+    if pack and abs(changed - full) < 0.001:
+        text = f"{abs(steps)} × {pack_text(pack, unit)}"
+    else:
+        text = format_amount(_nice(changed, unit), unit)
+    return {"group": group, "removed": group is None, "taken_text": text}
+
+
+def remove_many(manager: EssensplanerManager, ids: list[str]) -> list[dict[str, Any]]:
+    """Take several rows out of the stock (a whole group, "leer"); error
+    inventory_item_not_found when none of them is there."""
+    wanted = {str(i) for i in ids}
+    gone = [i for i in manager.inventory if i["id"] in wanted]
+    if not gone:
+        raise _error("inventory_item_not_found", name=next(iter(ids), ""))
+    manager.inventory = [i for i in manager.inventory if i["id"] not in wanted]
+    manager._changed("inventory")
+    return gone
+
+
+# ----------------------------------------------------------------------
 # Websocket (the panel's "🏠 Vorrat" view; every signed-in user, like the shopping list)
 # ----------------------------------------------------------------------
+# "id" of a message is the websocket's own message number: rows are item_id, rules rule_id
 
 
 def _ws_manager(
@@ -1310,6 +2835,34 @@ def _ws_error(
 
 _WS_AMOUNT = vol.Any(None, vol.All(vol.Coerce(float), vol.Range(min=0, max=MAX_AMOUNT)))
 _WS_TEXT = vol.Any(None, str)
+# a pack: "" / 0 / None is none (1.8.0)
+_WS_PACK = vol.Any(None, "", vol.All(vol.Coerce(float), vol.Range(min=0, max=MAX_AMOUNT)))
+_WS_LOT = vol.Schema(
+    {
+        vol.Optional("id"): _WS_TEXT,  # the row of the lot (its identity, 1.8.0)
+        vol.Optional("count"): _WS_AMOUNT,
+        vol.Optional("extra"): _WS_AMOUNT,
+        vol.Optional("amount"): _WS_AMOUNT,
+        vol.Optional("best_before"): _WS_TEXT,
+    },
+    extra=vol.REMOVE_EXTRA,
+)
+_WS_REVIEW_ROW = vol.Schema(
+    {
+        vol.Required("uid"): str,
+        vol.Optional("take", default=True): bool,
+        vol.Optional("name"): _WS_TEXT,
+        vol.Optional("count"): _WS_AMOUNT,
+        vol.Optional("pack"): _WS_PACK,
+        vol.Optional("unit"): _WS_TEXT,
+        vol.Optional("amount"): _WS_AMOUNT,
+        vol.Optional("location"): _WS_TEXT,
+        vol.Optional("best_before"): _WS_TEXT,
+    },
+    extra=vol.REMOVE_EXTRA,
+)
+MAX_LOTS = 60
+MAX_REVIEW = 200
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/inventory"})
@@ -1329,6 +2882,8 @@ def ws_inventory(
         vol.Optional("name"): _WS_TEXT,
         vol.Optional("amount"): _WS_AMOUNT,
         vol.Optional("unit"): _WS_TEXT,
+        vol.Optional("pack"): _WS_PACK,
+        vol.Optional("count"): _WS_AMOUNT,
         vol.Optional("product_id"): _WS_TEXT,
         vol.Optional("location"): _WS_TEXT,
         vol.Optional("best_before"): _WS_TEXT,
@@ -1352,6 +2907,8 @@ def ws_inventory_add(
             location=msg.get("location"),
             best_before=msg.get("best_before"),
             note=msg.get("note"),
+            pack=msg.get("pack"),
+            count=msg.get("count"),
         )
     except HomeAssistantError as err:
         _ws_error(connection, msg, err)
@@ -1364,10 +2921,11 @@ def ws_inventory_add(
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/inventory_update",
-        vol.Required("id"): str,
+        vol.Required("item_id"): str,
         vol.Optional("name"): _WS_TEXT,
         vol.Optional("amount"): _WS_AMOUNT,
         vol.Optional("unit"): _WS_TEXT,
+        vol.Optional("pack"): _WS_PACK,
         vol.Optional("location"): _WS_TEXT,
         vol.Optional("best_before"): _WS_TEXT,
         vol.Optional("note"): _WS_TEXT,
@@ -1378,12 +2936,12 @@ def ws_inventory_update(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     """Change a stock item (update(); an amount of 0 removes it): {item, removed,
-    inventory}."""
+    inventory}. The item is item_id (1.8.0: "id" is the number of the websocket message)."""
     if (manager := _ws_manager(hass, connection, msg)) is None:
         return
-    changes = {key: value for key, value in msg.items() if key not in ("id", "type")}
+    changes = {key: value for key, value in msg.items() if key not in ("id", "type", "item_id")}
     try:
-        item = update(manager, msg["id"], changes)
+        item = update(manager, msg["item_id"], changes)
     except HomeAssistantError as err:
         _ws_error(connection, msg, err)
         return
@@ -1398,21 +2956,205 @@ def ws_inventory_update(
 
 
 @websocket_api.websocket_command(
-    {vol.Required("type"): f"{DOMAIN}/inventory_remove", vol.Required("id"): str}
+    {
+        vol.Required("type"): f"{DOMAIN}/inventory_remove",
+        vol.Optional("item_id"): str,
+        vol.Optional("ids"): vol.All([str], vol.Length(max=MAX_ITEMS)),
+    }
 )
 @callback
 def ws_inventory_remove(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Take an item out of the stock: {removed: id, inventory}."""
+    """Take an item (item_id) or a whole group (ids, 1.8.0) out of the stock: {removed
+    (the item's id, of ids the first one removed), ids (all removed), inventory}."""
     if (manager := _ws_manager(hass, connection, msg)) is None:
         return
     try:
-        item = remove(manager, msg["id"])
+        if msg.get("ids"):
+            gone = remove_many(manager, msg["ids"])
+        elif msg.get("item_id"):
+            gone = [remove(manager, msg["item_id"])]
+        else:
+            raise _error("inventory_item_not_found", name="")
     except HomeAssistantError as err:
         _ws_error(connection, msg, err)
         return
-    connection.send_result(msg["id"], {"removed": item["id"], "inventory": view(manager)})
+    connection.send_result(
+        msg["id"],
+        {
+            "removed": gone[0]["id"],
+            "ids": [i["id"] for i in gone],
+            "inventory": view(manager),
+        },
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/inventory_save_group",
+        vol.Optional("ids", default=list): vol.All([str], vol.Length(max=MAX_ITEMS)),
+        vol.Required("name"): str,
+        vol.Optional("unit"): _WS_TEXT,
+        vol.Optional("pack"): _WS_PACK,
+        vol.Optional("location"): _WS_TEXT,
+        vol.Optional("note"): _WS_TEXT,
+        vol.Optional("product_id"): _WS_TEXT,
+        vol.Optional("lots", default=list): vol.All([_WS_LOT], vol.Length(max=MAX_LOTS)),
+        vol.Optional("minimum"): _WS_AMOUNT,
+    }
+)
+@callback
+def ws_inventory_save_group(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """The panel's stock dialog (save_group()): {group, removed, inventory}."""
+    if (manager := _ws_manager(hass, connection, msg)) is None:
+        return
+    try:
+        result = save_group(
+            manager,
+            msg.get("ids") or [],
+            msg["name"],
+            unit=msg.get("unit"),
+            pack=msg.get("pack"),
+            location=msg.get("location"),
+            note=msg.get("note"),
+            product_id=msg.get("product_id"),
+            lots=msg.get("lots") or [],
+            minimum=msg.get("minimum", _UNSET),
+        )
+    except HomeAssistantError as err:
+        _ws_error(connection, msg, err)
+        return
+    connection.send_result(msg["id"], {**result, "inventory": view(manager)})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/inventory_take",
+        vol.Required("item_id"): str,
+        vol.Optional("delta", default=-1): vol.All(
+            vol.Coerce(int), vol.Range(min=-10, max=10), vol.NotIn([0])
+        ),
+    }
+)
+@callback
+def ws_inventory_take(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """− / + of a group (the group of the row item_id), one pack a tap (take()): {group,
+    removed, taken_text, inventory}."""
+    if (manager := _ws_manager(hass, connection, msg)) is None:
+        return
+    try:
+        result = take(manager, msg["item_id"], msg["delta"])
+    except HomeAssistantError as err:
+        _ws_error(connection, msg, err)
+        return
+    connection.send_result(msg["id"], {**result, "inventory": view(manager)})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/inventory_rule_set",
+        vol.Optional("rule_id"): str,
+        vol.Optional("item_id"): str,
+        vol.Required("minimum"): vol.All(vol.Coerce(float), vol.Range(min=0, max=MAX_AMOUNT)),
+    }
+)
+@callback
+def ws_inventory_rule_set(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """The minimum of a rule (rule_id, or item_id: a stock row, its group's rule); 0
+    removes it (rule_set()): {rule (rule_view() | None), inventory}."""
+    if (manager := _ws_manager(hass, connection, msg)) is None:
+        return
+    try:
+        rule = rule_set(manager, msg.get("rule_id") or msg.get("item_id"), msg["minimum"])
+    except HomeAssistantError as err:
+        _ws_error(connection, msg, err)
+        return
+    connection.send_result(msg["id"], {"rule": rule, "inventory": view(manager)})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/inventory_rule_remove", vol.Required("rule_id"): str}
+)
+@callback
+def ws_inventory_rule_remove(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Remove a minimum stock rule (rule_id): {removed: its id, inventory}."""
+    if (manager := _ws_manager(hass, connection, msg)) is None:
+        return
+    try:
+        rule = rule_remove(manager, msg["rule_id"])
+    except HomeAssistantError as err:
+        _ws_error(connection, msg, err)
+        return
+    connection.send_result(msg["id"], {"removed": rule["id"], "inventory": view(manager)})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/inventory_rule_shop", vol.Required("rule_id"): str}
+)
+@callback
+def ws_inventory_rule_shop(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Put a rule's thing (rule_id) on the shopping list now (rule_shop()): {item (the
+    shopping item with its quantity), inventory}."""
+    if (manager := _ws_manager(hass, connection, msg)) is None:
+        return
+    try:
+        item = rule_shop(manager, msg["rule_id"])
+    except HomeAssistantError as err:
+        _ws_error(connection, msg, err)
+        return
+    connection.send_result(
+        msg["id"], {"item": manager.shopping_view(item), "inventory": view(manager)}
+    )
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/shopping_stock_review"})
+@callback
+def ws_shopping_stock_review(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """The ticked-off shopping for "🏠 In den Vorrat einräumen": {rows (shopping_review()),
+    ask (it waits for this review, shopping_ask_active()), auto (option "Abgehakte
+    Einkäufe in den Vorrat legen"), pending}."""
+    if (manager := _ws_manager(hass, connection, msg)) is None:
+        return
+    connection.send_result(
+        msg["id"],
+        {
+            "rows": shopping_review(manager),
+            "ask": shopping_ask_active(manager),
+            "auto": stock_from_shopping(manager),
+            "pending": shopping_pending(manager),
+        },
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/shopping_stock_apply",
+        vol.Required("rows"): vol.All([_WS_REVIEW_ROW], vol.Length(max=MAX_REVIEW)),
+    }
+)
+@callback
+def ws_shopping_stock_apply(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Put the chosen ticked-off shopping into the stock (shopping_apply()): {stocked,
+    skipped, failed, inventory}."""
+    if (manager := _ws_manager(hass, connection, msg)) is None:
+        return
+    result = shopping_apply(manager, msg["rows"])
+    connection.send_result(msg["id"], {**result, "inventory": view(manager)})
 
 
 @websocket_api.websocket_command(
@@ -1447,5 +3189,12 @@ def async_setup_inventory_websocket(hass: HomeAssistant) -> None:
         ws_inventory_update,
         ws_inventory_remove,
         ws_inventory_consume,
+        ws_inventory_save_group,
+        ws_inventory_take,
+        ws_inventory_rule_set,
+        ws_inventory_rule_remove,
+        ws_inventory_rule_shop,
+        ws_shopping_stock_review,
+        ws_shopping_stock_apply,
     ):
         websocket_api.async_register_command(hass, command)

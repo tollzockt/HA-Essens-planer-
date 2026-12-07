@@ -275,6 +275,12 @@
     "inventory_full": {
       "message": "The stock is full ({count} entries) – please remove something first."
     },
+    "inventory_rules_full": {
+      "message": "There are already {count} minimum stock rules – please remove one first."
+    },
+    "inventory_rule_not_found": {
+      "message": "This minimum stock rule does not exist (any more)."
+    },
     "meal_not_planned": {
       "message": "Nothing is planned for this meal on {date}."
     },

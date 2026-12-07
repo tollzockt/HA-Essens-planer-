@@ -407,6 +407,8 @@ ERROR_MESSAGES_DE = {
     "inventory_location_invalid": "Unbekannter Lagerort „{location}“ – möglich sind Vorratsraum, Kühlschrank, Gefrierschrank und Sonstiges.",
     "inventory_date_invalid": "„{date}“ ist kein gültiges Datum (z. B. 2026-12-24 oder 24.12.).",
     "inventory_full": "Der Vorrat ist voll ({count} Einträge) – bitte erst etwas entfernen.",
+    "inventory_rule_not_found": "Diesen Mindestbestand gibt es nicht (mehr).",
+    "inventory_rules_full": "Es gibt schon {count} Mindestbestände – bitte erst einen löschen.",
     "ai_feature_off": (
         "Die KI ist für „{feature}“ ausgeschaltet (Essensplaner-Panel → Einstellungen → 🤖 KI)."
     ),
@@ -520,6 +522,9 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         # because it is in stock; both stored in the main file
         self.inventory: list[dict[str, Any]] = []
         self.shopping_stock: list[dict[str, Any]] = []
+        # minimum stock rules (1.8.0, inventory.check_rules()), stored in the main file
+        self.stock_rules: list[dict[str, Any]] = []
+        self._stock_rules_busy = False
         # shopping_add(): the article was on the list already and got one more (1.5.1)
         self.last_add_merged = False
         self._init_store_data()
@@ -693,6 +698,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         self.occasions = load_occasions(data.get("occasions"))
         self.ai_sort_state = dict(data["ai_sort"]) if isinstance(data.get("ai_sort"), dict) else {}
         self.inventory = inventory.load(data.get("inventory"))
+        self.stock_rules = inventory.load_rules(data.get("stock_rules"))
         stocked = data.get("shopping_stock")
         self.shopping_stock = [
             dict(i) for i in (stocked if isinstance(stocked, list) else []) if isinstance(i, dict)
@@ -764,6 +770,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             "occasions": self.occasions,
             "ai_sort": self.ai_sort_state,
             "inventory": self.inventory,
+            "stock_rules": self.stock_rules,
             "shopping_stock": self.shopping_stock,
             **self._store_data(),
         }
@@ -793,6 +800,8 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             self._recipes_using_cache = {}  # which recipes use an offer
         if change in ("plan", "recipe_updated", "recipe_deleted"):
             self._fix_leftovers()  # leftovers whose cooking meal changed (1.5.1)
+        if self.stock_rules and change in inventory.RULE_CHANGES:
+            inventory.check_rules(self)  # below a minimum: onto the shopping list (1.8.0)
         self._store.async_delay_save(self._data_to_store, SAVE_DELAY)
         if change in REMATCH_CHANGES:
             self.schedule_catalog_rematch()  # new keys: their offers from the catalog
@@ -2341,26 +2350,18 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         # items of this list put there (it was bought for them: they stay ticked off);
         # the items of occasions are bought anyway
         in_stock: list[dict[str, Any]] = []
-        if self.inventory:
-            held = {
-                key: old["stocked"]
-                for key, old in previous.items()
-                if old.get("status") == "completed" and isinstance(old.get("stocked"), dict)
-            }
-            kept, in_stock = inventory.subtract(
-                self, aggregated, start, list(held.values()), set(shares)
-            )
+        # 1.8.0 ask mode: ticked-off items that wait for the review are bought, too
+        waiting = inventory.waiting(self, weekly) if replace else []
+        if self.inventory or waiting:
+            kept, in_stock = self._subtract_stock(aggregated, start, previous, shares)
             still = {i["key"]: i["summary"] for i in kept}
-            changed = [
-                k for k, old in previous.items() if k in held and still.get(k) != old["summary"]
-            ]
-            if changed:
-                # the plan needs something else now: what was bought for it is handed out
-                for key in changed:
-                    del held[key]
-                kept, in_stock = inventory.subtract(
-                    self, aggregated, start, list(held.values()), set(shares)
-                )
+            lost = [old for old in waiting if still.get(old.get("key")) != old.get("summary")]
+            if lost:
+                # their item goes (the plan needs something else now): into the stock first,
+                # so that the new list buys only what is still missing
+                for old in lost:
+                    inventory.stock_now(self, old)
+                kept, in_stock = self._subtract_stock(aggregated, start, previous, shares)
             aggregated = kept
         self.shopping_stock = in_stock if replace else [*self.shopping_stock, *in_stock]
         self.price_shopping_items(aggregated, start)
@@ -2397,6 +2398,35 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
                 {"id": o["id"], "title": o["title"], "date": o["date"]} for o in separate
             ]
         return result
+
+    def _subtract_stock(
+        self,
+        aggregated: list[dict[str, Any]],
+        start: date,
+        previous: dict[Any, dict[str, Any]],
+        shares: dict[str, dict[str, dict[str, float]]],
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """inventory.subtract() of a new week list: what the ticked-off items of the old
+        list put into the stock is not handed out while the plan still needs the same.
+        Returns (what is still bought, what the stock covers)."""
+        held = {
+            key: old["stocked"]
+            for key, old in previous.items()
+            if old.get("status") == "completed" and isinstance(old.get("stocked"), dict)
+        }
+        kept, in_stock = inventory.subtract(
+            self, aggregated, start, list(held.values()), set(shares)
+        )
+        still = {i["key"]: i["summary"] for i in kept}
+        changed = [k for k, old in previous.items() if k in held and still.get(k) != old["summary"]]
+        if changed:
+            # the plan needs something else now: what was bought for it is handed out
+            for key in changed:
+                del held[key]
+            kept, in_stock = inventory.subtract(
+                self, aggregated, start, list(held.values()), set(shares)
+            )
+        return kept, in_stock
 
     def _new_plan_items(
         self,
@@ -2443,6 +2473,8 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
                 shopping_item["stock_note"] = item["stock_note"]  # "300 g im Vorrat" (1.5.1)
             if status == "completed" and old and isinstance(old.get("stocked"), dict):
                 shopping_item["stocked"] = dict(old["stocked"])  # what it put into the stock
+            if status == "completed" and old and old.get("stock_skip"):
+                shopping_item["stock_skip"] = True  # left out of the review (1.8.0)
             # 1.5: the recipe's product, else the product picked for the item before
             # ("Produkt wechseln" on the previous list)
             product_id = item.get("product_id") or (old or {}).get("product_id")
@@ -2620,6 +2652,12 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         own = [i for i in self.shopping if i.get("occasion_id") == occasion["id"]]
         previous = {i.get("key"): i for i in own}
         if replace:
+            # 1.8.0 ask mode: what was bought and waits for the review goes into the stock
+            # before its item goes
+            still = {i["key"]: i["summary"] for i in aggregated}
+            for old in inventory.waiting(self, own):
+                if still.get(old.get("key")) != old.get("summary"):
+                    inventory.stock_now(self, old)
             self.shopping = [i for i in self.shopping if i.get("occasion_id") != occasion["id"]]
             changed = self._take_out_occasion(occasion)  # it was part of the week's list
         else:

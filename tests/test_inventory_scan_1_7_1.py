@@ -68,15 +68,45 @@ def _fake_ai(hass: HomeAssistant, answer: Any) -> list[dict[str, Any]]:
 
 def test_parse_items_counts_packs_and_merges() -> None:
     """count × pack size in base units, pieces without a size, the same thing adds up,
-    rubbish is left out."""
+    rubbish is left out. 1.8.0: the rows keep count and pack (the same pack adds counts)."""
     assert inventory_scan.parse_items(SHELF) == [
-        {"name": "Gehackte Tomaten", "amount": 1200.0, "unit": "g", "best_before": None},
-        {"name": "Spaghetti", "amount": 1000.0, "unit": "g", "best_before": "2027-03-12"},
-        {"name": "Zwiebeln", "amount": 3.0, "unit": "", "best_before": None},
+        {
+            "name": "Gehackte Tomaten",
+            "count": 3,
+            "pack": 400.0,
+            "amount": 1200.0,
+            "unit": "g",
+            "best_before": None,
+        },
+        {
+            "name": "Spaghetti",
+            "count": 1,
+            "pack": 1000.0,
+            "amount": 1000.0,
+            "unit": "g",
+            "best_before": "2027-03-12",
+        },
+        {
+            "name": "Zwiebeln",
+            "count": 3,
+            "pack": None,
+            "amount": 3.0,
+            "unit": "",
+            "best_before": None,
+        },
     ]
     assert inventory_scan.parse_items(
         [{"name": "Milch", "count": "x", "amount": 1, "unit": "l"}]
-    ) == [{"name": "Milch", "amount": 1000.0, "unit": "ml", "best_before": None}]
+    ) == [
+        {
+            "name": "Milch",
+            "count": 1,
+            "pack": 1000.0,
+            "amount": 1000.0,
+            "unit": "ml",
+            "best_before": None,
+        }
+    ]
     with pytest.raises(ValueError):
         inventory_scan.parse_items({"text": "nichts"})
 

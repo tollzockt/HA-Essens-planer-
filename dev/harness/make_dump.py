@@ -11,6 +11,7 @@ invented and nothing is fetched from the network."""
 
 from __future__ import annotations
 
+import copy
 from datetime import datetime
 import hashlib
 import json
@@ -250,6 +251,25 @@ STOCK = [
     ("2 Pizzateig", "gefrierschrank", None, "vom letzten Mal"),
     ("4 Zwiebeln", "sonstiges", None, ""),
 ]
+# 1.8.0: packs with several best-before dates, an opened pack and minimum stock: (name, unit,
+# content of one pack | None, place, note, lots [(packs, rest of an opened one, best
+# before)], minimum in packs | None). Kichererbsen: nothing left, only the minimum.
+STOCK_PACKS = [
+    ("Eierspätzle", "g", 400, "vorratsraum", "", [(2, 0, "2026-11-12"), (1, 0, "2027-01-03")], 2),
+    ("Haferflocken", "g", 500, "vorratsraum", "kernig", [(1, 150, "2027-03-31")], 3),
+    (
+        "Naturjoghurt",
+        "g",
+        150,
+        "kuehlschrank",
+        "",
+        [(3, 0, "2026-11-06"), (1, 0, "2026-11-15")],
+        None,
+    ),
+    ("Kichererbsen", "Dose", None, "vorratsraum", "", [], 2),
+]
+# ticked off at the shop – "Vor dem Einräumen auswählen" is on: they wait for "🏠 Einräumen"
+BOUGHT = ["Bananen", "Butter", "Kaffee", "Zahnpasta"]
 ARTICLE_QUERIES = [
     "milch",
     "butter",
@@ -558,6 +578,61 @@ async def _fill_extra(hass: Any, manager: Any, rec: Recorder) -> None:
         if item is not None and item.get("status") != "completed":
             await rec.service("set_shopping_count", record=False, item=item["uid"], count=count)
     await rec.service("add_shopping_item", record=False, item="Kaffee")
+    await _fill_18(hass, manager)
+
+
+async def _fill_18(hass: Any, manager: Any) -> None:
+    """1.8.0: packs with several dates, an opened pack, minimum stock (one below and on the
+    shopping list, one with nothing left whose item was deleted); bought things waiting for
+    "🏠 Einräumen" – one of them in the stock already, one left out."""
+    from custom_components.essensplaner import inventory
+    from custom_components.essensplaner.ingredients import fold
+
+    for name, unit, pack, place, note, lots, minimum in STOCK_PACKS:
+        inventory.save_group(
+            manager,
+            [],
+            name,
+            unit=unit,
+            pack=pack,
+            location=place,
+            note=note,
+            lots=[{"count": n, "extra": rest or None, "best_before": d} for n, rest, d in lots],
+            **({"minimum": minimum} if minimum else {}),
+        )
+    # the rule put "2 Dosen Kichererbsen" on the list, somebody deleted it: no second time
+    # before the stock was refilled ("🛒 auf die Liste" in the panel)
+    rule = next(r for r in manager.stock_rules if r["name"] == "Kichererbsen")
+    item = next(i for i in manager.shopping if i.get("stock_rule") == rule["id"])
+    await hass.services.async_call(
+        "todo", "remove_item", {"entity_id": TODO, "item": [item["uid"]]}, blocking=True
+    )
+    for word in BOUGHT:
+        item = next(
+            (
+                i
+                for i in manager.shopping
+                if i.get("status") == "needs_action"
+                and fold(word) in (fold(i.get("key") or ""), fold(manager._item_name(i)))
+            ),
+            None,
+        )
+        if item is not None:
+            await hass.services.async_call(
+                "todo",
+                "update_item",
+                {"entity_id": TODO, "item": item["uid"], "status": "completed"},
+                blocking=True,
+            )
+    await hass.async_block_till_done()
+    rows = {fold(r["name"]): r["uid"] for r in inventory.shopping_review(manager)}
+    inventory.shopping_apply(
+        manager,
+        [
+            {"uid": rows["bananen"], "take": True},
+            {"uid": rows["kaffee"], "take": False},
+        ],
+    )
 
 
 async def _record(hass: Any, manager: Any, rec: Recorder) -> None:
@@ -650,6 +725,144 @@ async def _record_extra(hass: Any, manager: Any, rec: Recorder, data: dict[str, 
     await rec.ws_call("inventory")
     await rec.service("inventory_get")
     await rec.service("find_by_ingredients", count=8)
+    await _record_18(manager, rec)
+
+
+def _snapshot(manager: Any) -> Any:
+    return copy.deepcopy((manager.inventory, manager.stock_rules, manager.shopping))
+
+
+def _restore(manager: Any, saved: Any) -> None:
+    manager.inventory, manager.stock_rules, manager.shopping = copy.deepcopy(saved)
+
+
+async def _change(rec: Recorder, manager: Any, command: str, **params: Any) -> Any:
+    """A command that changes the stock, recorded against the state of the dump (put back
+    afterwards: every answer is "the dump + this one change"). Its entry also keeps the
+    shopping items the change put on the list ("shopping_added", e.g. by a minimum stock).
+    Whether a user without admin rights may use it is asked after the state is back."""
+    saved = _snapshot(manager)
+    uids = {i.get("uid") for i in manager.shopping}
+    checked = command in rec.admin_only or f"-{command}" in rec.admin_only
+    if not checked:
+        rec.admin_only.append(f"-{command}")  # no second call inside ws_call
+    result = await rec.ws_call(command, **params)
+    added = [manager.shopping_view(i) for i in manager.shopping if i.get("uid") not in uids]
+    if added:
+        rec.ws[f"essensplaner/{command}"][-1]["shopping_added"] = json.loads(
+            json.dumps(added, default=str)
+        )
+    _restore(manager, saved)
+    if not checked:
+        rec.admin_only.remove(f"-{command}")
+        answer = await rec._send(rec.reader, command, params)
+        code = (answer.get("error") or {}).get("code")
+        rec.admin_only.append(command if code == "unauthorized" else f"-{command}")
+        _restore(manager, saved)
+    return result
+
+
+async def _record_18(manager: Any, rec: Recorder) -> None:
+    """1.8.0: the stock as groups – − / + of one pack, the dialog, "leer", the minimum stock
+    rules, ticked-off shopping into the stock with a choice, the photo rows with packs. The
+    harness (index.html) changes its data in memory like these answers show; "@auto": the
+    state with "Vor dem Einräumen auswählen" off (everything bought is in the stock)."""
+    from custom_components.essensplaner import inventory
+
+    review = await rec.ws_call("shopping_stock_review")
+    groups = {g["name"]: g for g in inventory.groups_view(manager)}
+    rules = {r["name"]: r["id"] for r in manager.stock_rules}
+    spaetzle, oats = groups["Eierspätzle"], groups["Haferflocken"]
+    plain = next(g for g in groups.values() if not g["pack"] and g["unit"] == "g")
+    for group, delta in ((spaetzle, -1), (spaetzle, 1), (oats, -1), (plain, -1)):
+        await _change(rec, manager, "inventory_take", item_id=group["ids"][0], delta=delta)
+    # the dialog as the panel sends it: a group with two dates (each lot with its row's id),
+    # a new thing (fills a rule)
+    lots = [
+        {
+            "id": x["id"],
+            "count": x["count"],
+            "extra": None,
+            "amount": x["amount"],
+            "best_before": x["best_before"],
+        }
+        for x in spaetzle["lots"]
+    ]
+    await _change(
+        rec,
+        manager,
+        "inventory_save_group",
+        ids=spaetzle["ids"],
+        name="Eierspätzle",
+        unit="g",
+        pack=400,
+        location="vorratsraum",
+        note="vom Wochenmarkt",
+        lots=lots,
+        minimum=3,
+    )
+    await _change(
+        rec,
+        manager,
+        "inventory_save_group",
+        ids=[],
+        name="Kichererbsen",
+        unit="Dose",
+        pack=None,
+        location=None,
+        note="",
+        lots=[{"count": None, "extra": None, "amount": 3, "best_before": "2028-05-31"}],
+    )
+    await _change(rec, manager, "inventory_remove", ids=spaetzle["ids"])
+    await _change(rec, manager, "inventory_rule_set", rule_id=rules["Haferflocken"], minimum=2)
+    await _change(rec, manager, "inventory_rule_remove", rule_id=rules["Haferflocken"])
+    await _change(rec, manager, "inventory_rule_shop", rule_id=rules["Kichererbsen"])
+    # "🏠 … in den Vorrat einräumen" as it opens: what waits goes in with its proposal
+    waiting = [r for r in (review or {}).get("rows", []) if not r["stocked"] and not r["skipped"]]
+    await _change(
+        rec,
+        manager,
+        "shopping_stock_apply",
+        rows=[
+            {
+                "uid": r["uid"],
+                "take": True,
+                "name": r["name"],
+                "unit": r["unit"],
+                "location": r["location"],
+                "best_before": None,
+                **(
+                    {"count": r["count"], "pack": r["pack"], "amount": r["amount"]}
+                    if r["pack"]
+                    else {"amount": r["amount"]}
+                ),
+            }
+            for r in waiting
+        ],
+    )
+    await _change(
+        rec,
+        manager,
+        "inventory_add_many",
+        items=[
+            {"name": "Gehackte Tomaten", "count": 2, "pack": 400, "amount": 800, "unit": "g"},
+            {"name": "Eier", "count": 1, "pack": 10, "amount": 10, "unit": "", "location": None},
+        ],
+    )
+    # without "Vor dem Einräumen auswählen": everything ticked off is in the stock
+    saved = _snapshot(manager)
+    rows = inventory.shopping_review(manager)
+    inventory.shopping_apply(manager, [{"uid": r["uid"]} for r in rows if not r["stocked"]])
+    view = {**inventory.view(manager), "shopping_ask": False, "shopping_pending": 0}
+    rec.ws_static(
+        "shopping_stock_review@auto",
+        {"rows": inventory.shopping_review(manager), "ask": False, "auto": True, "pending": 0},
+    )
+    rec.ws_static(
+        "data@auto",
+        {"inventory": view, "shopping": [manager.shopping_view(i) for i in manager.shopping]},
+    )
+    _restore(manager, saved)
 
 
 async def _record_changes(hass: Any, manager: Any, rec: Recorder) -> None:
@@ -755,6 +968,7 @@ async def test_make_dump(
         CONF_PANTRY,
         CONF_REGISTER_INTENTS,
         CONF_SHOW_PANEL,
+        CONF_STOCK_SHOPPING_ASK,
         CONF_WATCHLIST,
         DOMAIN,
     )
@@ -777,6 +991,8 @@ async def test_make_dump(
             CONF_OFFERS_SOURCE: "marktguru",
             CONF_WATCHLIST: "Butter, Kaffee",
             CONF_BUDGET: 90.0,
+            # 1.8.0: bought things wait for "🏠 Einräumen" (index.html ?stockask=0: off)
+            CONF_STOCK_SHOPPING_ASK: True,
         },
     )
     entry.add_to_hass(hass)

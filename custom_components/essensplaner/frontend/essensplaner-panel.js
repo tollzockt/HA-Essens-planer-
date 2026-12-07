@@ -212,6 +212,71 @@ const validText = (o, today) => {
 const num = (v) => (v == null || v === "" ? "" : String(v).replace(".", ","));
 const parseNum = (v) => Number(String(v ?? "").trim().replace(/\s*€$/, "").replace(",", "."));
 
+/* 1.8: the stock's units ("" = Stück), weights and volumes among them ([base unit, factor]),
+ * words of a typed amount ("2 Dosen Tomaten", "1 kg Reis", "2 x 400 g Spätzle") */
+const STOCK_UNITS = ["", "g", "kg", "ml", "l", "Pck.", "Dose", "Glas", "Becher", "Flasche", "Bund"];
+const STOCK_WEIGHT = { g: ["g", 1], kg: ["g", 1000], ml: ["ml", 1], l: ["ml", 1000] };
+const STOCK_PLURAL = { Dose: "Dosen", Flasche: "Flaschen", Glas: "Gläser", "Tüte": "Tüten", Netz: "Netze", Zehe: "Zehen", Scheibe: "Scheiben", Rolle: "Rollen", Prise: "Prisen" };
+// every unit word of QTY_RE (the backend's names for them: "Beutel" is a "Tüte")
+const STOCK_UNIT_WORDS = { g: "g", gramm: "g", kg: "kg", ml: "ml", l: "l", liter: "l", "stück": "", stk: "", st: "", pck: "Pck.", packung: "Pck.", packungen: "Pck.", pkg: "Pck.", dose: "Dose", dosen: "Dose", glas: "Glas", "gläser": "Glas", becher: "Becher", flasche: "Flasche", flaschen: "Flasche", bund: "Bund", beutel: "Tüte", "tüte": "Tüte", "tüten": "Tüte", netz: "Netz", zehe: "Zehe", zehen: "Zehe", scheibe: "Scheibe", scheiben: "Scheibe", rolle: "Rolle", rollen: "Rolle", el: "EL", tl: "TL", prise: "Prise", wl: "WL" };
+// words of a smaller weight / volume: [the dialog's unit, factor]
+const STOCK_SCALE = { mg: ["g", 0.001], cl: ["ml", 10] };
+/** A number for an input: at most 3 decimals, decimal comma ("" for none). */
+const numIn = (v) => (v == null || v === "" || !Number.isFinite(Number(v)) ? "" : num(Math.round(Number(v) * 1000) / 1000));
+/** "1,2 kg", "400 g", "6 Stück", "2 Dosen" – an amount in a unit of the stock. */
+const stockAmountText = (amount, unit) => {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return "";
+  if (STOCK_WEIGHT[unit]) return packText(n * STOCK_WEIGHT[unit][1], STOCK_WEIGHT[unit][0]) || `0 ${unit}`;
+  const text = num(Math.round(n * 100) / 100);
+  if (!unit) return `${text} Stück`;
+  return `${text} ${Math.abs(n - 1) > 1e-9 ? STOCK_PLURAL[unit] || unit : unit}`;
+};
+/** "2 x 400 g", "500 g", "3 Dosen", "4" → {count, pack, unit} (null: not an amount). */
+const stockQtyOf = (text) => {
+  const m = String(text || "")
+    .trim()
+    .match(/^(\d+(?:[.,]\d+)?)(?:\s*[x×]\s*(\d+(?:[.,]\d+)?))?\s*([a-zäöüß]+)?\.?$/i);
+  if (!m) return null;
+  const word = m[3] ? m[3].toLowerCase() : "";
+  const scale = STOCK_SCALE[word];
+  const unit = scale ? scale[0] : word ? STOCK_UNIT_WORDS[word] : "";
+  if (unit === undefined) return null;
+  const a = parseNum(m[1]);
+  const b = m[2] ? parseNum(m[2]) : null;
+  if (!(a > 0) || (b != null && !(b > 0))) return null;
+  const f = scale ? scale[1] : 1;
+  if (STOCK_WEIGHT[unit]) return b != null ? { count: a, pack: b * f, unit } : { count: 1, pack: a * f, unit };
+  return { count: b != null ? a * b : a, pack: 1, unit };
+};
+/** The amount in front of a typed article ("2 Dosen Tomaten"): {count, pack, unit, name}. */
+const stockQty = (text) => {
+  const { prefix, query } = splitQuantity(text);
+  const qty = prefix && query ? stockQtyOf(prefix) : null;
+  return qty ? { ...qty, name: query } : null;
+};
+/** Anzahl and Menge je Packung of a proposal ({amount, unit, pack?, count?}): with a pack its
+ *  packs; without one a weight as one pack of its amount, anything else counted. */
+const stockSplit = (row) => {
+  const amount = Number(row.amount) || 0;
+  const pack = Number(row.pack) || 0;
+  if (pack > 0) return { count: row.count != null ? Number(row.count) : Math.max(1, Math.floor(amount / pack + 1e-6)), pack, had: true };
+  if (STOCK_WEIGHT[row.unit]) return { count: 1, pack: amount, had: false };
+  return { count: amount || 1, pack: 1, had: false };
+};
+
+/** The basis a minimum is shown in: packs of size (in the base unit) or the unit itself. */
+const stockBasis = (unit, packed, pack) => {
+  const w = STOCK_WEIGHT[unit || ""];
+  const f = w ? w[1] : 1;
+  return { dim: w ? w[0] : unit || "", packed, size: packed ? pack * f : f };
+};
+/** A minimum shown in basis a, shown in basis b: the same amount – the same number of packs
+ *  when both count packs, and the same number for another kind of unit (as the backend's
+ *  rule follows its thing). */
+const stockMinIn = (value, a, b) => (a.dim !== b.dim || (a.packed && b.packed) ? value : (value * a.size) / b.size);
+const sameBasis = (a, b) => a.dim === b.dim && a.packed === b.packed && Math.abs(a.size - b.size) < 1e-9;
+
 /* 1.5: product database ("📦 Artikel"), "Produkt wechseln", leaflets of all branches */
 const PRODUCT_SORTS = { price: "Preis", unit_price: "Grundpreis", saving: "Ersparnis", name: "Name", recent: "Zuletzt gesehen" };
 const PRODUCT_ONLY = [
@@ -361,7 +426,7 @@ const SETTINGS_PAGES = {
   mainstore: { emoji: "🛒", title: "Einkauf bei", fields: [] },
   split: { emoji: "🏪", title: "Aufteilung auf Läden", fields: ["store_split_mode", "store_split_min_saving", "store_split_min_percent", "store_split_offer_min", "store_split_trip_min"] },
   branches: { emoji: "📍", title: "Filialen finden", fields: ["branch_zones", "branch_radius_km", "branch_route", "branch_route_radius_m"] },
-  stock: { emoji: "🏠", title: "Vorrat pflegen", fields: ["stock_from_shopping", "stock_from_cooking"] },
+  stock: { emoji: "🏠", title: "Vorrat pflegen", fields: ["stock_from_shopping", "stock_shopping_ask", "stock_from_cooking"] },
   todo: { emoji: "📋", title: "Einkaufsliste kopieren nach", fields: ["shopping_sync_entity"] },
   sources: { emoji: "🏷️", title: "Angebotsquellen", fields: ["offers_source", "all_leaflets", "edeka_offers", "aldi_online_prices", "rewe_online_prices"] },
   zip: { emoji: "📮", title: "Postleitzahl", fields: ["zip_code"] },
@@ -412,6 +477,7 @@ const SETTING_INFO = {
   shopping_sync_entity: ["Einkaufsliste kopieren nach", "Optional: eine weitere To-do-Liste (z. B. Bring!), die die Einträge ebenfalls bekommt."],
   whole_packs: ["Ganze Packungen nutzen", "Vorschläge und der Auto-Plan bevorzugen Rezepte, die angebrochene frische Packungen aufbrauchen (♻️ Sahne, Schmand, Hackfleisch …). Bleibt wenig übrig, kommt der Tipp „ganze Packung verwenden“, bei einem großen Rest ein Hinweis mit passenden Rezepten."],
   stock_from_shopping: ["Abgehakte Einkäufe in den Vorrat legen", "Was du auf der Einkaufsliste abhakst, liegt danach im 🏠 Vorrat (Einkauf → Vorrat). Haken wieder raus: Der Vorrat wird zurückgenommen."],
+  stock_shopping_ask: ["Vor dem Einräumen auswählen", "Abgehakte Einkäufe kommen erst in den Vorrat, wenn du sie im Einkauf unter „🏠 Einräumen“ auswählst."],
   stock_from_cooking: ["Gekochte Gerichte vom Vorrat abziehen", "Ist ein Gericht gekocht, werden seine Zutaten vom Vorrat abgezogen. Vorratszutaten wie Salz und Öl bleiben unberührt."],
   register_intents: ["Sprachbefehle registrieren", "Damit Assist, Jarvis und andere Sprachassistenten den Planer nutzen können."],
   show_panel: ["Panel in der Seitenleiste", "Ausgeschaltet verschwindet der Eintrag „Essensplaner“ (und damit diese Einstellungen) nach dem Speichern aus der Seitenleiste – wieder einschalten unter Einstellungen → Geräte & Dienste → Essensplaner → Konfigurieren."],
@@ -1190,14 +1256,59 @@ const STYLE = `
   .sphoto .pck { padding: 9px 2px 9px 0; display: flex; }
   .sphoto .pck input { width: 22px; height: 22px; }
   .sphoto .pmain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-  .sphoto .pline { display: grid; grid-template-columns: minmax(0, 0.75fr) minmax(0, 0.95fr) minmax(0, 1.5fr); gap: 6px; font-size: inherit; }
-  .sphoto .pline input, .sphoto .pline select { font-size: 14px; padding-left: 9px; padding-right: 4px; }
-  .sphoto .pline input, .sphoto .pline select, .sphoto .pname { min-width: 0; width: 100%; }
+  .sphoto .pname { min-width: 0; width: 100%; }
   .sphoto .phave { font-size: 12px; line-height: 1.35; color: var(--ep-secondary-text); overflow-wrap: anywhere; }
   .sphoto .pbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; color: var(--ep-secondary-text); }
   .stockadd .lfield { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--ep-secondary-text); }
   .stockadd .locs { display: flex; flex-wrap: wrap; gap: 6px; }
   .stockadd .locs .chip { font-size: 13.5px; padding: 8px 13px; min-height: 38px; }
+  /* 1.8: a group of the stock (packs, several best-before dates, an opened pack, a rule) */
+  .vrow.grp { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 10px; row-gap: 3px; align-items: center; }
+  .vrow.grp > .vtxt { grid-column: 1; grid-row: 1; }
+  .vrow.grp > .qstep { grid-column: 2; grid-row: 1; }
+  .vrow.grp > .vempty { grid-column: 3; grid-row: 1; }
+  .vrow.grp.sub > .qstep, .vrow.grp.sub > .vempty { grid-row: 1 / span 2; }
+  .vrow.grp > .vsub { grid-column: 1; grid-row: 2; margin: 0 0 2px; cursor: pointer; }
+  .vrow.grp .qstep button { height: 36px; }
+  .vrow.grp .qstep .qb { width: 36px; }
+  .vrow.grp .vempty { height: 36px; }
+  .vrow .vsub .vmore, .vrow .vsub .vrest { white-space: nowrap; }
+  .vrow .vsub .vrest { color: var(--ep-orange); }
+  .bdg.rule { background: color-mix(in srgb, var(--ep-primary) 16%, transparent); }
+  .bdg.rule.warn { background: color-mix(in srgb, #ef6c00 16%, transparent); }
+  .stockrules .srule { display: flex; align-items: center; gap: 10px; padding: 7px 10px 7px 16px; border-top: 1px solid var(--ep-divider); }
+  .stockrules .srule .vtxt { flex: 1; min-width: 0; border: none; background: none; color: inherit; font: inherit; text-align: left; padding: 2px 0; cursor: pointer; min-height: 36px; }
+  .stockrules .srule .vname { display: block; font-size: 15px; line-height: 1.25; overflow-wrap: anywhere; }
+  .stockrules .srule .vsub { display: flex; flex-wrap: wrap; gap: 0 5px; font-size: 12.5px; color: var(--ep-secondary-text); margin-top: 2px; }
+  .stockrules .srule > .btn, .stockrules .srule > .bdg { flex: none; }
+  .stockrules .srule > .btn { min-height: 36px; }
+  .stockrules .rhint { padding: 8px 16px 12px; border-top: 1px solid var(--ep-divider); line-height: 1.4; }
+  .stockrules .slhead .bdg { font-weight: 500; }
+  .stockin { width: 100%; justify-content: center; margin-bottom: 12px; min-height: 44px; font-weight: 500; text-align: center; }
+  .group h3:has(.stockchk) { flex-wrap: wrap; }
+  .group h3 .stockchk { margin-left: auto; font-weight: 500; min-height: 36px; }
+  .stockadd .stot { margin-top: -6px; min-height: 1em; }
+  .stockadd .lotgrid { display: grid; grid-template-columns: 76px minmax(0, 1fr) 36px; gap: 6px 8px; align-items: center; max-width: 440px; }
+  .stockadd .lotgrid .lh { font-size: 12px; color: var(--ep-secondary-text); }
+  .stockadd .lotgrid input { min-width: 0; width: 100%; font-size: 15px; }
+  .stockadd .lotgrid input.lcount { text-align: center; }
+  .stockadd .lrest { grid-column: 1 / -1; display: flex; align-items: center; gap: 4px; font-size: 13px; color: var(--ep-secondary-text); margin: -4px 0 0; padding-left: 4px; }
+  .stockadd .lrest .icon { width: 34px; height: 34px; font-size: 14px; }
+  .stockadd .lnone { grid-column: 1 / -1; font-size: 13px; color: var(--ep-secondary-text); }
+  .stockadd .sadd { align-self: flex-start; min-height: 36px; }
+  .stockadd .minrow { display: flex; align-items: center; gap: 8px; color: var(--primary-text-color); font-size: 14px; }
+  .stockadd .minrow input { width: 92px; text-align: center; }
+  .stockadd .lfield .hint { line-height: 1.4; }
+  /* the quantity line of a photo / shopping row: Anzahl × Menge je Packung, Einheit | Ort, Datum */
+  .sphoto .pq { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 6px; }
+  .sphoto .pqa { display: grid; grid-template-columns: 54px auto minmax(0, 1fr) minmax(0, 1fr); gap: 6px; align-items: center; min-width: 0; }
+  .sphoto .pqb { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
+  .sphoto .pqb.dated { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .sphoto .pq input, .sphoto .pq select { font-size: 14px; padding-left: 9px; padding-right: 4px; min-width: 0; width: 100%; }
+  .sphoto .pq .pcount { text-align: center; padding-left: 4px; }
+  .sphoto .pq .px { color: var(--ep-secondary-text); font-size: 13px; }
+  .sphoto .pstate { font-size: 12px; line-height: 1.35; color: var(--ep-secondary-text); }
+  .sphoto .pstate.ok { color: var(--ep-green); }
   .meal .ph { font-size: 11.5px; color: var(--ep-secondary-text); margin-top: 2px; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .packhint { display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
   .packhint .phrow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; line-height: 1.35; }
@@ -1231,6 +1342,14 @@ const STYLE = `
     .vrow .vempty { padding: 0 8px; }
     .stockloc > button.slhead, .instock > button.ishead { padding: 10px 12px; }
     .instock .isrow { padding: 6px 8px 6px 12px; }
+    /* 1.8: name, − / + and "leer" in the first line, dates and notes below across the row */
+    .vrow.grp { column-gap: 8px; }
+    .vrow.grp > .qstep, .vrow.grp > .vempty, .vrow.grp.sub > .qstep, .vrow.grp.sub > .vempty { grid-row: 1; }
+    .vrow.grp > .vsub { grid-column: 1 / -1; }
+    .vrow.grp .qstep .qv { min-width: 50px; }
+    .stockrules .srule { padding: 6px 8px 6px 12px; gap: 8px; }
+    .stockrules .rhint { padding: 8px 12px 12px; }
+    .sphoto .pq { grid-template-columns: minmax(0, 1fr); }
   }
   /* suggestions and product rows: picture, store chip */
   .sthumb { flex: none; width: 40px; height: 40px; border-radius: 8px; border: 1px solid var(--ep-divider); background: #fff; color: #212121; display: inline-flex; align-items: center; justify-content: center; overflow: hidden; font-size: 20px; }
@@ -2672,8 +2791,15 @@ class EssensplanerPanel extends HTMLElement {
     }
     // 1.5.1: "Liste | Vorrat" and what the pantry already covers
     const stock = this._data.inventory || { items: [], count: 0 };
-    const viewSeg = `<div class="shoptop"><div class="seg" role="group" aria-label="Ansicht"><button class="${this._shopView === "stock" ? "" : "on"}" data-action="shop-view" data-view="list">🛒 Liste${open.length ? `<span class="n">${open.length}</span>` : ""}</button><button class="${this._shopView === "stock" ? "on" : ""}" data-action="shop-view" data-view="stock">🏠 Vorrat${stock.count ? `<span class="n">${stock.count}</span>` : ""}</button></div></div>`;
+    const stockCount = Array.isArray(stock.groups) ? stock.groups.length : stock.count;
+    const viewSeg = `<div class="shoptop"><div class="seg" role="group" aria-label="Ansicht"><button class="${this._shopView === "stock" ? "" : "on"}" data-action="shop-view" data-view="list">🛒 Liste${open.length ? `<span class="n">${open.length}</span>` : ""}</button><button class="${this._shopView === "stock" ? "on" : ""}" data-action="shop-view" data-view="stock">🏠 Vorrat${stockCount ? `<span class="n">${stockCount}</span>` : ""}</button></div></div>`;
     if (this._shopView === "stock") return `<div class="shopping stockview">${viewSeg}${this._renderStock()}</div>`;
+    // 1.8: ticked-off food into the stock with a choice – waiting things (ask mode) on top,
+    // else a small "prüfen" at the done items
+    const pending = Number(stock.shopping_pending) || 0;
+    const stocking = "shopping_pending" in stock && stock.shopping_stock !== false;
+    const stockIn = stocking && stock.shopping_ask && pending > 0 && done.length ? `<button class="btn primary stockin" data-action="shop-stock">🏠 ${pending === 1 ? "1 gekaufte Sache" : `${pending} gekaufte Sachen`} in den Vorrat einräumen</button>` : "";
+    const stockCheck = stocking && !stockIn && done.length ? `<button class="btn small ghost stockchk" data-action="shop-stock" title="Was abgehakt ist, in den Vorrat einräumen oder wieder herausnehmen">🏠 Abgehakte Sachen im Vorrat prüfen</button>` : "";
     const covered = this._data.shopping_stock || [];
     const coveredHtml = covered.length
       ? `<div class="card instock"><button class="ishead" data-action="instock-toggle" aria-expanded="${this._inStockOpen ? "true" : "false"}">🏠 Im Vorrat vorhanden <span class="meta">${covered.length} ${covered.length === 1 ? "Zutat" : "Zutaten"} ${this._inStockOpen ? "▾" : "▸"}</span></button>${
@@ -2685,6 +2811,7 @@ class EssensplanerPanel extends HTMLElement {
     return `<div class="shopping">
       ${viewSeg}
       ${total ? `<div class="card shopstat"><span class="num">${open.length}</span><span class="meta sdone">offen<br>${done.length} erledigt</span><div class="progress"><div style="width:${pct}%"></div></div><span class="meta spct">${pct}%</span>${priced.length ? `<span class="meta" style="text-align:right"><b style="font-size:16px;color:var(--primary-text-color)">≈ ${eur(sum)}</b><br>${offersUsed ? `🏷️ ${offersUsed} im Angebot · ` : ""}ganze Packungen</span>` : ""}</div>` : ""}
+      ${stockIn}
       ${hint}
       <div class="row addrow">
         <div class="addwrap">
@@ -2707,7 +2834,7 @@ class EssensplanerPanel extends HTMLElement {
       </div>
       ${coveredHtml}
       ${open.length ? listHtml : `<div class="empty"><div class="big">${done.length ? "🎉" : "🛒"}</div>${done.length ? "Alles erledigt!" : "Die Einkaufsliste ist leer."}<br><span class="hint">Plane Mahlzeiten und erstelle die Liste per Knopfdruck – oder sag „Jarvis, erstelle die Einkaufsliste“.</span></div>`}
-      ${done.length ? `<div class="card group"><h3>✅ Erledigt</h3>${done.map(renderItem).join("")}</div>` : ""}
+      ${done.length ? `<div class="card group"><h3>✅ Erledigt${stockCheck}</h3>${done.map(renderItem).join("")}</div>` : ""}
     </div>`;
   }
 
@@ -2789,15 +2916,242 @@ class EssensplanerPanel extends HTMLElement {
     this._toast(`🏠 ${it.name} ist aus dem Vorrat`);
   }
 
-  _stockChip(i) {
+  /** The best-before chip of a stock item, a group or one of its lots; prefix "2×" in front
+   *  (1.8: a group with several dates – then an undated lot says "ohne Datum"). */
+  _stockChip(i, prefix = "") {
     const until = i.best_before ? shortDate(i.best_before) : "";
-    if (i.state === "expired") return `<span class="bdg bad">abgelaufen${until ? ` · ${until}` : ""}</span>`;
-    if (i.state === "urgent") return `<span class="bdg bad">⏳ ${until ? (i.days_left === 0 ? "bis heute" : i.days_left === 1 ? "bis morgen" : `bis ${until}`) : "muss weg"}</span>`;
-    if (i.state === "soon") return `<span class="bdg warn">${until ? `bis ${until}` : "bald verbrauchen"}</span>`;
-    return until ? `<span class="bdg">bis ${until}</span>` : "";
+    const pre = prefix ? `${esc(prefix)} ` : "";
+    if (i.state === "expired") return `<span class="bdg bad">${pre}abgelaufen${until ? ` · ${until}` : ""}</span>`;
+    if (i.state === "urgent") return `<span class="bdg bad">${pre}⏳ ${until ? (i.days_left === 0 ? "bis heute" : i.days_left === 1 ? "bis morgen" : `bis ${until}`) : "muss weg"}</span>`;
+    if (i.state === "soon") return `<span class="bdg warn">${pre}${until ? `bis ${until}` : "bald verbrauchen"}</span>`;
+    if (until) return `<span class="bdg">${pre}bis ${until}</span>`;
+    return prefix ? `<span class="bdg">${pre}ohne Datum</span>` : "";
+  }
+
+  /* ------------------------------------------------------------ the stock as groups (1.8) */
+  /** The stock of a 1.8 backend comes as groups (name, unit, place) of rows with their own
+   *  best-before dates; an older backend sends only items. */
+  _stockGroups() {
+    const groups = this._data?.inventory?.groups;
+    return Array.isArray(groups) ? groups : null;
+  }
+
+  _stockGroupOf(id) {
+    return (this._stockGroups() || []).find((g) => (g.ids || []).includes(id)) || null;
+  }
+
+  /** A stock websocket command: its answer's stock is shown at once (the change event
+   *  follows); errors as a toast (unless quiet) and thrown. Rows and rules are named
+   *  item_id / rule_id – "id" is the websocket message's own id. */
+  async _stockWs(type, msg = {}, { quiet = false, ruleToast = true } = {}) {
+    let res;
+    try {
+      res = await this._hass.callWS({ type: `${DOMAIN}/${type}`, ...msg });
+    } catch (err) {
+      if (!quiet) this._toast(errText(err));
+      throw err;
+    }
+    if (res?.inventory) {
+      const note = this._applyInventory(res.inventory, ruleToast);
+      if (note && !ruleToast) res.ruleNote = note; // the caller's toast says it (_toastStock())
+    }
+    return res;
+  }
+
+  /** A toast of a stock change with what a minimum-stock rule did meanwhile (one toast:
+   *  the next one would replace it at once). */
+  _toastStock(text, res) {
+    const all = [text, res?.ruleNote].filter(Boolean).join(" · ");
+    if (all) this._toast(all);
+  }
+
+  /** Shows a new stock; a minimum-stock rule that just put its article on the shopping
+   *  list says so (a toast, or – ruleToast false – the returned text for the caller's). */
+  _applyInventory(inv, ruleToast = true) {
+    const before = new Map((this._data.inventory?.rules || []).map((r) => [r.id, r]));
+    this._data.inventory = inv;
+    this._renderContent();
+    const listed = (inv.rules || []).filter((r) => r.on_list && before.has(r.id) && !before.get(r.id).on_list);
+    const note = listed.length ? `📌 ${listed.map((r) => r.name).join(", ")}: unter dem Mindestbestand – ${listed.length === 1 ? "steht" : "stehen"} jetzt auf der Einkaufsliste` : "";
+    if (note && ruleToast) this._toast(note);
+    return note;
+  }
+
+  /** − / + of a group: one pack (or one step) taken out or put in. Taps are queued, each one
+   *  asks for the group's rows as they are after the one before. */
+  _stockTake(key, delta) {
+    this._takeChain = (this._takeChain || Promise.resolve())
+      .then(async () => {
+        const g = (this._stockGroups() || []).find((x) => x.key === key);
+        if (!g?.ids?.length) return;
+        const res = await this._stockWs("inventory_take", { item_id: g.ids[0], delta }, { ruleToast: false });
+        this._toastStock(res?.removed ? `🏠 ${g.name} ist aufgebraucht und aus dem Vorrat` : "", res);
+      })
+      .catch(() => {});
+    return this._takeChain;
+  }
+
+  /** "leer": the whole group (every date) out of the stock. */
+  async _stockEmptyGroup(g) {
+    const res = await this._stockWs("inventory_remove", { ids: g.ids }, { ruleToast: false });
+    this._toastStock(`🏠 ${g.name} ist aus dem Vorrat`, res);
+  }
+
+  /** The dates of a group: "bis Sa 12.12." – with several dates "2× bis 12.12." "1× bis 3.1."
+   *  and "+N weitere Daten". */
+  _stockLotsHtml(g) {
+    const lots = (g.lots || []).filter((l) => Number(l.amount) > 0);
+    if (lots.length <= 1) return this._stockChip(g);
+    const label = (l) => (g.pack ? (l.count >= 1 ? `${num(l.count)}×` : "Rest") : l.amount_text || "");
+    const shown = lots.slice(0, 2).map((l) => this._stockChip(l, label(l)));
+    if (lots.length > 2) shown.push(`<span class="vmore">+${lots.length - 2} ${lots.length - 2 === 1 ? "weiteres Datum" : "weitere Daten"}</span>`);
+    return shown.join("");
+  }
+
+  _ruleBadge(rule) {
+    const min = rule.pack ? num(rule.minimum) : rule.minimum_text || num(rule.minimum);
+    return `<span class="bdg rule ${rule.missing ? "warn" : ""}" title="Mindestbestand: ${esc(rule.minimum_text || min)}">📌 min. ${esc(min)}</span>`;
   }
 
   _renderStock() {
+    if (this._stockGroups()) return this._renderStockGroups();
+    return this._renderStockItems();
+  }
+
+  /** 1.8: the stock as groups, "📌 Immer da haben" on top. */
+  _renderStockGroups() {
+    const inv = this._data.inventory || {};
+    const all = inv.groups || [];
+    if (!all.length) this._stockQuery = ""; // no search bar to clear it with
+    const q = fold(this._stockQuery.trim());
+    const rules = this._stockRulesHtml(inv.rules || [], q);
+    const add = `<button class="btn" data-action="stock-photo" title="Vorrat per Foto erfassen">📷 Foto</button><button class="btn primary" data-action="stock-add">＋ Vorrat</button>`;
+    if (!all.length) {
+      return `${rules}<div class="empty"><div class="big">🏠</div>Noch nichts im Vorrat.<br><span class="hint">Abgehakte Einkäufe landen hier von selbst – oder trag ein, was du da hast, auch per Foto vom Regal. Der Plan nutzt es zuerst, und die Einkaufsliste kauft es nicht doppelt.</span><div class="row" style="margin-top:16px;justify-content:center">${add}</div></div>`;
+    }
+    const shown = q ? all.filter((g) => fold(`${g.name} ${g.note || ""} ${g.product?.title || ""}`).includes(q)) : all;
+    const row = (g) => {
+      const title = g.product?.title && !fold(g.product.title).includes(fold(g.name)) ? g.product.title : "";
+      const rest = g.pack && g.rest > 0 && g.rest_text ? `<span class="vrest">angebrochen${g.count >= 1 ? `: ${esc(g.rest_text)}` : ""}</span>` : "";
+      const sub = [this._stockLotsHtml(g), rest, title ? `<span>${esc(title)}</span>` : "", g.note ? `<span>${esc(g.note)}</span>` : "", g.rule ? this._ruleBadge(g.rule) : ""].filter(Boolean).join("");
+      const id = esc(g.ids[0]);
+      const key = esc(g.key);
+      const name = esc(g.name);
+      const one = g.pack ? "eine Packung" : "etwas";
+      return `<div class="vrow grp${sub ? " sub" : ""}">
+        <button class="vtxt" data-action="stock-edit" data-id="${id}" title="Bearbeiten"><div class="vname">${name}</div></button>
+        <span class="qstep" role="group" aria-label="Menge ${name}"><button class="qb" data-action="stock-take" data-key="${key}" data-delta="-1" title="${g.pack ? "Eine Packung genommen" : "Weniger"}" aria-label="${one} weniger: ${name}">−</button><button class="qv" data-action="stock-edit" data-id="${id}" title="Menge ändern">${esc(g.qty_text || g.amount_text || "")}</button><button class="qb" data-action="stock-take" data-key="${key}" data-delta="1" title="${g.pack ? "Eine Packung dazu" : "Mehr"}" aria-label="${one} mehr: ${name}">+</button></span>
+        <button class="vempty" data-action="stock-empty-group" data-key="${key}" title="Aufgebraucht – alles aus dem Vorrat nehmen">leer</button>
+        ${sub ? `<div class="vsub" data-action="stock-edit" data-id="${id}">${sub}</div>` : ""}
+      </div>`;
+    };
+    const cards = (inv.locations || [])
+      .map((loc) => ({ loc, list: shown.filter((g) => g.location === loc.id) }))
+      .filter((c) => c.list.length)
+      .map(({ loc, list }) => {
+        const closed = !q && this._stockClosed.has(loc.id);
+        const soon = list.filter((g) => g.state && g.state !== "ok").length;
+        return `<div class="card stockloc ${closed ? "closed" : ""}"><button class="slhead" data-action="stock-toggle" data-loc="${esc(loc.id)}" aria-expanded="${closed ? "false" : "true"}">${loc.emoji} ${esc(loc.label)} <span class="meta">${list.length}</span>${soon ? `<span class="bdg warn">⏳ ${soon}</span>` : ""}<span class="car">▾</span></button>${closed ? "" : list.map(row).join("")}</div>`;
+      })
+      .join("");
+    const soon = all.filter((g) => g.state && g.state !== "ok").length;
+    return `<div class="stockbar"><input type="search" placeholder="Im Vorrat suchen …" aria-label="Im Vorrat suchen" data-input="stockq" data-focuskey="stockq" value="${esc(this._stockQuery)}" autocomplete="off">${add}</div>
+      ${rules}
+      ${soon ? `<div class="hint" style="margin-bottom:10px">⏳ ${soon === 1 ? "1 Sache muss" : `${soon} Sachen müssen`} bald weg – der Plan schlägt Rezepte dafür zuerst vor.</div>` : ""}
+      ${cards || `<div class="empty" style="padding:28px 16px">Nichts gefunden für „${esc(this._stockQuery.trim())}“.</div>`}`;
+  }
+
+  /** "📌 Immer da haben": the minimum-stock rules – what is missing always shown (also with
+   *  nothing left in the stock), the others when opened. */
+  _stockRulesHtml(rules, q) {
+    const list = q ? rules.filter((r) => fold(r.name).includes(q)) : rules;
+    if (!list.length) return "";
+    const missing = list.filter((r) => r.missing);
+    const open = this._rulesOpen || Boolean(q);
+    const rows = open ? [...missing, ...list.filter((r) => !r.missing)] : missing;
+    const row = (r) => {
+      const have = Number(r.have) > 0 ? r.have_text || "" : "nichts";
+      const state = r.missing
+        ? r.on_list
+          ? `<span class="bdg ok">🛒 auf der Liste</span>`
+          : `<button class="btn small primary" data-action="rule-shop" data-id="${esc(r.id)}" title="Jetzt auf die Einkaufsliste setzen">🛒 auf die Liste</button>`
+        : `<span class="bdg ok">✓ genug da</span>`;
+      return `<div class="srule ${r.missing ? "miss" : ""}"><button class="vtxt" data-action="rule-edit" data-id="${esc(r.id)}" title="Mindestbestand ändern"><span class="vname">${esc(r.name)}</span><span class="vsub"><span>min. ${esc(r.minimum_text || num(r.minimum))}</span><span>·</span><span>da: ${esc(have)}</span></span></button>${state}</div>`;
+    };
+    const badge = missing.length ? `<span class="bdg warn">${missing.length} ${missing.length === 1 ? "fehlt" : "fehlen"}</span>` : `<span class="bdg ok">alles da</span>`;
+    return `<div class="card stockloc stockrules ${open ? "" : "closed"}"><button class="slhead" data-action="rules-toggle" aria-expanded="${open ? "true" : "false"}">📌 Immer da haben <span class="meta">${list.length}</span>${badge}<span class="car">▾</span></button>${rows.map(row).join("")}${
+      open ? `<div class="rhint hint">Fällt der Vorrat unter den Mindestbestand, kommt es automatisch auf die Einkaufsliste. Neue Regel: einen Eintrag im Vorrat öffnen (oder ＋ Vorrat) → 📌 Mindestbestand.</div>` : ""
+    }</div>`;
+  }
+
+  /** A rule's minimum (0 / empty removes it), "🛒 Jetzt auf die Liste". */
+  _openRule(id) {
+    const rule = (this._data.inventory?.rules || []).find((r) => r.id === id);
+    if (!rule) return;
+    const unit = rule.pack ? `Packungen${rule.pack_text ? ` à ${rule.pack_text}` : ""}` : rule.unit ? STOCK_PLURAL[rule.unit] || rule.unit : "Stück";
+    const have = Number(rule.have) > 0 ? rule.have_text || "" : "nichts";
+    const body = `<div class="stockadd" style="display:flex;flex-direction:column;gap:12px">
+      <div class="hint">Im Vorrat: <b>${esc(have)}</b>${rule.on_list ? " · 🛒 steht auf der Einkaufsliste" : ""}</div>
+      <div class="lfield"><label for="rmin">📌 Mindestbestand</label><div class="minrow"><input id="rmin" class="rmin" inputmode="decimal" value="${esc(numIn(rule.minimum))}" autocomplete="off"><span>${esc(unit)}</span></div><div class="hint">Fällt der Vorrat darunter, kommt es automatisch auf die Einkaufsliste. 0 oder leer löscht die Regel.</div></div>
+      ${rule.on_list ? "" : `<div><button class="btn small rshop">🛒 Jetzt auf die Liste</button></div>`}
+      <div class="ferr" hidden></div>
+    </div>`;
+    const footer = `<button class="btn danger rdel" title="Regel löschen">🗑 Löschen</button><span class="spacer"></span><button class="btn" data-close>Abbrechen</button><button class="btn primary rsave">Speichern</button>`;
+    this._showModal(`📌 ${rule.name}`, body, footer, (root) => {
+      const input = root.querySelector(".rmin");
+      const err = root.querySelector(".ferr");
+      const fail = (e) => {
+        err.textContent = errText(e);
+        err.hidden = false;
+      };
+      const remove = async () => {
+        try {
+          await this._stockWs("inventory_rule_remove", { rule_id: rule.id }, { quiet: true });
+        } catch (e) {
+          return fail(e);
+        }
+        this._closeModal();
+        this._toast(`📌 ${rule.name}: Mindestbestand gelöscht`);
+      };
+      const save = async () => {
+        const text = input.value.trim();
+        const minimum = text ? parseNum(text) : 0;
+        if (!Number.isFinite(minimum) || minimum < 0) return fail("Der Mindestbestand ist keine Zahl.");
+        if (!minimum) return remove();
+        try {
+          const res = await this._stockWs("inventory_rule_set", { rule_id: rule.id, minimum }, { quiet: true, ruleToast: false });
+          this._closeModal();
+          this._toastStock(`📌 ${rule.name}: mindestens ${res?.rule?.minimum_text || `${num(minimum)} ${unit}`}`, res);
+        } catch (e) {
+          fail(e);
+        }
+      };
+      root.querySelector(".rsave").addEventListener("click", save);
+      input.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") save();
+      });
+      root.querySelector(".rdel").addEventListener("click", remove);
+      root.querySelector(".rshop")?.addEventListener("click", async () => {
+        try {
+          await this._ruleShop(rule.id, true);
+        } catch (e) {
+          return fail(e);
+        }
+        this._closeModal();
+      });
+    });
+  }
+
+  /** Puts a rule's article on the shopping list now. */
+  async _ruleShop(id, quiet = false) {
+    const rule = (this._data.inventory?.rules || []).find((r) => r.id === id);
+    const res = await this._stockWs("inventory_rule_shop", { rule_id: id }, { quiet, ruleToast: false });
+    this._toast(`🛒 ${res?.item?.summary || rule?.name || "Artikel"} steht jetzt auf der Einkaufsliste`);
+    return res;
+  }
+
+  /** Item-based stock of a backend before 1.8 (no groups). */
+  _renderStockItems() {
     const inv = this._data.inventory || {};
     const items = inv.items || [];
     const add = `<button class="btn" data-action="stock-photo" title="Vorrat per Foto erfassen">📷 Foto</button><button class="btn primary" data-action="stock-add">＋ Vorrat</button>`;
@@ -2829,8 +3183,36 @@ class EssensplanerPanel extends HTMLElement {
       ${groups || `<div class="empty" style="padding:28px 16px">Nichts gefunden für „${esc(this._stockQuery.trim())}“.</div>`}`;
   }
 
-  /** "＋ Vorrat" (id null) or one stock item: what, how much, where, good until. */
+  /** "＋ Vorrat" (id null) or the group of a stock row (1.8; an older backend: the item). */
   _openStockItem(id) {
+    if (!this._stockGroups()) return this._openStockItemOld(id);
+    const g = id ? this._stockGroupOf(id) : null;
+    if (id && !g) return;
+    this._openStockGroup(g);
+  }
+
+  /** The article suggestions of the stock dialogs: up to 4 hits of the product database and
+   *  the price lists for what was typed ([] when it is too short, null when the search
+   *  failed – the box then stays as it is). */
+  async _stockArticleHits(text) {
+    const query = (splitQuantity(text).query || "").trim();
+    if (query.length < 2) return [];
+    let res;
+    try {
+      res = await this._hass.callWS({ type: `${DOMAIN}/article_search`, query, live: false, scope: "all" });
+    } catch (e) {
+      return null;
+    }
+    const seen = new Set();
+    return (res?.results || []).filter((r) => r.title && !seen.has(fold(r.title)) && seen.add(fold(r.title))).slice(0, 4);
+  }
+
+  _stockHitsHtml(hits) {
+    return hits.map((r, i) => `<button type="button" role="option" data-hit="${i}"><span class="sthumb">${this._img(r.image, r.source === "product" ? "📦" : "🛒")}</span><span>${esc(r.title)}</span>${r.pack ? `<span class="meta">${esc(r.pack)}</span>` : ""}</button>`).join("");
+  }
+
+  /** Before 1.8: one stock item – what, how much, where, good until. */
+  _openStockItemOld(id) {
     const it = id ? (this._data.inventory?.items || []).find((x) => x.id === id) : null;
     if (id && !it) return;
     const locations = this._data.inventory?.locations || [];
@@ -2868,22 +3250,10 @@ class EssensplanerPanel extends HTMLElement {
       let seq = 0;
       let timer = null;
       const suggest = async () => {
-        const { query } = splitQuantity(name.value);
         const mine = ++seq;
-        if (!box || (query || "").trim().length < 2) {
-          if (box) box.innerHTML = "";
-          return;
-        }
-        let res;
-        try {
-          res = await this._hass.callWS({ type: `${DOMAIN}/article_search`, query: query.trim(), live: false, scope: "all" });
-        } catch (e) {
-          return;
-        }
-        if (mine !== seq || !box.isConnected) return;
-        const seen = new Set();
-        const hits = (res?.results || []).filter((r) => r.title && !seen.has(fold(r.title)) && seen.add(fold(r.title))).slice(0, 4);
-        box.innerHTML = hits.map((r, i) => `<button type="button" role="option" data-hit="${i}"><span class="sthumb">${this._img(r.image, r.source === "product" ? "📦" : "🛒")}</span><span>${esc(r.title)}</span>${r.pack ? `<span class="meta">${esc(r.pack)}</span>` : ""}</button>`).join("");
+        const hits = box ? await this._stockArticleHits(name.value) : null;
+        if (!hits || mine !== seq || !box.isConnected) return;
+        box.innerHTML = this._stockHitsHtml(hits);
         box._hits = hits;
       };
       if (box) {
@@ -2946,6 +3316,335 @@ class EssensplanerPanel extends HTMLElement {
     });
   }
 
+  /** 1.8: "＋ Vorrat" (g null) or one group of the stock – what, how much is in one pack
+   *  (Menge je Packung, Einheit), the packs by best-before date (an opened pack's rest is
+   *  kept), where, a note and the minimum stock; saved with inventory_save_group. */
+  _openStockGroup(g) {
+    const locations = this._data.inventory?.locations || [];
+    const units = [...STOCK_UNITS];
+    if (g && !units.includes(g.unit)) units.push(g.unit);
+    const base = g ? g.unit || "" : ""; // the unit of the rows: rests are in it
+    const src = g ? (g.lots?.length ? g.lots : [{ id: g.ids?.[0], amount: g.amount, best_before: g.best_before }]) : [];
+    // a weight without a pack: its lots are plain amounts – no packs made up from one of
+    // them – until a Menge je Packung is typed
+    const plain = Boolean(g && !(g.pack > 0) && STOCK_WEIGHT[g.unit]);
+    let pack = "";
+    let lots;
+    if (g?.pack > 0) {
+      pack = g.pack;
+      // every lot (each row keeps its id) in the group's pack: a row of another pack is
+      // its amount in these packs and an opened rest
+      lots = src.map((l) => {
+        const amount = Number(l.amount) || 0;
+        const count = Math.floor(amount / g.pack + 1e-6);
+        const rest = amount - count * g.pack;
+        return { id: l.id || null, count, rest: rest > 1e-6 ? rest : 0, best: l.best_before || "" };
+      });
+    } else if (g) {
+      if (!plain) pack = 1;
+      lots = src.map((l) => ({ id: l.id || null, count: Number(l.amount) || 0, rest: 0, best: l.best_before || "" }));
+    } else lots = [{ id: null, count: 1, rest: 0, best: "" }];
+    const st = {
+      unit: g ? g.unit || "" : "",
+      lots: lots.map((l) => ({ ...l, count: numIn(l.count) })),
+      location: g ? g.location : "",
+      product: g?.product?.id || null,
+      touched: Boolean(g),
+      busy: false,
+      plain,
+      minTouched: false,
+    };
+    // the minimum as the dialog asks for it: in packs when Menge je Packung counts, else in
+    // the unit – what the rule needs (minimum × its own pack) in that basis
+    const rule0 = g?.rule;
+    const packs0 = !plain && pack > 0 && (Boolean(STOCK_WEIGHT[g?.unit || ""]) || Math.abs(pack - 1) > 1e-9);
+    const basis0 = stockBasis(g?.unit, packs0, Number(pack) || 1);
+    const minimum0 = rule0 ? numIn((Number(rule0.minimum) * (Number(rule0.pack) || 1)) / basis0.size) : "";
+    const locChips = () =>
+      [g ? null : { id: "", label: "Automatisch", emoji: "✨" }, ...locations]
+        .filter(Boolean)
+        .map((l) => `<button type="button" class="chip ${st.location === l.id ? "active" : ""}" data-loc="${esc(l.id)}" aria-pressed="${st.location === l.id}">${l.emoji} ${esc(l.label)}</button>`)
+        .join("");
+    const body = `<div class="stockadd" style="display:flex;flex-direction:column;gap:12px">
+      <div><label class="field">Was?<input class="sname" value="${esc(g?.name || "")}" placeholder="z. B. „Spätzle“ oder „2 Dosen Tomaten“" autocomplete="off" autocapitalize="sentences" enterkeyhint="done"></label>${g ? "" : '<div class="sgst" role="listbox"></div>'}</div>
+      <div class="amt">
+        <label class="field">Menge je Packung<input class="spack" inputmode="decimal" value="${esc(numIn(pack))}" placeholder="${g ? (plain ? "keine" : "") : "z. B. 400"}" autocomplete="off"></label>
+        <label class="field">Einheit<select class="sunit">${units.map((u) => `<option value="${esc(u)}" ${st.unit === u ? "selected" : ""}>${u ? esc(u) : "Stück"}</option>`).join("")}</select></label>
+      </div>
+      <div class="stot hint" aria-live="polite"></div>
+      <div class="lfield"><span class="lhead"></span><div class="lotgrid"></div><button type="button" class="btn small sadd"></button></div>
+      <div class="lfield"><span>Wo liegt es?</span><div class="locs" role="group" aria-label="Wo liegt es?">${locChips()}</div></div>
+      <label class="field"><span>Notiz (optional)</span><input class="snote" value="${esc(g?.note || "")}" maxlength="120" autocomplete="off"></label>
+      <div class="lfield"><label for="smin">📌 Mindestbestand (optional)</label><div class="minrow"><input id="smin" class="smin" inputmode="decimal" value="${esc(minimum0)}" placeholder="–" autocomplete="off"><span class="munit"></span></div><div class="hint">Fällt der Vorrat darunter, kommt es automatisch auf die Einkaufsliste.</div></div>
+      <div class="ferr" hidden></div>
+    </div>`;
+    const footer = `${g ? '<button class="btn danger sdel">🗑 Entfernen</button>' : ""}<span class="spacer"></span><button class="btn" data-close>Abbrechen</button><button class="btn primary ssave">${g ? "Speichern" : "＋ In den Vorrat"}</button>`;
+    this._showModal(g ? `🏠 ${g.name}` : "🏠 In den Vorrat", body, footer, (root) => {
+      const name = root.querySelector(".sname");
+      const packIn = root.querySelector(".spack");
+      const unitIn = root.querySelector(".sunit");
+      const grid = root.querySelector(".lotgrid");
+      const err = root.querySelector(".ferr");
+      const box = root.querySelector(".sgst");
+      const fail = (text, focus) => {
+        err.textContent = text;
+        err.hidden = false;
+        if (focus) focus.focus();
+      };
+      const weight = () => Boolean(STOCK_WEIGHT[st.unit]);
+      // Menge je Packung as a number (empty: 1 for counted things, none for a weight; plain
+      // amounts: 1 of the unit)
+      const packOf = () => {
+        if (st.plain) return 1;
+        const text = packIn.value.trim();
+        if (!text) return weight() ? NaN : 1;
+        return parseNum(text);
+      };
+      // a pack is stored for a weight / volume, else only when it is not 1
+      const packed = () => {
+        if (st.plain) return false;
+        const p = packOf();
+        return p > 0 && (weight() || Math.abs(p - 1) > 1e-9);
+      };
+      // plain amounts with a Menge je Packung typed now: packs and an opened rest
+      const unplain = () => {
+        const p = parseNum(packIn.value.trim());
+        if (!st.plain || !packIn.value.trim() || !(p > 0)) return;
+        st.plain = false;
+        const to = STOCK_WEIGHT[st.unit];
+        const from = STOCK_WEIGHT[base];
+        for (const lot of st.lots) {
+          const a = parseNum(lot.count);
+          const amount = Number.isFinite(a) && a > 0 ? a : 0;
+          const count = Math.floor(amount / p + 1e-6);
+          const rest = amount - count * p; // in the chosen unit; kept in the rows' unit
+          lot.count = numIn(count);
+          lot.rest = rest > 1e-6 ? (st.unit === base ? rest : to && from && to[0] === from[0] ? (rest * to[1]) / from[1] : 0) : 0;
+        }
+        drawLots();
+      };
+      // the rest of an opened pack (kept) in the chosen unit; 0 when the unit does not fit
+      const extraOf = (lot) => {
+        if (!(lot.rest > 0)) return 0;
+        if (st.unit === base) return lot.rest;
+        const to = STOCK_WEIGHT[st.unit];
+        const from = STOCK_WEIGHT[base];
+        if (to && from && from[0] === to[0]) return (lot.rest * from[1]) / to[1];
+        return 0;
+      };
+      const restText = (lot) => stockAmountText(lot.rest, base);
+      const drawLots = () => {
+        const p = packOf();
+        const packLabel = packed() ? stockAmountText(p, st.unit) : "";
+        const amounts = st.plain && weight();
+        root.querySelector(".lhead").textContent = packed() ? `Packungen à ${packLabel}` : amounts ? "Wie viel?" : "Wie viele?";
+        const head = st.lots.length ? `<span class="lh">${packed() ? "Anzahl" : amounts ? `Menge (${esc(st.unit)})` : st.unit ? `Anzahl (${esc(STOCK_PLURAL[st.unit] || st.unit)})` : "Anzahl"}</span><span class="lh">Haltbar bis (optional)</span><span></span>` : "";
+        const lines = st.lots
+          .map((lot, i) => {
+            const extra = extraOf(lot);
+            return `<input class="lcount" data-i="${i}" inputmode="decimal" value="${esc(lot.count)}" aria-label="Anzahl${st.lots.length > 1 ? ` (Zeile ${i + 1})` : ""}" autocomplete="off">
+              <input type="date" class="lbest" data-i="${i}" value="${esc(lot.best)}" aria-label="Haltbar bis${st.lots.length > 1 ? ` (Zeile ${i + 1})` : ""}">
+              <button type="button" class="icon ldel" data-i="${i}" title="Zeile entfernen" aria-label="Zeile ${i + 1} entfernen">✕</button>
+              ${extra > 0 ? `<span class="lrest">+ ${esc(restText(lot))} angebrochen<button type="button" class="icon lrestx" data-i="${i}" title="Angebrochene Packung ist weg" aria-label="Angebrochene ${esc(restText(lot))} entfernen">✕</button></span>` : ""}`;
+          })
+          .join("");
+        grid.innerHTML = head + (lines || `<span class="lnone">Nichts mehr da.${g?.rule || root.querySelector(".smin").value.trim() ? " Der Mindestbestand bleibt." : ""}</span>`);
+        root.querySelector(".sadd").textContent = st.lots.length ? "＋ weiteres Datum" : "＋ Packung";
+        drawTotal();
+      };
+      const drawTotal = () => {
+        const p = packOf();
+        let sum = 0;
+        for (const lot of st.lots) {
+          const c = parseNum(lot.count);
+          if (Number.isFinite(c) && c > 0 && p > 0) sum += c * p;
+          sum += extraOf(lot);
+        }
+        root.querySelector(".stot").textContent = sum > 0 && p > 0 ? `= ${stockAmountText(sum, st.unit)} insgesamt` : "";
+        root.querySelector(".munit").textContent = packed() ? "Packungen" : st.unit ? STOCK_PLURAL[st.unit] || st.unit : "Stück";
+        // an untouched minimum follows another pack or unit: shown as it will be saved
+        const now = basisNow();
+        if (rule0 && !st.minTouched && minimum0 && now.size > 0) root.querySelector(".smin").value = numIn(stockMinIn(parseNum(minimum0), basis0, now));
+      };
+      const basisNow = () => stockBasis(st.unit, packed(), packOf());
+      drawLots();
+      const touch = () => (st.touched = true);
+      packIn.addEventListener("input", () => {
+        touch();
+        drawLots();
+      });
+      packIn.addEventListener("change", unplain);
+      root.querySelector(".smin").addEventListener("input", () => (st.minTouched = true));
+      unitIn.addEventListener("change", () => {
+        touch();
+        const from = STOCK_WEIGHT[st.unit];
+        const to = STOCK_WEIGHT[unitIn.value];
+        if (st.plain && from && to && from[0] === to[0]) {
+          // plain amounts: the same amount in the other unit (1000 g → 1 kg)
+          for (const lot of st.lots) {
+            const a = parseNum(lot.count);
+            if (Number.isFinite(a)) lot.count = numIn((a * from[1]) / to[1]);
+          }
+        }
+        st.unit = unitIn.value;
+        drawLots();
+      });
+      grid.addEventListener("input", (ev) => {
+        const i = Number(ev.target.dataset.i);
+        const lot = st.lots[i];
+        if (!lot) return;
+        if (ev.target.classList.contains("lcount")) {
+          touch();
+          lot.count = ev.target.value;
+          drawTotal();
+        } else if (ev.target.classList.contains("lbest")) lot.best = ev.target.value;
+      });
+      grid.addEventListener("click", (ev) => {
+        const del = ev.target.closest(".ldel");
+        const restX = ev.target.closest(".lrestx");
+        if (del) st.lots.splice(Number(del.dataset.i), 1);
+        else if (restX) st.lots[Number(restX.dataset.i)].rest = 0;
+        else return;
+        touch();
+        drawLots();
+      });
+      root.querySelector(".sadd").addEventListener("click", () => {
+        st.lots.push({ id: null, count: "1", rest: 0, best: "" });
+        touch();
+        drawLots();
+        const inputs = grid.querySelectorAll(".lbest");
+        inputs[inputs.length - 1]?.focus();
+      });
+      root.querySelector(".locs").addEventListener("click", (ev) => {
+        const chip = ev.target.closest("[data-loc]");
+        if (!chip) return;
+        st.location = chip.dataset.loc;
+        root.querySelector(".locs").innerHTML = locChips();
+      });
+      // a unit the select does not offer yet ("Tüte" of "2 Beutel Reis")
+      const unitTo = (u) => {
+        if (![...unitIn.options].some((o) => o.value === u)) unitIn.add(new Option(u || "Stück", u));
+        st.unit = u;
+        unitIn.value = u;
+      };
+      // a new item: "2 Dosen Tomaten" / "2 x 400 g Spätzle" fills Anzahl, Menge and Einheit
+      const fill = (qty) => {
+        if (!qty || st.touched) return false;
+        unitTo(qty.unit);
+        packIn.value = numIn(qty.pack);
+        if (st.lots.length) st.lots[0].count = numIn(qty.count);
+        drawLots();
+        return true;
+      };
+      if (!g) {
+        name.addEventListener("change", () => {
+          const qty = stockQty(name.value);
+          if (qty && fill(qty)) name.value = qty.name;
+        });
+      }
+      // articles of the product database and the price lists as suggestions – free text works too
+      let seq = 0;
+      let timer = null;
+      const suggest = async () => {
+        const mine = ++seq;
+        const hits = box ? await this._stockArticleHits(name.value) : null;
+        if (!hits || mine !== seq || !box.isConnected) return;
+        box.innerHTML = this._stockHitsHtml(hits);
+        box._hits = hits;
+      };
+      if (box) {
+        name.addEventListener("input", () => {
+          st.product = null;
+          clearTimeout(timer);
+          timer = setTimeout(suggest, 250);
+        });
+        box.addEventListener("click", (ev) => {
+          const hit = box._hits?.[Number(ev.target.closest("[data-hit]")?.dataset.hit)];
+          if (!hit) return;
+          const typed = stockQty(name.value);
+          st.product = hit.product_id && hit.source === "product" ? hit.product_id : null;
+          name.value = (splitQuantity(hit.title).query || hit.title).trim();
+          // what was typed in front ("2 Dosen") – else the article's pack ("400 g")
+          if (!fill(typed) && !packIn.value.trim()) {
+            const p = hit.pack ? stockQtyOf(hit.pack) : null;
+            if (p && !st.touched) {
+              unitTo(p.unit);
+              packIn.value = numIn(p.pack);
+              if (st.lots.length && p.count !== 1 && !STOCK_WEIGHT[p.unit]) st.lots[0].count = numIn(p.count);
+              drawLots();
+            }
+          }
+          seq += 1;
+          box.innerHTML = "";
+        });
+      }
+      const save = async () => {
+        if (st.busy) return;
+        err.hidden = true;
+        unplain();
+        const typed = !g ? stockQty(name.value) : null;
+        if (typed && fill(typed)) name.value = typed.name;
+        const text = name.value.trim();
+        if (!text) return fail("Bitte eintragen, was im Vorrat liegt.", name);
+        const p = packOf();
+        if (packIn.value.trim() && !(p > 0)) return fail("Die Menge je Packung ist keine Zahl.", packIn);
+        if (!(p > 0)) return fail(`Wie viel ist in einer Packung? Bitte die Menge je Packung eintragen (z. B. 400 ${st.unit}).`, packIn);
+        const pack = packed() ? p : null;
+        const out = [];
+        for (const lot of st.lots) {
+          const countText = String(lot.count ?? "").trim();
+          const c = countText ? parseNum(countText) : 0;
+          if (!Number.isFinite(c) || c < 0) return fail("Die Anzahl ist keine Zahl.", grid.querySelector(`.lcount[data-i="${st.lots.indexOf(lot)}"]`));
+          const extra = extraOf(lot);
+          const amount = Math.round((c * p + extra) * 1000) / 1000;
+          if (amount <= 0) continue;
+          const best = lot.best || null;
+          // the lot's row (its id): a purchase in it stays where unticking finds it
+          const id = lot.id || null;
+          out.push(pack ? { id, count: c, extra: extra > 0 ? Math.round(extra * 1000) / 1000 : null, amount, best_before: best } : { id, count: null, extra: null, amount, best_before: best });
+        }
+        const minInput = root.querySelector(".smin");
+        const minText = minInput.value.trim();
+        const minimum = minText ? parseNum(minText) : null;
+        if (minText && (!Number.isFinite(minimum) || minimum < 0)) return fail("Der Mindestbestand ist keine Zahl.", minInput);
+        if (!out.length) {
+          if (!g && !(minimum > 0)) return fail("Bitte eintragen, wie viele da sind.", grid.querySelector(".lcount") || root.querySelector(".sadd"));
+          if (g && !confirm(`Nichts mehr übrig – „${g.name}“ aus dem Vorrat nehmen?${g.rule || minimum > 0 ? " Der Mindestbestand bleibt." : ""}`)) return;
+        }
+        const msg = { ids: g ? [...g.ids] : [], name: text, unit: st.unit, pack, location: st.location || null, note: root.querySelector(".snote").value.trim(), lots: out };
+        if (st.product) msg.product_id = st.product;
+        // a new minimum – or the shown one in another basis (another pack or unit)
+        if (minText !== minimum0 || (rule0 && !sameBasis(basis0, basisNow()))) msg.minimum = minimum > 0 ? minimum : null;
+        const btn = root.querySelector(".ssave");
+        st.busy = true;
+        btn.disabled = true;
+        let res;
+        try {
+          res = await this._stockWs("inventory_save_group", msg, { quiet: true, ruleToast: false });
+        } catch (e) {
+          st.busy = false;
+          btn.disabled = false;
+          return fail(errText(e));
+        }
+        this._closeModal();
+        const view = res?.group;
+        if (res?.removed || (!view && g)) this._toastStock(`🏠 ${g?.name || text} ist aus dem Vorrat${msg.minimum || g?.rule ? " – der Mindestbestand bleibt" : ""}`, res);
+        else if (!view) this._toastStock(`📌 ${text}: Mindestbestand gespeichert`, res);
+        else if (g) this._toastStock(`🏠 ${view.name} gespeichert`, res);
+        else this._toastStock(`🏠 ${view.qty_text ? `${view.qty_text} ` : ""}${view.name} liegt jetzt im Vorrat${view.location_label ? ` (${view.location_label})` : ""}`, res);
+      };
+      root.querySelector(".ssave").addEventListener("click", save);
+      name.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") save();
+      });
+      root.querySelector(".sdel")?.addEventListener("click", async () => {
+        this._closeModal();
+        await this._stockEmptyGroup(g).catch(() => {});
+      });
+      if (!g && window.innerWidth >= 600) name.focus();
+    });
+  }
+
   /* ------------------------------------------------------------ stock from a photo (1.7.1) */
   /** "📷 Foto" in the stock: a photo of the shelf, the fridge or the shopping → the AI lists
    *  what it sees → the user reviews → the stock. Only the photo is sent to the AI task and
@@ -2961,31 +3660,27 @@ class EssensplanerPanel extends HTMLElement {
     const ai = this._aiState();
     const touch = window.matchMedia?.("(pointer: coarse)")?.matches;
     const locations = this._data.inventory?.locations || [];
-    const baseUnits = ["", "g", "ml", "Pck.", "Dose", "Glas", "Becher", "Flasche", "Bund"];
     const err = st.error ? `<div class="notice err">${esc(st.error)}</div>` : "";
     let body;
     let footer;
     if (st.items) {
+      // 1.8: Anzahl × Menge je Packung, Einheit, Ort (two lines on a phone)
       const rows = st.items
-        .map((it, i) => {
-          const units = baseUnits.includes(it.unit) ? baseUnits : [...baseUnits, it.unit];
-          return `<div class="prow ${it.on ? "" : "off"}" data-i="${i}">
+        .map(
+          (it, i) => `<div class="prow ${it.on ? "" : "off"}" data-i="${i}">
             <label class="pck"><input type="checkbox" class="pon" ${it.on ? "checked" : ""} aria-label="${esc(it.name)} übernehmen"></label>
             <div class="pmain">
               <input class="pname" value="${esc(it.name)}" aria-label="Name" autocomplete="off">
-              <div class="pline">
-                <input class="pamount" inputmode="decimal" value="${esc(String(it.amount).replace(".", ","))}" aria-label="Menge ${esc(it.name)}">
-                <select class="punit" aria-label="Einheit ${esc(it.name)}">${units.map((u) => `<option value="${esc(u)}" ${it.unit === u ? "selected" : ""}>${u ? esc(u) : "Stück"}</option>`).join("")}</select>
-                <select class="ploc" aria-label="Ort ${esc(it.name)}">${locations.map((l) => `<option value="${esc(l.id)}" ${it.location === l.id ? "selected" : ""}>${esc(l.label)}</option>`).join("")}</select>
-              </div>
+              ${this._qtyFieldsHtml(it, locations, false)}
               ${it.have ? `<div class="phave">🏠 schon im Vorrat: ${esc(it.have)} – angehakt kommt es dazu</div>` : ""}
             </div>
-          </div>`;
-        })
+          </div>`,
+        )
         .join("");
       const on = st.items.filter((i) => i.on).length;
       body = `<div class="sphoto">
         <div class="pbar"><span>${st.items.length === 1 ? "1 Sache erkannt" : `${st.items.length} Sachen erkannt`} – prüfe Namen und Mengen.</span><button class="btn small pall">${on === st.items.length ? "Keine" : "Alle"}</button></div>
+        <div class="hint">Anzahl × Menge je Packung, Einheit · Ort</div>
         ${err}
         <div class="splist">${rows}</div>
       </div>`;
@@ -3034,19 +3729,7 @@ class EssensplanerPanel extends HTMLElement {
           save.textContent = on ? `${on} in den Vorrat` : "Nichts ausgewählt";
           root.querySelector(".pall").textContent = on === st.items.length ? "Keine" : "Alle";
         };
-        root.querySelector(".splist").addEventListener("input", (ev) => {
-          const row = ev.target.closest(".prow");
-          const it = row && st.items[Number(row.dataset.i)];
-          if (!it) return;
-          if (ev.target.classList.contains("pon")) {
-            it.on = ev.target.checked;
-            row.classList.toggle("off", !it.on);
-            sync();
-          } else if (ev.target.classList.contains("pname")) it.name = ev.target.value;
-          else if (ev.target.classList.contains("pamount")) it.amount = ev.target.value;
-          else if (ev.target.classList.contains("punit")) it.unit = ev.target.value;
-          else if (ev.target.classList.contains("ploc")) it.location = ev.target.value;
-        });
+        this._bindQtyRows(root, st.items, sync);
         root.querySelector(".pall").addEventListener("click", () => {
           const all = st.items.every((i) => i.on);
           st.items.forEach((i) => (i.on = !all));
@@ -3086,8 +3769,12 @@ class EssensplanerPanel extends HTMLElement {
       st.busy = "ai";
       if (shown()) this._renderStockPhoto();
       const res = await this._hass.callWS({ type: `${DOMAIN}/inventory_scan`, upload_id: upload.upload_id });
-      // what the stock already holds is not ticked: a shelf photographed twice counts once
-      st.items = (res.items || []).map((i) => ({ ...i, on: !i.have }));
+      // what the stock already holds is not ticked: a shelf photographed twice counts once;
+      // 1.8: Anzahl × Menge je Packung (a weight without a pack is one pack of its amount)
+      st.items = (res.items || []).map((i) => {
+        const split = stockSplit(i);
+        return { ...i, on: !i.have, count: numIn(split.count), pack: numIn(split.pack), had: split.had };
+      });
     } catch (e) {
       st.error = errText(e);
     } finally {
@@ -3100,14 +3787,15 @@ class EssensplanerPanel extends HTMLElement {
     const st = this._stockPhoto;
     if (!st?.items || st.busy) return;
     const items = [];
+    // count and pack only for a 1.8 backend (an older one refuses unknown keys)
+    const withPack = Boolean(this._stockGroups());
     for (const it of st.items.filter((i) => i.on)) {
-      const name = String(it.name || "").trim();
-      const amount = Number(String(it.amount ?? "").trim().replace(",", "."));
-      if (!name || !Number.isFinite(amount) || amount <= 0) {
-        st.error = `Bitte Name und Menge prüfen${name ? ` („${name}“)` : ""} – die Menge muss eine Zahl größer 0 sein.`;
+      const q = this._qtyOut(it, withPack);
+      if (q.error) {
+        st.error = q.error;
         return this._renderStockPhoto();
       }
-      const row = { name, amount, unit: it.unit || "", location: it.location || null };
+      const row = { name: q.name, ...q.fields, unit: it.unit || "", location: it.location || null };
       if (it.best_before) row.best_before = it.best_before;
       items.push(row);
     }
@@ -3138,6 +3826,253 @@ class EssensplanerPanel extends HTMLElement {
       st.error = errText(e);
       this._renderStockPhoto();
     }
+  }
+
+  /* ------------------------------------------------------------ shopping → stock with a choice (1.8) */
+  /** Anzahl, Menge je Packung and Einheit (+ Ort, Haltbar bis) of a photo / shopping row. */
+  _qtyFieldsHtml(it, locations, dated) {
+    const label = esc(it.name || "");
+    const units = STOCK_UNITS.includes(it.unit || "") ? STOCK_UNITS : [...STOCK_UNITS, it.unit];
+    const places = it.location ? locations : [{ id: "", label: "Automatisch" }, ...locations];
+    return `<div class="pq">
+      <span class="pqa"><input class="pcount" inputmode="decimal" value="${esc(it.count)}" aria-label="Anzahl ${label}" title="Anzahl" autocomplete="off"><span class="px">×</span><input class="ppack" inputmode="decimal" value="${esc(it.pack)}" aria-label="Menge je Packung ${label}" title="Menge je Packung" autocomplete="off"><select class="punit" aria-label="Einheit ${label}" title="Einheit">${units.map((u) => `<option value="${esc(u)}" ${(it.unit || "") === u ? "selected" : ""}>${u ? esc(u) : "Stück"}</option>`).join("")}</select></span>
+      <span class="pqb ${dated ? "dated" : ""}"><select class="ploc" aria-label="Ort ${label}" title="Wo liegt es?">${places.map((l) => `<option value="${esc(l.id)}" ${(it.location || "") === l.id ? "selected" : ""}>${esc(l.label)}</option>`).join("")}</select>${dated ? `<input type="date" class="pbest" value="${esc(it.best || "")}" aria-label="Haltbar bis ${label}" title="Haltbar bis (optional)">` : ""}</span>
+    </div>`;
+  }
+
+  /** The typing in the rows of a photo / shopping dialog goes to its list. */
+  _bindQtyRows(root, list, onToggle, onEdit = null) {
+    const fields = { pname: "name", pcount: "count", ppack: "pack", punit: "unit", ploc: "location", pbest: "best" };
+    const listen = (ev) => {
+      const row = ev.target.closest(".prow");
+      const it = row && list[Number(row.dataset.i)];
+      if (!it) return;
+      if (ev.target.classList.contains("pon")) {
+        it.on = ev.target.checked;
+        row.classList.toggle("off", !it.on);
+        onToggle(it, row);
+        return;
+      }
+      const key = Object.keys(fields).find((k) => ev.target.classList.contains(k));
+      if (!key) return;
+      it[fields[key]] = ev.target.value;
+      if (onEdit) onEdit(it, row);
+    };
+    const box = root.querySelector(".splist");
+    box.addEventListener("input", listen);
+    box.addEventListener("change", listen);
+  }
+
+  /** Anzahl × Menge je Packung of a row → {name, fields: {amount} or {count, pack, amount}}
+   *  or {error}. A pack only where it is one: a weight with a pack (or bought several
+   *  times), a counted thing whose Menge is not 1. */
+  _qtyOut(it, withPack = true) {
+    const name = String(it.name || "").trim();
+    const weight = Boolean(STOCK_WEIGHT[it.unit || ""]);
+    const count = String(it.count ?? "").trim() ? parseNum(it.count) : 1;
+    const pack = String(it.pack ?? "").trim() ? parseNum(it.pack) : weight ? NaN : 1;
+    if (!name || !Number.isFinite(count) || count <= 0 || !Number.isFinite(pack) || pack <= 0) {
+      return { error: `Bitte Name und Menge prüfen${name ? ` („${name}“)` : ""} – Anzahl und Menge je Packung müssen Zahlen größer 0 sein.` };
+    }
+    const amount = Math.round(count * pack * 1000) / 1000;
+    const packed = weight ? it.had || Math.abs(count - 1) > 1e-9 : Math.abs(pack - 1) > 1e-9;
+    return { name, fields: withPack && packed ? { count, pack, amount } : { amount } };
+  }
+
+  /** In ask mode (stock_shopping_ask) with bought things not in the stock yet: asks before
+   *  the ticked-off items go – "🏠 Einräumen" first or remove anyway. true: asked (then()
+   *  runs from the question or after "… in den Vorrat"). */
+  _askStockFirst(then) {
+    const inv = this._data.inventory || {};
+    const n = Number(inv.shopping_pending) || 0;
+    if (!inv.shopping_ask || inv.shopping_stock === false || n <= 0) return false;
+    const body = `<div style="font-size:14.5px;line-height:1.45">${n === 1 ? "1 gekaufte Sache ist" : `${n} gekaufte Sachen sind`} noch nicht im Vorrat.</div><div class="hint">Was jetzt von der Liste geht, kommt nicht mehr von selbst in den Vorrat.</div>`;
+    const footer = `<button class="btn ghost sanyway">Ohne Einräumen entfernen</button><span class="spacer"></span><button class="btn" data-close>Abbrechen</button><button class="btn primary sfirst">🏠 Einräumen</button>`;
+    this._showModal("🏠 Vorher in den Vorrat einräumen?", body, footer, (root) => {
+      root.querySelector(".sanyway").addEventListener("click", () => {
+        this._closeModal();
+        Promise.resolve()
+          .then(then)
+          .catch(() => {});
+      });
+      root.querySelector(".sfirst").addEventListener("click", () => this._openShopStock(then));
+    });
+    return true;
+  }
+
+  /** "🏠 In den Vorrat einräumen": the ticked-off food of the shopping list – what is
+   *  ticked goes into the stock (with Anzahl × Menge je Packung, Ort, Haltbar bis), what was
+   *  in already and is unticked comes out again. then(): after saving (e.g. clear done). */
+  _openShopStock(then = null) {
+    const st = (this._shopStock = { busy: "load", error: null, rows: null, ask: false, then });
+    this._renderShopStock();
+    this._hass
+      .callWS({ type: `${DOMAIN}/shopping_stock_review` })
+      .then((res) => {
+            st.ask = Boolean(res?.ask);
+        st.auto = res?.auto !== false; // ticked-off shopping goes into the stock by itself
+        st.rows = (res?.rows || []).map((r) => {
+          const split = stockSplit(r);
+          const row = { uid: r.uid, name: r.name || r.summary || "", summary: r.summary || "", unit: r.unit || "", count: numIn(split.count), pack: numIn(split.pack), had: split.had, location: r.location || "", best: r.best_before || "", stocked: Boolean(r.stocked), skipped: Boolean(r.skipped), usedUp: Boolean(r.used_up) };
+          // used up since it went in (cooked, eaten): only back in when ticked again
+          row.on = !row.usedUp && (row.stocked || !row.skipped);
+          row.start = this._shopStockKey(row);
+          return row;
+        });
+      })
+      .catch((e) => {
+        st.error = errText(e);
+      })
+      .finally(() => {
+        st.busy = null;
+        if (this._shopStock === st && this._modalRoot.querySelector(".sstock")) this._renderShopStock();
+      });
+  }
+
+  _shopStockKey(r) {
+    return JSON.stringify([String(r.name).trim(), r.unit, String(r.count).trim(), String(r.pack).trim(), r.location, r.best]);
+  }
+
+  /** The rows that change something: [{uid, take, …}]. */
+  _shopStockChanges(st) {
+    const out = [];
+    for (const r of st.rows || []) {
+      if (r.on) {
+        if (r.stocked && this._shopStockKey(r) === r.start) continue;
+        const q = this._qtyOut(r);
+        if (q.error) return { error: q.error };
+        // pack null: no pack (else the backend keeps the one it proposed)
+        out.push({ uid: r.uid, take: true, name: q.name, unit: r.unit, location: r.location || null, best_before: r.best || null, pack: null, ...q.fields });
+      } else if (r.stocked || (!r.skipped && !r.usedUp)) out.push({ uid: r.uid, take: false });
+    }
+    return { rows: out };
+  }
+
+  _renderShopStock() {
+    const st = this._shopStock;
+    if (!st) return;
+    const locations = this._data.inventory?.locations || [];
+    const err = st.error ? `<div class="notice err">${esc(st.error)}</div>` : "";
+    let body;
+    let footer = `<button class="btn" data-close>Schließen</button>`;
+    const rows = st.rows || [];
+    const on = rows.filter((r) => r.on).length;
+    // what the button does: new things in, stocked ones out, waiting ones left out, edits
+    const saveLabel = () => {
+      if (st.busy === "save") return "⏳ Speichern …";
+      const count = (test) => rows.filter(test).length;
+      const into = count((r) => r.on && !r.stocked);
+      const out = count((r) => !r.on && r.stocked);
+      const skip = count((r) => !r.on && !r.stocked && !r.skipped && !r.usedUp);
+      if (into) return `${into} in den Vorrat`;
+      if (out) return `${out} herausnehmen`;
+      if (skip) return `${skip} auslassen`;
+      return rows.some((r) => r.on && r.stocked && this._shopStockKey(r) !== r.start) ? "Speichern" : "Fertig";
+    };
+    const state = (r) => (r.usedUp ? `<div class="pstate">${r.on ? "kommt wieder in den Vorrat" : "schon aufgebraucht – nicht mehr im Vorrat"}</div>` : r.stocked ? `<div class="pstate ok">${r.on ? "✓ liegt schon im Vorrat" : "↩ wird wieder aus dem Vorrat genommen"}</div>` : r.skipped ? `<div class="pstate">${r.on ? "kommt jetzt doch in den Vorrat" : "ausgelassen – nicht im Vorrat"}</div>` : "");
+    if (!st.rows) {
+      body = `<div class="sphoto sstock">${st.busy ? `<div class="notice">⏳ Die abgehakten Einkäufe werden geladen …</div>` : ""}${err}</div>`;
+    } else if (!rows.length) {
+      body = `<div class="sphoto sstock">${err}<div class="empty" style="padding:24px 8px">Keine abgehakten Lebensmittel auf der Liste.<br><span class="hint">Hak ab, was du gekauft hast – dann kannst du es hier in den Vorrat einräumen.</span></div></div>`;
+    } else {
+      const list = rows
+        .map(
+          (r, i) => `<div class="prow ${r.on ? "" : "off"}" data-i="${i}">
+            <label class="pck"><input type="checkbox" class="pon" ${r.on ? "checked" : ""} aria-label="${esc(r.name)} in den Vorrat"></label>
+            <div class="pmain">
+              <input class="pname" value="${esc(r.name)}" aria-label="Name" autocomplete="off">
+              ${this._qtyFieldsHtml(r, locations, true)}
+              ${state(r)}
+            </div>
+          </div>`,
+        )
+        .join("");
+      const intro = st.ask ? "Was soll in den Vorrat? Prüfe Anzahl und Menge – Haken raus: bleibt draußen." : st.auto ? "Abgehakte Einkäufe liegen schon im Vorrat (Menge: was davon noch da ist). Haken raus nimmt sie wieder heraus." : "Abgehakte Einkäufe kommen nicht von selbst in den Vorrat. Was angehakt ist, kommt hinein.";
+      body = `<div class="sphoto sstock">
+        <div class="pbar"><span>${intro}</span><button class="btn small pall">${on === rows.length ? "Keine" : "Alle"}</button></div>
+        <div class="hint">Anzahl × Menge je Packung, Einheit · Ort · Haltbar bis (optional)</div>
+        ${err}
+        <div class="splist">${list}</div>
+      </div>`;
+      footer = `<button class="btn" data-close ${st.busy ? "disabled" : ""}>Abbrechen</button><button class="btn primary psave" ${st.busy ? "disabled" : ""}>${saveLabel()}</button>`;
+    }
+    this._showModal(
+      "🏠 In den Vorrat einräumen",
+      body,
+      footer,
+      (root) => {
+        if (!rows.length) return;
+        const sync = () => {
+          root.querySelector(".psave").textContent = saveLabel();
+          root.querySelector(".pall").textContent = rows.every((r) => r.on) ? "Keine" : "Alle";
+        };
+        this._bindQtyRows(
+          root,
+          rows,
+          (r, el) => {
+            const line = el.querySelector(".pstate");
+            if (line) line.outerHTML = state(r);
+            sync();
+          },
+          sync,
+        );
+        root.querySelector(".pall").addEventListener("click", () => {
+          const all = rows.every((r) => r.on);
+          rows.forEach((r) => (r.on = !all));
+          this._renderShopStock();
+        });
+        root.querySelector(".psave").addEventListener("click", () => this._shopStockSave());
+      },
+      {
+        sticky: () => Boolean(st.busy || rows.length),
+        guard: () => this._shopStock !== st || st.busy !== "save",
+      },
+    );
+    const modal = this._modalRoot.querySelector(".modal");
+    if (modal && rows.length) modal.style.width = "min(640px, 100%)";
+  }
+
+  async _shopStockSave() {
+    const st = this._shopStock;
+    if (!st?.rows || st.busy) return;
+    const { rows, error } = this._shopStockChanges(st);
+    if (error) {
+      st.error = error;
+      return this._renderShopStock();
+    }
+    const done = async (toast) => {
+      if (this._shopStock === st) this._shopStock = null;
+      this._closeModal();
+      if (toast) this._toast(toast);
+      if (st.then) await Promise.resolve().then(st.then).catch(() => {});
+    };
+    if (!rows.length) return done("");
+    st.busy = "save";
+    st.error = null;
+    this._renderShopStock();
+    let res;
+    try {
+      res = await this._stockWs("shopping_stock_apply", { rows }, { quiet: true, ruleToast: false });
+    } catch (e) {
+      st.busy = null;
+      st.error = errText(e);
+      return this._renderShopStock();
+    }
+    st.busy = null;
+    const failed = res?.failed || [];
+    const back = rows.filter((x) => !x.take && st.rows.find((r) => r.uid === x.uid)?.stocked).length;
+    const skipped = rows.filter((x) => !x.take).length - back;
+    const n = Number(res?.stocked) || 0;
+    const parts = [n ? `🏠 ${n === 1 ? "1 Sache liegt" : `${n} Sachen liegen`} jetzt im Vorrat` : "", back ? `${back} wieder herausgenommen` : "", skipped ? `${skipped} ausgelassen` : "", res?.ruleNote || ""].filter(Boolean);
+    if (failed.length) {
+      // what did not fit stays in the dialog with its reason
+      const bad = new Set(failed.map((f) => f.uid));
+      st.rows = st.rows.filter((r) => bad.has(r.uid));
+      st.error = `${failed.length === 1 ? "1 Sache wurde" : `${failed.length} Sachen wurden`} nicht eingeräumt: ${failed[0].error || ""}`;
+      if (parts.length) this._toast(parts.join(" · "));
+      return this._renderShopStock();
+    }
+    await done(parts.length ? parts.join(" · ") : "🏠 Gespeichert");
   }
 
   /* ------------------------------------------------------------ article search ("Artikel hinzufügen") */
@@ -3833,13 +4768,44 @@ class EssensplanerPanel extends HTMLElement {
         if (it) await this._stockEmpty(it);
         break;
       }
+      /* 1.8: groups of the stock, minimum-stock rules, shopping → stock with a choice */
+      case "stock-take":
+        await this._stockTake(d.key, Number(d.delta) || -1);
+        break;
+      case "stock-empty-group": {
+        const g = (this._stockGroups() || []).find((x) => x.key === d.key);
+        if (g) await this._stockEmptyGroup(g);
+        break;
+      }
+      case "rules-toggle":
+        this._rulesOpen = !this._rulesOpen;
+        this._renderContent();
+        break;
+      case "rule-edit":
+        this._openRule(d.id);
+        break;
+      case "rule-shop":
+        el.disabled = true;
+        try {
+          await this._ruleShop(d.id);
+        } finally {
+          el.disabled = false;
+        }
+        break;
+      case "shop-stock":
+        this._openShopStock();
+        break;
       case "delete-item":
         await this._todo("remove_item", { item: d.uid });
         break;
       case "clear-all": {
         if (!confirm("Die ganze Einkaufsliste löschen?")) return;
-        const res = await this._service("clear_shopping_list", { mode: "all" }, true);
-        this._toast(`🗑 ${res?.removed || 0} Einträge entfernt`);
+        const clear = async () => {
+          const res = await this._service("clear_shopping_list", { mode: "all" }, true);
+          this._toast(`🗑 ${res?.removed || 0} Einträge entfernt`);
+        };
+        // 1.8: bought things that wait for "🏠 Einräumen" are not lost unasked
+        if (!this._askStockFirst(clear)) await clear();
         break;
       }
       case "offers-when":
@@ -3991,9 +4957,11 @@ class EssensplanerPanel extends HTMLElement {
       case "open-prices":
         this._openPrices();
         break;
-      case "clear-done":
-        await this._todo("remove_completed_items", {});
+      case "clear-done": {
+        const clear = () => this._todo("remove_completed_items", {});
+        if (!this._askStockFirst(clear)) await clear();
         break;
+      }
       /* 1.5: "📦 Artikel" */
       case "pr-store": {
         const pr = this._pr;
@@ -8765,7 +9733,9 @@ class EssensplanerPanel extends HTMLElement {
         text = onOff({ season: "season_aware", cooked: "auto_mark_cooked", voice: "register_intents", sidebar: "show_panel", packs: "whole_packs" }[id]);
         break;
       case "stock":
+        // 1.8: "mit Auswahl" – ticked-off shopping waits for "🏠 Einräumen"
         text = v.stock_from_shopping && v.stock_from_cooking ? "An" : v.stock_from_shopping ? "Nur Einkäufe" : v.stock_from_cooking ? "Nur Gekochtes" : "Aus";
+        if (v.stock_from_shopping && v.stock_shopping_ask) text += ", mit Auswahl";
         break;
       case "drinks":
         text = v.drinks_alcohol ? "Mit Alkohol" : "Nur alkoholfrei";

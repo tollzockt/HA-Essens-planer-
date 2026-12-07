@@ -275,6 +275,12 @@
     "inventory_full": {
       "message": "Der Vorrat ist voll ({count} Einträge) – bitte erst etwas entfernen."
     },
+    "inventory_rules_full": {
+      "message": "Es gibt schon {count} Mindestbestände – bitte erst einen löschen."
+    },
+    "inventory_rule_not_found": {
+      "message": "Diesen Mindestbestand gibt es nicht (mehr)."
+    },
     "meal_not_planned": {
       "message": "Am {date} ist zu dieser Mahlzeit nichts geplant."
     },

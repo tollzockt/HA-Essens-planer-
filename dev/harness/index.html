@@ -114,6 +114,7 @@
        *   (admin=0: the answers of "Sam", the user without admin rights – people, receipts)
        *   &pref.<key>=<value>   a remembered choice of the panel (localStorage essensplaner-<key>)
        *   &now=real             the real clock instead of the day of the dump
+       *   &stockask=0           "Vor dem Einräumen auswählen" off (bought things are in the stock)
        *   &data=<file>          another dump
        * window.harness: {dump, hass, panel, calls, services, unmocked, toasts, fire(change)} */
       const params = new URLSearchParams(location.search);
@@ -203,20 +204,265 @@
         q.text = q.full;
         if (!q.product) item.summary = count > 1 ? `${count} ${q.name}` : q.name;
       };
-      /* the pantry: the fields the backend adds to an item, and the counts of the places */
+      /* the pantry: the fields the backend adds to an item, and the counts of the places.
+       * 1.8: the rows (items, with their pack) are what changes here; the groups, the state of
+       * the minimum-stock rules and the bought things waiting for "🏠 Einräumen" are worked
+       * out again after each change like inventory.py does (groups_view, rules_view,
+       * check_rules, shopping_pending) – the recorded answers of make_dump.py are the model */
       const STOCK_PLACES = { vorratsraum: "Vorratsraum", kuehlschrank: "Kühlschrank", gefrierschrank: "Gefrierschrank", sonstiges: "Sonstiges" };
+      const UNIT_PLURALS = { Dose: "Dosen", Flasche: "Flaschen", Glas: "Gläser" };
+      const BASE_UNITS = { kg: ["g", 1000], l: ["ml", 1000] };
+      const STATES = ["ok", "soon", "urgent", "expired"];
+      const NONFOOD = ["Drogerie & Körperpflege", "Haushalt & Reinigung"];
+      const FRIDGE = ["Milchprodukte & Eier", "Fleisch & Fisch", "Käse & Aufschnitt"];
+      const round3 = (x) => Math.round(x * 1000) / 1000;
+      const toBase = (unit) => BASE_UNITS[unit] || [unit || "", 1];
+      const fmtNumber = (v) => {
+        const x = v >= 100 ? Math.round(v) : v >= 10 ? Math.round(v * 10) / 10 : Math.round(v * 100) / 100;
+        return Number.isInteger(x) ? String(x) : x.toFixed(2).replace(/0+$/, "").replace(/\.$/, "").replace(".", ",");
+      };
+      const nice = (amount, unit) => (unit === "g" || unit === "ml" ? Math.round(amount) : Math.round(amount * 100) / 100);
+      const fmtAmount = (amount, unit) => {
+        let [a, u] = [amount, unit || ""];
+        if (u === "g" && a >= 1000) [a, u] = [a / 1000, "kg"];
+        else if (u === "ml" && a >= 1000) [a, u] = [a / 1000, "l"];
+        return `${fmtNumber(a)} ${a > 1 && UNIT_PLURALS[u] ? UNIT_PLURALS[u] : u}`.trim();
+      };
+      const packTextOf = (pack, unit) => (!pack ? null : unit ? fmtAmount(nice(pack, unit), unit) : `${fmtNumber(pack)} Stück`);
+      const foldName = (text) =>
+        String(text || "")
+          .toLowerCase()
+          .replace(/ä/g, "ae")
+          .replace(/ö/g, "oe")
+          .replace(/ü/g, "ue")
+          .replace(/ß/g, "ss")
+          .normalize("NFKD")
+          .replace(/[̀-ͯ]/g, "")
+          .replace(/[^a-z0-9 ]+/g, " ")
+          .trim()
+          .split(/\s+/)
+          .join(" ");
+      const splitPacks = (amount, pack) => {
+        if (!(pack > 1e-6)) return [null, 0];
+        const count = Math.max(0, Math.floor(amount / pack + 1e-6));
+        const rest = round3(Math.max(0, amount - count * pack));
+        return [count, rest <= 1e-6 ? 0 : rest];
+      };
+      const stepOf = (item) => (!["g", "ml"].includes(item.unit) ? 1 : item.amount <= 250 ? 50 : item.amount <= 1000 ? 100 : 250);
       const stockView = (item) => {
-        const number = String(Math.round(item.amount * 100) / 100).replace(".", ",");
         const days = item.best_before ? Math.round((new Date(item.best_before) - new Date(live().today)) / 86400000) : null;
+        const amountText = fmtAmount(nice(item.amount, item.unit), item.unit);
         return Object.assign(item, {
-          amount_text: item.unit ? `${number} ${item.unit}` : number,
-          text: `${number}${item.unit ? ` ${item.unit}` : ""} ${item.name}`,
+          amount_text: amountText,
+          text: item.unit === "" && Math.abs(item.amount - 1) < 1e-6 ? item.name : `${amountText} ${item.name}`,
           location_label: STOCK_PLACES[item.location] || item.location,
           days_left: days,
-          state: days == null ? "ok" : days < 0 ? "expired" : days <= 3 ? "urgent" : days <= 7 ? "soon" : "ok",
-          step: ["g", "ml"].includes(item.unit) ? (item.amount <= 250 ? 50 : item.amount <= 1000 ? 100 : 250) : 1,
+          // an undated row keeps its recorded state (fresh things count by their age there)
+          state: days == null ? item.state || "ok" : days < 0 ? "expired" : days <= 3 ? "urgent" : days <= 7 ? "soon" : "ok",
+          pack: item.pack || null,
+          pack_text: packTextOf(item.pack, item.unit),
+          step: item.pack || stepOf(item),
         });
       };
+      const groupKey = (item) => `${foldName(item.name)}|${item.unit || ""}|${item.location}`;
+      const useFirst = (a, b) => (a.best_before || "9999").localeCompare(b.best_before || "9999") || String(a.added || "").localeCompare(String(b.added || ""));
+      const ruleMatches = (rule, item) => (item.unit || "") === (rule.unit || "") && (foldName(item.name) === foldName(rule.name) || Boolean(rule.key && item.key === rule.key));
+      const ruleItemOpen = (rule) =>
+        live().shopping.find(
+          (s) => s.status !== "completed" && (s.stock_rule === rule.id || (rule.key && s.key === rule.key) || s.key === foldName(rule.name) || foldName(s.qty?.name || s.name || "") === foldName(rule.name)),
+        );
+      // _short(): what is missing of a rule (less than 1 g / ml is enough)
+      const ruleShort = (rule, have) => {
+        const missing = rule.minimum * (rule.pack || 1) - have;
+        return missing >= (["g", "ml"].includes(rule.unit) ? 1 - 1e-6 : 1e-6) ? missing : 0;
+      };
+      /** rule_view(): what is there of it, whether it is missing / on the list */
+      const ruleState = (rule) => {
+        const have = round3(live().inventory.items.filter((i) => ruleMatches(rule, i)).reduce((sum, i) => sum + Number(i.amount), 0));
+        const word = (n) => (Math.abs(n - 1) < 1e-6 ? "Packung" : "Packungen");
+        let minimumText = fmtAmount(nice(rule.minimum, rule.unit), rule.unit);
+        let haveText = fmtAmount(nice(have, rule.unit), rule.unit);
+        if (rule.pack) {
+          const [full, rest] = splitPacks(have, rule.pack);
+          minimumText = `${fmtNumber(rule.minimum)} ${word(rule.minimum)}`;
+          haveText = `${full} ${word(full || 0)}`;
+          if (rest) haveText = full ? `${haveText} + ${fmtAmount(nice(rest, rule.unit), rule.unit)}` : fmtAmount(nice(rest, rule.unit), rule.unit);
+        }
+        return Object.assign(rule, { have, have_text: haveText, minimum_text: minimumText, pack_text: packTextOf(rule.pack, rule.unit), missing: ruleShort(rule, have) > 0, on_list: Boolean(ruleItemOpen(rule)) });
+      };
+      const setRule = (rule, fields) => {
+        const inv = live().inventory;
+        if (!rule) {
+          rule = { id: uid(), armed: true, added: new Date().toISOString() };
+          inv.rules.push(rule);
+        }
+        return Object.assign(rule, fields, { minimum: round3(fields.minimum), pack: fields.pack || null });
+      };
+      /** The shopping item a rule puts on the list: the one the real backend made for it in
+       *  the dump (make_dump.py), else one built like inventory._shop() does. */
+      const ruleShoppingItem = (rule) => {
+        for (const entries of Object.values(dump.ws)) {
+          for (const entry of entries) {
+            const made = [...(entry.shopping_added || []), entry.result?.item].find((i) => i?.stock_rule === rule.id);
+            if (made && !live().shopping.some((s) => s.uid === made.uid)) return clone(made);
+          }
+        }
+        const short = ruleShort(rule, rule.have || 0);
+        const missing = ["g", "ml"].includes(rule.unit) ? Math.ceil(short - 1e-6) : short;
+        const count = rule.pack ? Math.max(1, Math.ceil(missing / rule.pack - 1e-6)) : 1;
+        const summary = rule.pack && rule.unit ? `${packTextOf(rule.pack, rule.unit)} ${rule.name}` : rule.unit ? `${fmtAmount(nice(missing || rule.minimum, rule.unit), rule.unit)} ${rule.name}` : rule.name;
+        const full = count > 1 ? `${count} × ${summary}` : summary;
+        return { uid: uid(), summary, name: rule.name, status: "needs_action", description: "🏠 Mindestbestand", source: "manual", key: rule.key, category: "Sonstiges", stock_rule: rule.id, qty: { count, user: false, product: false, counted: true, pack: null, name: summary, need: null, full, text: full } };
+      };
+      /** check_rules(): below the minimum and armed – onto the shopping list, once */
+      const checkRules = () => {
+        let added = false;
+        for (const rule of live().inventory.rules || []) {
+          ruleState(rule);
+          if (!rule.missing) rule.armed = true;
+          else if (rule.armed && !rule.on_list) {
+            live().shopping.push(ruleShoppingItem(rule));
+            Object.assign(rule, { armed: false, on_list: true });
+            added = true;
+          }
+        }
+        if (added) harness.fire("shopping");
+      };
+      /** groups_view(): one entry per thing at a place in a unit, its rows are the lots */
+      const groupView = (key, rows, rules) => {
+        const first = rows[0];
+        const unit = first.unit || "";
+        const pack = rows.find((r) => r.pack)?.pack || null;
+        const mixed = rows.some((r) => r.pack && Math.abs(r.pack - pack) >= 0.001);
+        const total = round3(rows.reduce((sum, r) => sum + Number(r.amount), 0));
+        let full = 0;
+        let rest = 0;
+        const lots = rows.map((r) => {
+          const [count, opened] = splitPacks(Number(r.amount), r.pack || pack);
+          full += count || 0;
+          rest += opened;
+          return { id: r.id, amount: r.amount, amount_text: r.amount_text, count, rest: opened, best_before: r.best_before || null, days_left: r.days_left ?? null, state: r.state };
+        });
+        rest = round3(rest);
+        const dated = rows.map((r) => r.best_before).filter(Boolean).sort();
+        const left = rows.map((r) => r.days_left).filter((d) => d != null);
+        const amountText = fmtAmount(nice(total, unit), unit);
+        const restText = pack && rest ? fmtAmount(nice(rest, unit), unit) : null;
+        return {
+          key,
+          ids: rows.map((r) => r.id),
+          name: first.name,
+          unit,
+          pack,
+          pack_text: packTextOf(pack, unit),
+          location: first.location,
+          location_label: STOCK_PLACES[first.location] || first.location,
+          emoji: (live().inventory.locations || []).find((l) => l.id === first.location)?.emoji || "",
+          amount: total,
+          amount_text: amountText,
+          count: pack ? full : null,
+          rest: pack ? rest : 0,
+          rest_text: restText,
+          qty_text: pack && mixed ? amountText : pack && full ? `${full} × ${packTextOf(pack, unit)}` : pack ? restText || amountText : amountText,
+          step: first.pack || pack || stepOf(first),
+          best_before: dated[0] || null,
+          days_left: left.length ? Math.min(...left) : null,
+          state: rows.reduce((worst, r) => (STATES.indexOf(r.state) > STATES.indexOf(worst) ? r.state : worst), "ok"),
+          lots,
+          product: rows.find((r) => r.product)?.product || null,
+          product_id: rows.find((r) => r.product_id)?.product_id || null,
+          note: rows.find((r) => r.note)?.note || "",
+          category: first.category || null,
+          rule: rules.find((r) => ruleMatches(r, first)) || null,
+        };
+      };
+      const regroup = () => {
+        const inv = live().inventory;
+        const rules = (inv.rules || []).map(ruleState);
+        rules.sort((a, b) => (a.missing === b.missing ? foldName(a.name).localeCompare(foldName(b.name)) : a.missing ? -1 : 1));
+        inv.rules = rules;
+        const byKey = new Map();
+        for (const row of [...inv.items].sort(useFirst)) {
+          const key = groupKey(row);
+          if (!byKey.has(key)) byKey.set(key, []);
+          byKey.get(key).push(row);
+        }
+        const order = Object.keys(STOCK_PLACES);
+        inv.groups = [...byKey]
+          .map(([key, rows]) => groupView(key, rows, rules))
+          .sort((a, b) => order.indexOf(a.location) - order.indexOf(b.location) || (a.state === "ok") - (b.state === "ok") || (a.best_before || "9999").localeCompare(b.best_before || "9999") || foldName(a.name).localeCompare(foldName(b.name)));
+      };
+      /* the ticked-off food for "🏠 In den Vorrat einräumen": the recorded proposals (with
+       * ?stockask=0 those of the state where everything is in), flags from the live items */
+      const reviewModel = new Map();
+      for (const key of ["essensplaner/shopping_stock_review", "essensplaner/shopping_stock_review@auto"]) for (const r of dump.ws[key]?.[0]?.result?.rows || []) if (!reviewModel.has(r.uid)) reviewModel.set(r.uid, r);
+      const reviewRow = (item) => {
+        let row = reviewModel.get(item.uid);
+        if (!row) {
+          if (NONFOOD.includes(item.category)) return null;
+          const name = item.qty?.name || item.name || item.summary;
+          const count = item.qty?.count || 1;
+          row = { uid: item.uid, name, summary: item.qty?.text || item.summary, count, pack: null, pack_text: null, unit: "", amount: count, amount_text: String(count), location: "vorratsraum", location_label: STOCK_PLACES.vorratsraum, best_before: null, product_id: null, category: item.category || null };
+          reviewModel.set(item.uid, row);
+        }
+        const stock = item.stocked && live().inventory.items.find((i) => i.id === item.stocked.id);
+        const location = stock?.location || row.location;
+        const out = { ...clone(row), stocked: Boolean(stock), used_up: Boolean(item.stocked && !stock), skipped: Boolean(item.stock_skip), location, location_label: STOCK_PLACES[location] || location, best_before: stock ? stock.best_before || null : null };
+        if (stock) {
+          // _stocked_proposal(): what of the purchase is still in its row
+          const held = round3(Math.min(Number(item.stocked.amount) || 0, Number(stock.amount)));
+          const pack = stock.pack || null;
+          const count = pack ? round3(held / pack) : stock.unit === "" ? held : 1;
+          Object.assign(out, { name: stock.name, unit: stock.unit || "", pack, pack_text: packTextOf(pack, stock.unit), amount: held, amount_text: fmtAmount(nice(held, stock.unit), stock.unit), count, product_id: stock.product_id || null });
+        }
+        return out;
+      };
+      const reviewRows = () => live().shopping.filter((i) => i.status === "completed").map(reviewRow).filter(Boolean);
+      /** guess_location(), roughly: where the same thing lies, the fridge for its aisles */
+      const guessPlace = (name, category) => live().inventory.items.find((i) => foldName(i.name) === foldName(name))?.location || (FRIDGE.includes(category) ? "kuehlschrank" : "vorratsraum");
+      /** _same_row(): the row a new one adds up with (same thing, place, unit, date, pack) */
+      const sameRow = (rows, row) => rows.find((i) => foldName(i.name) === foldName(row.name) && (i.key || "") === (row.key || "") && i.unit === row.unit && i.location === row.location && (i.best_before || null) === (row.best_before || null) && (i.product_id || null) === (row.product_id || null) && (!i.pack || !row.pack || Math.abs(i.pack - row.pack) < 0.001));
+      /** add(): a row into the stock (the same row adds up) → [row, amount, base unit] */
+      const putIn = (spec) => placeIn(prepareIn(spec));
+      /** _prepare(): the row of spec, checked – nothing changes yet */
+      const prepareIn = (spec) => {
+        const [base, factor] = toBase(spec.unit || "");
+        let pack = spec.pack > 0 ? round3(spec.pack * factor) : null;
+        if (pack != null && !["g", "ml"].includes(base) && Math.abs(pack - 1) < 1e-6) pack = null;
+        const amount = round3(pack && spec.count != null ? spec.count * pack : (spec.amount ?? spec.count ?? 1) * factor);
+        const name = String(spec.name || "").trim();
+        if (!name) throw { code: "inventory_name_required", message: "Bitte eintragen, was im Vorrat liegt." };
+        if (!(amount > 0)) throw { code: "inventory_amount_invalid", message: "Die Menge muss größer als 0 sein." };
+        const location = spec.location || guessPlace(name, spec.category);
+        const best = spec.best_before || null;
+        return { name, key: spec.key || foldName(name), category: spec.category || null, amount, unit: base, pack, product_id: spec.product_id || null, location, best_before: best, note: spec.note || "" };
+      };
+      /** _place(): a prepared row stored – added to the same row, else a new one */
+      const placeIn = (prepared) => {
+        const inv = live().inventory;
+        const same = inv.items.find((i) => foldName(i.name) === foldName(prepared.name) && i.unit === prepared.unit && i.location === prepared.location && (i.best_before || null) === prepared.best_before && (!i.pack || !prepared.pack || Math.abs(i.pack - prepared.pack) < 0.001));
+        if (same) {
+          same.amount = round3(same.amount + prepared.amount);
+          if (prepared.pack && !same.pack) same.pack = prepared.pack;
+          return [stockView(same), prepared.amount, prepared.unit];
+        }
+        const row = stockView({ id: uid(), ...prepared, added: new Date().toISOString() });
+        inv.items.push(row);
+        return [row, prepared.amount, prepared.unit];
+      };
+      /** unbought(): what a ticked-off item put into the stock goes out again */
+      const takeBack = (item) => {
+        delete item.stock_skip;
+        const was = item.stocked;
+        delete item.stocked;
+        const inv = live().inventory;
+        const row = was && inv.items.find((i) => i.id === was.id);
+        if (!row) return;
+        row.amount = round3(row.amount - Math.min(row.amount, Number(was.amount) || row.amount));
+        if (row.amount <= 1e-6) inv.items = inv.items.filter((i) => i !== row);
+        else stockView(row);
+      };
+      const grouped = () => Array.isArray(live().inventory?.groups);
       const stockChanged = () => {
         const inv = live().inventory;
         const order = Object.keys(STOCK_PLACES);
@@ -224,8 +470,23 @@
         for (const place of inv.locations || []) place.count = inv.items.filter((i) => i.location === place.id).length;
         inv.count = inv.items.length;
         inv.soon = inv.items.filter((i) => i.state !== "ok").length;
+        if (grouped()) {
+          checkRules();
+          regroup();
+          // shopping_pending(): nothing waits while ticked-off shopping is not stocked at all
+          inv.shopping_pending = inv.shopping_stock === false ? 0 : reviewRows().filter((r) => !r.stocked && !r.skipped && !r.used_up).length;
+        }
         harness.fire("inventory");
       };
+      const notInStock = () => ({ code: "inventory_item_not_found", message: "Das ist nicht (mehr) im Vorrat." });
+      const noRule = () => ({ code: "inventory_rule_not_found", message: "Diesen Mindestbestand gibt es nicht (mehr)." });
+      // ?stockask=0: "Vor dem Einräumen auswählen" off – everything ticked off is in the stock
+      if (params.get("stockask") === "0" && dump.ws["essensplaner/data@auto"]) {
+        const auto = clone(dump.ws["essensplaner/data@auto"][0].result);
+        Object.assign(live(), { inventory: auto.inventory, shopping: auto.shopping });
+        const settings = dump.ws["essensplaner/get_settings"]?.[0]?.result;
+        if (settings?.values) settings.values.stock_shopping_ask = false;
+      }
 
       /* services changed in memory where that is cheap; others only answer what was recorded.
        * A handler returns the response (or undefined: the recorded one / an empty one). */
@@ -295,6 +556,7 @@
           const d = live();
           d.shopping = data.mode === "all" ? [] : d.shopping.filter((i) => i.status !== "completed");
           harness.fire("shopping");
+          if (grouped()) stockChanged(); // nothing waits for "🏠 Einräumen" any more
           return { removed: 0 };
         },
         update_recipe(data) {
@@ -320,15 +582,28 @@
         update_item(data) {
           const item = live().shopping.find((i) => i.uid === data.item);
           if (!item) return;
+          const ticked = data.status && data.status !== item.status ? data.status : null;
           if (data.status) item.status = data.status;
           if (data.rename) item.summary = data.rename;
           harness.fire("shopping");
+          if (!ticked || !grouped()) return;
+          // 1.8: ticked off – into the stock at once, or waiting for "🏠 Einräumen" (ask mode)
+          if (ticked !== "completed") takeBack(item);
+          else if (!live().inventory.shopping_ask && !item.stocked) {
+            const row = reviewRow(item);
+            if (row) {
+              const [stock, amount, unit] = putIn(row);
+              item.stocked = { id: stock.id, amount, unit };
+            }
+          }
+          stockChanged();
         },
         remove_item(data) {
           const gone = new Set([].concat(data.item));
           const d = live();
           d.shopping = d.shopping.filter((i) => !gone.has(i.uid));
           harness.fire("shopping");
+          if (grouped()) stockChanged();
         },
         remove_completed_items() {
           SERVICE_HANDLERS.clear_shopping_list({ mode: "completed" });
@@ -415,8 +690,255 @@
           if (!likes[recipe_id].length) delete likes[recipe_id];
           return { recipe_id, favorite, favorite_recipes: d.me.favorite_recipes };
         },
+        /* 1.8 – the stock as groups (see stockChanged); answers like inventory.py's */
+        "essensplaner/inventory": () => live().inventory,
+        "essensplaner/inventory_take"({ item_id, delta = -1 }) {
+          const inv = live().inventory;
+          const item = inv.items.find((i) => i.id === item_id);
+          if (!item) throw notInStock();
+          const key = groupKey(item);
+          const rows = inv.items.filter((i) => groupKey(i) === key).sort(useFirst);
+          const pack = rows.find((r) => r.pack)?.pack || null;
+          const full = Math.abs(delta) * (pack || stepOf(rows[0]));
+          let changed;
+          if (delta < 0) {
+            let left = full;
+            for (const row of rows) {
+              if (left <= 1e-6) break;
+              const part = Math.min(row.amount, left);
+              row.amount = round3(row.amount - part);
+              left -= part;
+            }
+            changed = full - Math.max(left, 0);
+            inv.items = inv.items.filter((i) => i.amount > 1e-6);
+          } else {
+            const last = rows[rows.length - 1];
+            const before = last.amount;
+            last.amount = round3(before + full);
+            changed = last.amount - before;
+          }
+          rows.forEach(stockView);
+          stockChanged();
+          const group = inv.groups.find((g) => g.key === key) || null;
+          const text = pack && Math.abs(changed - full) < 0.001 ? `${Math.abs(delta)} × ${packTextOf(pack, item.unit)}` : fmtAmount(nice(changed, item.unit), item.unit);
+          return { group, removed: !group, taken_text: text, inventory: inv };
+        },
+        "essensplaner/inventory_remove"({ item_id, ids }) {
+          const inv = live().inventory;
+          const wanted = new Set(ids?.length ? ids : [item_id]);
+          const gone = inv.items.filter((i) => wanted.has(i.id));
+          if (!gone.length) throw notInStock();
+          inv.items = inv.items.filter((i) => !wanted.has(i.id));
+          stockChanged();
+          return { removed: gone[0].id, ids: gone.map((i) => i.id), inventory: inv };
+        },
+        "essensplaner/inventory_save_group"(msg) {
+          const inv = live().inventory;
+          const old = [];
+          for (const id of msg.ids || []) {
+            const row = inv.items.find((i) => i.id === id);
+            if (!row) throw notInStock();
+            if (!old.includes(row)) old.push(row);
+          }
+          const name = String(msg.name || "").trim();
+          if (!name) throw { code: "inventory_name_required", message: "Bitte eintragen, was im Vorrat liegt." };
+          const first = old[0];
+          const [base, factor] = toBase(msg.unit ?? first?.unit ?? "");
+          let pack = msg.pack > 0 ? round3(msg.pack * factor) : null;
+          if (pack != null && !["g", "ml"].includes(base) && Math.abs(pack - 1) < 1e-6) pack = null;
+          const oldPack = [...old].sort(useFirst).find((r) => r.pack)?.pack || null;
+          const samePack = (a, b) => (!a || !b ? !a && !b : Math.abs(a - b) < 0.001);
+          // lots of the same date and pack add up; a lot with "id" goes on in that row
+          const byId = new Map(old.map((r) => [r.id, r]));
+          const withIds = (msg.lots || []).some((l) => byId.has(l.id));
+          const claimed = new Set();
+          const buckets = new Map();
+          for (const lot of msg.lots || []) {
+            const value = pack && lot.count != null ? lot.count * pack + (lot.extra || 0) * factor : lot.amount != null ? lot.amount * factor : (lot.count || 0) * factor;
+            if (!(value > 1e-6)) continue;
+            const best = lot.best_before || null;
+            let own = byId.get(lot.id) || null;
+            if (own && claimed.has(own.id)) own = null;
+            // an unchanged row of another pack keeps it
+            const lotPack = own && own.pack && !samePack(own.pack, oldPack) && own.unit === base && Math.abs(own.amount - value) < 0.001 ? own.pack : pack;
+            const key = `${best}|${lotPack}`;
+            if (!buckets.has(key)) buckets.set(key, { best, pack: lotPack, value: 0, rows: [] });
+            const bucket = buckets.get(key);
+            bucket.value = round3(bucket.value + value);
+            if (own) {
+              claimed.add(own.id);
+              bucket.rows.push(own);
+            }
+          }
+          if (!withIds) {
+            // an older message without lot ids: the old rows of a lot's date, the rest in order
+            for (const bucket of buckets.values()) {
+              const own = old.find((r) => !claimed.has(r.id) && (r.best_before || null) === bucket.best);
+              if (own) {
+                claimed.add(own.id);
+                bucket.rows.push(own);
+              }
+            }
+            const free = old.filter((r) => !claimed.has(r.id));
+            for (const bucket of buckets.values()) if (!bucket.rows.length && free.length) bucket.rows.push(free.shift());
+          }
+          const wanted = "minimum" in msg && msg.minimum > 0;
+          if (!buckets.size && !old.length && !wanted) throw { code: "inventory_amount_invalid", message: "Die Menge muss größer als 0 sein." };
+          const renamed = !first || foldName(first.name) !== foldName(name);
+          const key = renamed ? foldName(name) : first.key;
+          const productId = msg.product_id != null ? msg.product_id || null : old.find((r) => r.product_id)?.product_id || null;
+          const product = old.find((r) => r.product?.id === productId)?.product;
+          const category = first && !renamed && first.unit === base ? first.category || null : null;
+          const location = msg.location || first?.location || guessPlace(name, category);
+          // the minimum stock: a rule that counts other groups too stays as it is
+          const others = (rule) => inv.items.some((i) => !old.includes(i) && ruleMatches(rule, i));
+          const oldRule = first ? inv.rules.find((r) => ruleMatches(r, first)) : null;
+          const shared = Boolean(oldRule && others(oldRule));
+          let rule = null;
+          let ruleShared = false;
+          if ("minimum" in msg) {
+            rule = shared && (renamed || base !== first.unit) ? null : oldRule;
+            rule ||= inv.rules.find((r) => ruleMatches(r, { name, key, unit: base })) || null;
+            ruleShared = Boolean(rule && others(rule));
+          }
+          const moved = new Map();
+          const rows = [...buckets.values()].map((bucket) => {
+            const reuse = bucket.rows[0] || null;
+            for (const other of bucket.rows.slice(1)) moved.set(other.id, reuse.id);
+            const row = { id: reuse ? reuse.id : uid(), name, key, category: reuse?.category || first?.category || category, amount: bucket.value, unit: base, pack: bucket.pack, product_id: productId, location, best_before: bucket.best, added: reuse?.added || new Date().toISOString(), note: msg.note != null ? String(msg.note) : reuse?.note || first?.note || "" };
+            if (product) row.product = product;
+            if (reuse && !bucket.best && !reuse.best_before) row.state = reuse.state;
+            return stockView(row);
+          });
+          const at = first ? inv.items.indexOf(first) : inv.items.length;
+          const kept = inv.items.filter((i) => !old.includes(i));
+          const placed = [];
+          for (const row of rows) {
+            // the same thing there already (renamed / moved onto it): it adds up
+            const target = sameRow(kept, row);
+            if (!target) {
+              placed.push(row);
+              continue;
+            }
+            target.amount = round3(target.amount + row.amount);
+            if (row.pack && !target.pack) target.pack = row.pack;
+            stockView(target);
+            moved.set(row.id, target.id);
+          }
+          inv.items = kept;
+          inv.items.splice(Math.min(at, inv.items.length), 0, ...placed);
+          // a purchase that is put away stays where unticking finds it
+          const final = (id) => (moved.has(id) ? final(moved.get(id)) : id);
+          for (const item of live().shopping) if (item.stocked && moved.has(item.stocked.id)) item.stocked.id = final(item.stocked.id);
+          if ("minimum" in msg) {
+            if (!(msg.minimum > 0)) inv.rules = inv.rules.filter((r) => r !== rule);
+            else if (rule && ruleShared) rule.minimum = round3((pack ? msg.minimum * pack : msg.minimum * factor) / (rule.pack || 1));
+            else setRule(rule, { name, key, unit: base, pack, product_id: productId, minimum: pack ? msg.minimum : msg.minimum * factor });
+          } else if (oldRule && !shared) {
+            // the rule follows its thing: as many packs, or the same amount; another kind of
+            // unit: the number that was shown
+            let minimum = null;
+            if (oldRule.unit !== base) minimum = oldRule.minimum;
+            else if (renamed || !samePack(oldRule.pack, pack)) minimum = oldRule.pack && pack ? oldRule.minimum : (oldRule.minimum * (oldRule.pack || 1)) / (pack || 1);
+            if (minimum != null) setRule(oldRule, { name, key, unit: base, pack, product_id: productId || oldRule.product_id, minimum });
+          }
+          harness.fire("shopping");
+          stockChanged();
+          const group = inv.groups.find((g) => g.key === `${foldName(name)}|${base}|${location}`) || null;
+          return { group, removed: old.length > 0 && !buckets.size, inventory: inv };
+        },
+        "essensplaner/inventory_rule_set"({ rule_id, item_id, minimum }) {
+          const inv = live().inventory;
+          let rule = inv.rules.find((r) => r.id === (rule_id || item_id));
+          const row = rule ? null : inv.items.find((i) => i.id === item_id);
+          if (!rule && !row) throw noRule();
+          if (row) rule = inv.rules.find((r) => ruleMatches(r, row));
+          if (!(minimum > 0)) {
+            inv.rules = inv.rules.filter((r) => r !== rule);
+            stockChanged();
+            return { rule: null, inventory: inv };
+          }
+          if (row) {
+            const group = inv.groups.find((g) => g.ids.includes(row.id));
+            rule = setRule(rule, { name: row.name, key: row.key, unit: row.unit, pack: group?.pack || null, product_id: group?.product_id || null, minimum });
+          } else rule.minimum = round3(minimum);
+          stockChanged();
+          return { rule: inv.rules.find((r) => r.id === rule.id), inventory: inv };
+        },
+        "essensplaner/inventory_rule_remove"({ rule_id }) {
+          const inv = live().inventory;
+          if (!inv.rules.some((r) => r.id === rule_id)) throw noRule();
+          inv.rules = inv.rules.filter((r) => r.id !== rule_id);
+          stockChanged();
+          return { removed: rule_id, inventory: inv };
+        },
+        "essensplaner/inventory_rule_shop"({ rule_id }) {
+          const inv = live().inventory;
+          const rule = inv.rules.find((r) => r.id === rule_id);
+          if (!rule) throw noRule();
+          ruleState(rule);
+          let item = ruleItemOpen(rule);
+          if (!item) {
+            item = ruleShoppingItem(rule);
+            live().shopping.push(item);
+            rule.armed = false;
+            harness.fire("shopping");
+          }
+          stockChanged();
+          return { item, inventory: inv };
+        },
+        "essensplaner/shopping_stock_review": () => ({ rows: reviewRows(), ask: Boolean(live().inventory.shopping_ask), auto: live().inventory.shopping_stock !== false, pending: Number(live().inventory.shopping_pending) || 0 }),
+        "essensplaner/shopping_stock_apply"({ rows = [] }) {
+          let stocked = 0;
+          let skipped = 0;
+          const failed = [];
+          for (const row of rows) {
+            const item = live().shopping.find((i) => i.uid === row.uid);
+            if (!item) {
+              failed.push({ uid: row.uid, name: row.name || "", error: "Diesen Artikel gibt es nicht (mehr) auf der Einkaufsliste." });
+              continue;
+            }
+            if (row.take === false) {
+              takeBack(item);
+              item.stock_skip = true;
+              skipped += 1;
+              continue;
+            }
+            // shopping_apply(): the given values, else the proposal's (a pack stays the
+            // proposal's; a stocked one: what of it is left) – checked before anything is
+            // taken out, a used-up one only with a new quantity
+            const proposal = reviewRow(item) || {};
+            if (proposal.used_up && row.count == null && row.amount == null) continue;
+            try {
+              const prepared = prepareIn({ ...proposal, name: row.name || proposal.name, unit: row.unit ?? proposal.unit, pack: "pack" in row ? row.pack : proposal.pack, count: row.count ?? null, amount: row.amount ?? proposal.amount, location: row.location || proposal.location, best_before: row.best_before || null });
+              takeBack(item);
+              const [stock, amount, unit] = placeIn(prepared);
+              item.stocked = { id: stock.id, amount, unit };
+              stocked += 1;
+            } catch (err) {
+              failed.push({ uid: row.uid, name: row.name || proposal.name || "", error: err.message || String(err) });
+            }
+          }
+          harness.fire("shopping");
+          stockChanged();
+          return { stocked, skipped, failed, inventory: live().inventory };
+        },
+        "essensplaner/inventory_add_many"({ items = [] }) {
+          const added = [];
+          const failed = [];
+          for (const row of items) {
+            try {
+              added.push(putIn(row)[0]);
+            } catch (err) {
+              failed.push({ name: row.name || "", error: err.message || String(err) });
+            }
+          }
+          stockChanged();
+          return { added, failed, inventory: live().inventory };
+        },
       };
       harness.wsHandlers = WS_HANDLERS;
+      harness.stock = { regroup, reviewRows, groupKey }; // to compare with the recorded answers
 
       const hass = {
         user: { id: "harness-user", name: params.get("user") || "Alex", is_admin: admin, is_owner: admin },

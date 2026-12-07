@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.8.0
+
+- **Vorrat in Packungen:** Anzahl × Menge je Packung („3 × 400 g Spätzle“), eine angebrochene
+  Packung wird mitgeführt („+ 150 g angebrochen“). „1 Packung“ beim Verbrauchen und in
+  Rezepten ist die eigene Packung. Abgehakte Einkäufe kommen mit ihrer Packung in den Vorrat.
+- **Mehrere Haltbarkeitsdaten:** Gleiches am gleichen Ort steht als ein Eintrag im Vorrat,
+  mit einer Zeile je Datum; zuerst wird verbraucht, was zuerst weg muss.
+- **Einzelabnahme:** − / + nimmt genau eine Packung heraus bzw. legt eine dazu.
+- **📌 Mindestbestand:** Fällt der Vorrat darunter, kommt der Artikel automatisch (einmal) auf
+  die Einkaufsliste – mit der fehlenden Anzahl.
+- **🏠 Einräumen:** Abgehakte Einkäufe lassen sich prüfen und auswählen, was mit welchem
+  Datum und Ort in den Vorrat kommt; neue Einstellung „Vor dem Einräumen auswählen“.
+
 ## 1.7.2
 
 - **KI sortieren – Menge je Durchlauf:** Bei „🤖 Artikel sortieren“ lässt sich wählen, wie

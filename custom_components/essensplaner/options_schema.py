@@ -58,6 +58,7 @@ from .const import (
     CONF_SPLIT_TRIP_MIN,
     CONF_STOCK_FROM_COOKING,
     CONF_STOCK_FROM_SHOPPING,
+    CONF_STOCK_SHOPPING_ASK,
     CONF_STORES,
     CONF_STRATEGY,
     CONF_SYNC_TODO,
@@ -89,6 +90,7 @@ from .const import (
     DEFAULT_SPLIT_TRIP_MIN,
     DEFAULT_STOCK_FROM_COOKING,
     DEFAULT_STOCK_FROM_SHOPPING,
+    DEFAULT_STOCK_SHOPPING_ASK,
     DEFAULT_WHOLE_PACKS,
     MEAL_LABELS,
     OFFERS_MARKTGURU,
@@ -284,6 +286,8 @@ FIELDS: tuple[Field, ...] = (
     ),
     # 1.5.1: the pantry stock keeps itself up to date (inventory.py)
     Field(CONF_STOCK_FROM_SHOPPING, SECTION_STORES, BOOL, DEFAULT_STOCK_FROM_SHOPPING),
+    # 1.8.0: ticked-off shopping waits for "🏠 Einräumen" (inventory.shopping_apply)
+    Field(CONF_STOCK_SHOPPING_ASK, SECTION_STORES, BOOL, DEFAULT_STOCK_SHOPPING_ASK),
     Field(CONF_STOCK_FROM_COOKING, SECTION_STORES, BOOL, DEFAULT_STOCK_FROM_COOKING),
     # Kassenzettel (photos: an AI Task; empty = the AI entity of "KI" if it is an AI Task)
     Field(CONF_RECEIPT_AI, SECTION_RECEIPTS, ENTITY, None, domain="ai_task", optional=True),

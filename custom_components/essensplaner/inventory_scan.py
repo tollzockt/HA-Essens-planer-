@@ -69,13 +69,15 @@ def _count(value: Any) -> int:
 
 def parse_items(answer: Any) -> list[dict[str, Any]]:
     """The things of an AI answer ({"items": [...]} or the bare list) as
-    [{name, amount, unit, best_before}] in base units – the amount is the whole of it (2
-    packs of 400 g: 800 g; no pack size: the count in pieces). The same name in the same
-    unit adds up; rubbish (no name, not a dict) is left out. At most MAX_FOUND."""
+    [{name, count, pack, amount, unit, best_before}] in base units – pack is the content of
+    one pack (None when unknown), the amount the whole of it (2 packs of 400 g: count 2,
+    pack 400, amount 800; no pack size: the count in pieces). The same name in the same
+    unit with the same pack and date adds up its counts; rubbish (no name, not a dict) is
+    left out. At most MAX_FOUND."""
     rows = answer.get("items") if isinstance(answer, dict) else answer
     if not isinstance(rows, list):
         raise ValueError("no items")
-    found: dict[tuple[str, str, str | None], dict[str, Any]] = {}
+    found: dict[tuple[str, str, float | None, str | None], dict[str, Any]] = {}
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -85,29 +87,39 @@ def parse_items(answer: Any) -> list[dict[str, Any]]:
         count = _count(row.get("count"))
         unit = str(row.get("unit") or "").strip().lower()
         size = inventory._number(row.get("amount"))
+        pack: float | None = None
+        base = ""
         if unit in _WEIGHT_UNITS and size is not None and 0 < size <= inventory.MAX_AMOUNT:
             try:
-                amount, base = inventory._unit(size * count, unit)
+                pack, base = inventory._unit(size, unit)
             except ServiceValidationError:
-                amount, base = float(count), ""
-        else:
-            amount, base = float(count), ""
-        amount = min(amount, inventory.MAX_AMOUNT)
+                pack, base = None, ""
+        amount = min(count * pack, inventory.MAX_AMOUNT) if pack else float(count)
         until = inventory._day(row.get("best_before")) if row.get("best_before") else None
-        key = (fold(name), base, until)
+        key = (fold(name), base, pack, until)
         if key in found:
-            found[key]["amount"] = min(inventory.MAX_AMOUNT, found[key]["amount"] + amount)
+            same = found[key]
+            same["count"] = min(MAX_COUNT, same["count"] + count)
+            same["amount"] = min(inventory.MAX_AMOUNT, same["amount"] + amount)
             continue
         if len(found) >= MAX_FOUND:
             break
-        found[key] = {"name": name, "amount": amount, "unit": base, "best_before": until}
+        found[key] = {
+            "name": name,
+            "count": count,
+            "pack": pack,
+            "amount": amount,
+            "unit": base,
+            "best_before": until,
+        }
     return list(found.values())
 
 
 def proposal(manager: EssensplanerManager, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The found things for the review: plus text ("800 g Gehackte Tomaten"), location (the
-    guessed place), location_label and have (what the stock already holds of it, e.g.
-    "400 g" – such a row is not ticked in the panel: nothing is counted twice)."""
+    """The found things for the review: plus text ("800 g Gehackte Tomaten"), pack_text
+    ("400 g" | None), location (the guessed place), location_label and have (what the stock
+    already holds of it, e.g. "400 g" – such a row is not ticked in the panel: nothing is
+    counted twice)."""
     rows: list[dict[str, Any]] = []
     for item in items:
         place = inventory.guess_location(
@@ -118,6 +130,7 @@ def proposal(manager: EssensplanerManager, items: list[dict[str, Any]]) -> list[
             {
                 **item,
                 "text": inventory.item_text({**item, "note": ""}),
+                "pack_text": inventory.pack_text(item.get("pack"), item["unit"]),
                 "location": place,
                 "location_label": inventory.LOCATION_LABELS[place],
                 "have": ", ".join(inventory.amount_text(i) for i in there[:3]) or None,
@@ -205,8 +218,9 @@ async def _async_drop(manager: EssensplanerManager, upload_id: str) -> None:
 
 
 def add_many(manager: EssensplanerManager, items: list[dict[str, Any]]) -> dict[str, Any]:
-    """Put the reviewed things into the stock (inventory.add() each, the name as it is):
-    {added (item views), failed [{name, error}]}. One change event for all."""
+    """Put the reviewed things into the stock (inventory.add() each, the name as it is;
+    count × pack when both are given, else the amount): {added (item views), failed
+    [{name, error}]}. One change event for all."""
     from .manager import error_message
 
     added: list[dict[str, Any]] = []
@@ -221,6 +235,8 @@ def add_many(manager: EssensplanerManager, items: list[dict[str, Any]]) -> dict[
                 unit=row.get("unit"),
                 location=row.get("location"),
                 best_before=row.get("best_before"),
+                pack=row.get("pack"),
+                count=row.get("count"),
                 notify=False,
                 parse=False,
             )
@@ -260,11 +276,14 @@ async def ws_inventory_scan(
 _ROW = vol.Schema(
     {
         vol.Required("name"): str,
+        vol.Optional("count"): inventory._WS_AMOUNT,
+        vol.Optional("pack"): inventory._WS_PACK,
         vol.Optional("amount"): inventory._WS_AMOUNT,
         vol.Optional("unit"): inventory._WS_TEXT,
         vol.Optional("location"): inventory._WS_TEXT,
         vol.Optional("best_before"): inventory._WS_TEXT,
-    }
+    },
+    extra=vol.REMOVE_EXTRA,
 )
 
 
