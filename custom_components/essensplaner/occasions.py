@@ -40,7 +40,7 @@ from .ingredients import (
     to_base,
 )
 from .pricing import item_cost, pack_text
-from .profile import missing_devices, summary_texts
+from .profile import food_texts, missing_devices, summary_texts
 from .season import recipe_season
 
 if TYPE_CHECKING:
@@ -844,6 +844,10 @@ _EXTRA_WORDS = {
     for rule in info["extras"]
     if len(rule) < 5 or rule[4] == COURSE_EXTRA
 }
+
+
+# the extras of the templates are fixed texts of the Essensplaner, not typed by anybody
+_TEMPLATE_TITLES = {fold(rule[0]) for info in TEMPLATES.values() for rule in info["extras"]}
 
 
 # ----------------------------------------------------------------------
@@ -2318,6 +2322,27 @@ def product_candidates(
     return found
 
 
+def _product_name(manager: EssensplanerManager, item: dict[str, Any]) -> str:
+    """The name of the product an item is linked to ("" without one)."""
+    from .products import product_title  # imports the manager
+
+    store = getattr(manager, "products", None)
+    product = store.get(item["product_id"]) if store and item.get("product_id") else None
+    return product_title(product) if product is not None else ""
+
+
+def _ai_title(manager: EssensplanerManager, item: dict[str, Any]) -> str:
+    """What the AI is told about a planned item: the name of a recipe, of a product or of a
+    template's extra; of anything else only the food words ("Nudelsalat (bringt Sam mit)"
+    -> "Nudelsalat"), else "eigenes Essen"."""
+    from .ai import food_text
+
+    title = str(item.get("title") or "")
+    if item.get("recipe_id") or fold(title) in _TEMPLATE_TITLES:
+        return title
+    return _product_name(manager, item) or food_text(manager, title)
+
+
 def _amount_hint(item: dict[str, Any], servings: int) -> str:
     if item.get("recipe_id"):
         return f"{item.get('servings') or servings} Portionen"
@@ -2332,11 +2357,11 @@ def ai_payload(
     quantities: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """What the AI gets (1.5.1, richer): the kind of occasion (not its title – it may name
-    people; no notes, no places), date, season, time, duration, guests and children, the
-    alcohol option and the budget; per course the rules' candidate recipes (id, name, kind,
-    tags, season, cost per serving, offers, favourite) and the products of the user's
-    chains (id, name, brand, pack, price, chain, offer); what is planned already; the
-    excluded ingredients and rough amounts (drinks in litres)."""
+    people; no notes, no places; of typed dishes only the food words), date, season, time,
+    duration, guests and children, the alcohol option and the budget; per course the rules'
+    candidate recipes (id, name, kind, tags, season, cost per serving, offers, favourite) and
+    the products of the user's chains (id, name, brand, pack, price, chain, offer); what is
+    planned already; the excluded ingredients and rough amounts (drinks in litres)."""
     from .season import WINDOW_MAP, season_info
 
     info = template_info(occasion.get("template"))
@@ -2421,12 +2446,12 @@ def ai_payload(
         "schon_geplant": [
             {
                 "gang": i.get("course"),
-                "titel": str(i.get("title")),
+                "titel": _ai_title(manager, i),
                 "menge": _amount_hint(i, servings) or None,
             }
             for i in occasion.get("items") or []
         ],
-        "ausgeschlossen": list(manager.profile.excluded),
+        "ausgeschlossen": food_texts(manager.profile, manager.profile.excluded),
         # 1.5.1: diet and allergies (preferences only, no personal data; with personal
         # tastes: "Person 1" and what they like or do not eat – no names, 1.9.0)
         "profil": {
@@ -2824,8 +2849,14 @@ async def async_suggest_drinks(
     titles = list(titles or [])
     template = None
     courses: set[str] = set()
+    linked: dict[str, str] = {}
     if occasion is not None:
         found, free, courses = _occasion_dishes(manager, occasion)
+        linked = {
+            str(item.get("title")): name
+            for item in occasion.get("items") or []
+            if (name := _product_name(manager, item))
+        }
         recipes += [r for r in found if r not in recipes]
         titles += free
         template = occasion.get("template")
@@ -2861,6 +2892,7 @@ async def async_suggest_drinks(
                     guests=guests,
                     children=children or 0,
                     hours=hours,
+                    linked=linked,
                 ),
                 "ai": {"ok": True},
             }

@@ -42,7 +42,7 @@ KEEP_DAYS = 30
 PLAN_DAYS = 14
 MAX_TRIALS = 60
 REASON_MAX = 140
-CHECK_MAX = 120
+CHECK_MAX = 180
 KEPT_SUFFIX = "Variante"
 
 
@@ -223,10 +223,14 @@ class TrialsMixin:
 
     def keep_trial(self: EssensplanerManager, recipe_id: str) -> dict[str, Any]:
         """ "👍 Ins Rezeptbuch": the trial becomes a recipe of the book with the same id (the
-        plan keeps it). A name the book has already gets "(Variante)", "(Variante 2)" …"""
+        plan keeps it). A name the book has already gets "(Variante)", "(Variante 2)" …
+        A variant remembers the dish it comes from ("variant_of": its id)."""
         if recipe_id not in self.trial_recipes and (known := self.recipes.get(recipe_id)):
             return known  # pressed twice
-        recipe = {k: v for k, v in self._require_trial(recipe_id).items() if k != "trial"}
+        trial = self._require_trial(recipe_id)
+        recipe = {k: v for k, v in trial.items() if k != "trial"}
+        if base_id := trial["trial"].get("base_id"):
+            recipe["variant_of"] = base_id
         name, number = recipe["name"], 1
         while self.get_recipe_by_name(recipe["name"]) is not None:
             suffix = KEPT_SUFFIX if number == 1 else f"{KEPT_SUFFIX} {number}"

@@ -2463,14 +2463,19 @@ def rescues(
     last: date,
 ) -> list[tuple[str, str]]:
     """What a recipe uses of the stock that ends until last or has to go soon anyway (1.9.0,
-    for the AI's week plan): [(name, last good day or "")], the most urgent first."""
+    for the AI's week plan): [(name, last good day or "")], the most urgent first. The name
+    is what the AI may know (_ai_name()): never "Hackfleisch von Onkel Bert"."""
     if ctx is None:
         return []
+    names: dict[int, str] = ctx.setdefault("ai_names", {})
     found = []
     for pool, level, _left in _matches(manager, recipe, servings, ctx):
         until = str(pool.item.get("best_before") or "")[:10]
         if level or (until and until <= last.isoformat()):
-            found.append((-level, until or "9999", pool.item["name"], until))
+            if (name := names.get(id(pool))) is None:
+                name = names[id(pool)] = _ai_name(manager, pool.item)
+            if name:
+                found.append((-level, until or "9999", name, until))
     return [(name, until) for _level, _sort, name, until in sorted(found)][:3]
 
 
@@ -2484,9 +2489,40 @@ def _plural(name: str) -> bool:
     )
 
 
+# things that are not eaten or that are nobody's business, whatever aisle their name sounds
+# like ("Hundefutter mit Rind", "Hustensaft"; "Studentenfutter" is food)
+_NOT_FOR_AI = re.compile(
+    r"(?<!studenten)futter|leckerli|husten|magentee|tablette|kapsel|dragee|spray|teebaum|salbe|"
+    r"pflaster|(augen|nasen|ohren|magen)tropfen|medikament|medizin|arznei|aspirin|ibuprofen|"
+    r"paracetamol|magnesium|\bvitamin|grillkohle|brikett"
+)
+
+
+def _ai_name(manager: EssensplanerManager, item: dict[str, Any]) -> str:
+    """What the AI is told about a stock item: the name of its product, else the food words
+    of what was typed ("Marmelade von Oma" -> "Marmelade") or the aisle – "" for
+    things that are no food ("Aspirin")."""
+    from .ai import food_text
+    from .products import product_title
+    from .profile import known_food
+
+    if _NOT_FOR_AI.search(fold(item["name"])):
+        return ""
+    category = str(item.get("category") or "") or guess_category(item["name"])
+    unknown = category in ("", "Sonstiges")
+    product = _product_of(manager, item.get("product_id"))
+    if product is not None:
+        name = product_title(product)
+        if is_nonfood_category(product.get("category")) or (unknown and not known_food(name)):
+            return ""
+        return name
+    return food_text(manager, item["name"], "" if unknown else category)
+
+
 def soon_for_ai(manager: EssensplanerManager, day: date) -> list[dict[str, Any]]:
-    """The stock for the AI's week plan (no personal data): [{ingredient, amount,
-    best_before?, use_soon?}], what has to go first first, at most 40."""
+    """The stock for the AI (no personal data): [{ingredient, amount, best_before?,
+    use_soon?}], what has to go first first, at most 40. Only food, and of a typed name only
+    its food words (_ai_name())."""
     rows: list[tuple[int, dict[str, Any]]] = []
     for item in manager.inventory:
         if is_nonfood_category(item.get("category")) or is_pantry_item(
@@ -2495,8 +2531,10 @@ def soon_for_ai(manager: EssensplanerManager, day: date) -> list[dict[str, Any]]
             continue
         if item.get("dish") or not usable(item, day):
             continue
+        if not (name := _ai_name(manager, item)):
+            continue
         level, _left = urgency(item, day)
-        row: dict[str, Any] = {"ingredient": item["name"], "amount": amount_text(item)}
+        row: dict[str, Any] = {"ingredient": name, "amount": amount_text(item)}
         if item.get("best_before"):
             row["best_before"] = item["best_before"]
         if level:

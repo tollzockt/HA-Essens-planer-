@@ -2456,9 +2456,11 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             if row["meal"] in occasion_meals(self, day):
                 return "occasion"
             if portion := row.get("from_stock"):
-                stock, free = leftovers.free_portions(self, portion, day)
-                if stock is None or free + 1e-6 < float(row.get("servings") or 1):
+                stock = leftovers.free_portions(self, portion, day)[0]
+                want = float(row.get("servings") or 1)
+                if stock is None or portions.get(portion, 0.0) + 1e-6 < want:
                     return "gone"
+                portions[portion] -= want
                 dish = self.recipe(stock["dish"]["recipe_id"])
                 # (cooked already: what it takes to cook it does not matter)
                 excluded = dish is not None and self.is_excluded(dish, devices=False)
@@ -2472,8 +2474,15 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
 
         new = {draft["id"]: draft for draft in drafts or []}
         wanted = [row for row in rows if row.get("recipe_id") or row.get("from_stock")]
-        reasons = {(row["date"], row["meal"]): problem_of(row) for row in wanted}
-        for row in wanted:
+        cooks = [row for row in wanted if not row.get("from_stock")]
+        rests = [row for row in wanted if row.get("from_stock")]
+        reasons = {(row["date"], row["meal"]): problem_of(row) for row in cooks}
+        # the portions of meals that are replaced are free again (overwrite)
+        replaced = {slot for slot, reason in reasons.items() if reason is None}
+        replaced |= {(row["date"], row["meal"]) for row in rests} if overwrite else set()
+        portions = leftovers.portions_left(self, replaced)
+        reasons.update({(row["date"], row["meal"]): problem_of(row) for row in rests})
+        for row in cooks:
             if not (link := row.get("leftover_of")):
                 continue
             slot, source = (row["date"], row["meal"]), (link["date"], link["meal"])
@@ -3965,29 +3974,45 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         """Recipes in a portable format."""
         recipes = [r for r in self.recipes.values() if recipe_ids is None or r["id"] in recipe_ids]
         recipes.sort(key=lambda r: fold(r["name"]))
-        return [{k: r.get(k) for k in self._EXPORT_FIELDS} for r in recipes]
+        exported = []
+        for recipe in recipes:
+            data = {k: recipe.get(k) for k in self._EXPORT_FIELDS}
+            if base := recipe.get("variant_of"):
+                # 1.9.0: the dish a variant comes from, by its name (ids are new on an import)
+                data["variant_of"] = (self.recipes.get(base) or {}).get("name") or base
+            exported.append(data)
+        return exported
 
     def import_recipes(
         self, recipes: list[dict[str, Any]], overwrite: bool = False
     ) -> dict[str, list[str]]:
         """Import recipes (e.g. from export_recipes). Existing names are skipped or updated."""
         result: dict[str, list[str]] = {"added": [], "updated": [], "skipped": []}
+        variants: list[tuple[dict[str, Any], str]] = []
         for data in recipes:
             if not isinstance(data, dict) or not str(data.get("name") or "").strip():
                 continue
+            base = data.get("variant_of")
+            base = base.strip() if isinstance(base, str) else ""
             data = {k: v for k, v in data.items() if k in self._EXPORT_FIELDS}
             existing = self.get_recipe_by_name(str(data["name"]))
             if existing and not overwrite:
                 result["skipped"].append(existing["name"])
                 continue
             if existing:
-                updated = self._build_recipe(data, existing)
-                self.recipes[updated["id"]] = updated
-                result["updated"].append(updated["name"])
+                recipe = self._build_recipe(data, existing)
+                result["updated"].append(recipe["name"])
             else:
                 recipe = self._build_recipe(data)
-                self.recipes[recipe["id"]] = recipe
                 result["added"].append(recipe["name"])
+            self.recipes[recipe["id"]] = recipe
+            if base:
+                variants.append((recipe, base))
+        for recipe, base in variants:
+            # the dish it comes from may stand further down in the file, or not be there at all
+            found = self.get_recipe_by_name(base)
+            if found is None or found["id"] != recipe["id"]:
+                recipe["variant_of"] = found["id"] if found else base
         if result["added"] or result["updated"]:
             self._changed("recipes_imported")
         return result

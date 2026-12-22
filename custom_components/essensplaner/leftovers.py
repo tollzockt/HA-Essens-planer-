@@ -316,6 +316,14 @@ def _hand_out(
     return left, empty
 
 
+def portions_left(
+    manager: EssensplanerManager, skip: Collection[tuple[str, str]] = ()
+) -> dict[str, float]:
+    """{row id: cooked portions no meal from today on needs}; skip: (date, meal) slots that
+    are planned anew – their portions are free."""
+    return _hand_out(manager, skip)[0]
+
+
 def plannable(
     manager: EssensplanerManager,
     first_day: date | None = None,

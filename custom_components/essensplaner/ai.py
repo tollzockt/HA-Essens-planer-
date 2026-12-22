@@ -17,11 +17,12 @@ Safety and size:
   ends with NO_TOOLS;
 - privacy: callers send only recipe ids/names/tags, ingredient keys, chain names (no
   branch labels, addresses or postcodes), offer products and prices, month/season, guest
-  counts and dietary exclusions – never notes, receipts or user names; inventing recipes
-  (1.9.0, ai_recipes.py) also the stock and opened packs; the sorting of
-  articles (ai_sort.py) sends only product names, brands, packs and their aisle / kind /
-  ingredient keys (no prices, no stores). Prompts and answers
-  are never logged above debug level and never put into the diagnostics.
+  counts and dietary exclusions – never notes, receipts or user names; the week plan and
+  inventing recipes (1.9.0, ai_recipes.py) also the stock and opened packs; what somebody
+  typed (a dish of an occasion, a thing in the stock, a favourite dish) only by its food
+  words (food_text()): it may name people; the sorting of articles (ai_sort.py) sends only product names,
+  brands, packs and their aisle / kind / ingredient keys (no prices, no stores). Prompts
+  and answers are never logged above debug level and never put into the diagnostics.
 
 Receipt photos need attachments, which only AI Tasks take: receipts.py uses ai_entity(…,
 "receipts") (its own option, else the AI entity when that is an AI Task).
@@ -30,9 +31,11 @@ Receipt photos need attachments, which only AI Tasks take: receipts.py uses ai_e
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Collection
 from contextvars import ContextVar
 import copy
 from dataclasses import dataclass, field
+import functools
 import hashlib
 import json
 import logging
@@ -54,7 +57,9 @@ from .const import (
     CONF_RECEIPT_AI,
     DEFAULT_AI_FEATURES,
 )
+from .ingredients import _KEYWORDS, fold, is_nonfood_category
 from .options_schema import CHOICE_LABELS_DE
+from .profile import _set, made_of, table_words
 
 if TYPE_CHECKING:
     from .manager import EssensplanerManager
@@ -73,6 +78,7 @@ CACHE_TTL = 600  # seconds an answer is reused
 CACHE_MAX = 32
 PAYLOAD_MAX = 12000  # characters of the JSON payload
 ERROR_TEXT_MAX = 160
+ANSWER_DEPTH = 40  # lists and objects in each other
 NO_TOOLS = "Benutze keine Werkzeuge. Antworte nur mit JSON."
 # the answer of an Essensplaner intent called by an agent during an Essensplaner AI request
 AI_REFUSED_DE = (
@@ -269,8 +275,158 @@ def ai_panel(hass: HomeAssistant, manager: EssensplanerManager) -> dict[str, Any
 
 
 # ----------------------------------------------------------------------------------
+# What people typed
+# ----------------------------------------------------------------------------------
+OWN_FOOD = "eigenes Essen"
+FOOD_TEXT_MAX = 60
+_RAW_WORD = re.compile(r"[^\W\d_]+")
+# dishes and what they are served as, next to the keywords of the aisles
+_DISH_WORDS = _set(
+    "abendessen aufstrich auflauf baellchen beilage bowl braten brei brezel brot broetchen"
+    " brunch buffet burger chili creme cremesuppe curry dessert dip dressing eintopf"
+    " fingerfood fleisch fondue fruehstueck gebaeck gemuese getraenk gratin gulasch"
+    " haeppchen kompott konfituere kuchen kraut lasagne limo limonade marinade marmelade"
+    " muffin nachtisch nudel obst omelett pasta pfanne pfannkuchen pizza platte puffer"
+    " punsch pudding pueree quiche raclette ragout risotto rohkost roulade salat sandwich"
+    " sauce schnitte schnitzel smoothie snack sorbet sosse spiess steak strudel suppe tarte"
+    " tartelette teller tiramisu topf torte waffel wrap wuerstchen wurst aperol bowle falafel"
+    " gin keks mousse plaetzchen riegel rum seitan spritz tee tempeh tofu paella moussaka"
+    " labskaus pinkel sauerbraten blutwurst rosenkohl gruenkohl weisskohl spitzkohl chinakohl"
+    " schimmelkaese ofenkartoffel kaesspaetzle kasspatzen bete alkohol pad thai carne"
+)
+# foods of the tables that are the name of somebody much more often
+_NAMES_TOO = _set(
+    "milka kiri taube krainer dickmann granat berliner regensburger thueringer bautzner stoer"
+    " schleie bries panier leng"
+)
+_ADJECTIVES = _set(
+    "bunt frisch gebacken gebraten gefuellt gegrillt gekocht gemischt geraeuchert glutenfrei"
+    " gross gruen herzhaft hausgemacht kalt klein laktosefrei rot scharf schwarz"
+    " sauer saur selbstgemacht suess vegan vegetarisch warm weiss alkoholfrei gelb"
+)
+# what a food word may begin with ("Räuchertofu", "Weißwurst")
+_FIRST_PARTS = _set("bio blatt brat grill natur raeucher rot schwarz suess tk weiss")
+_LINKS = frozenset({"mit", "und", "in", "im", "auf", "aus", "ohne", "oder"})
+_NO_CONTENT = _LINKS | _set("vom von zum zur der die das den dem des fuer bei nach art auch")
+# words for people: never sent, although a dish of the book may have them ("Omas Rouladen")
+_PEOPLE = re.compile(
+    r"^(omas?|omis?|opas?|opis?|tanten?|onkels?|mamas?|papas?|muttis?|vatis?|mutters?|vaters?"
+    r"|familien?|fam|frau|herrn?|schwestern?|brueder|bruders?|cousin\w*|nachbar\w*|freund\w*"
+    r"|kolleg\w*|chefs?|schwieger\w*|kind(er|ern|es)?|sohn\w*|tochter\w*|enkel\w*|gast"
+    r"|gaeste)$"
+)
+# the word after these is a name, even one that is a food, too ("von Frau Kohl")
+_BEFORE_NAME = frozenset(
+    {"tante", "onkel", "frau", "herr", "herrn", "familie", "fam", "von", "bei", "fuer"}
+)
+
+
+@functools.lru_cache(maxsize=1)
+def _food_vocabulary() -> frozenset[str]:
+    aisles = {kw for kw, category in _KEYWORDS if not is_nonfood_category(category)}
+    words = aisles | _DISH_WORDS | (table_words() - _NAMES_TOO)
+    return frozenset(w for w in words if " " not in w)
+
+
+@functools.lru_cache(maxsize=4096)
+def _food_part(word: str) -> str:
+    """The food in a (folded) word: the word when it is made of nothing but food words
+    ("nudelsalat"), else what it ends with ("geburtstagskuchen": "kuchen"), "" for a name –
+    "Oliver" is no olive and "Salzmann" no salt."""
+    vocabulary = _food_vocabulary()
+    if word in vocabulary:
+        return word
+    if re.sub(r"(e|en|er|es|em|n|r|s)$", "", word) in _ADJECTIVES or word in _ADJECTIVES:
+        return word
+
+    if made_of(word, vocabulary) or any(
+        word.startswith(first) and made_of(word[len(first) :], vocabulary) for first in _FIRST_PARTS
+    ):
+        return word
+    return next(
+        (word[at:] for at in range(3, len(word) - 3) if word[at:] in _DISH_WORDS),
+        "",
+    )
+
+
+@functools.lru_cache(maxsize=4096)
+def _name_words(name: str) -> frozenset[str]:
+    return frozenset(w for w in fold(name).split() if len(w) > 2 and w not in _NO_CONTENT)
+
+
+def food_text(manager: EssensplanerManager, text: Any, fallback: str = OWN_FOOD) -> str:
+    """What somebody typed ("Nudelsalat (bringt Sam mit)") without anything that may be
+    private: only words that are food or that a dish of the recipe book has in its name –
+    never a word for a person or the name of somebody of the household. fallback when nothing
+    is left."""
+    from .people import persons
+
+    names = {w for person in persons(manager) for w in fold(person["name"]).split()}
+    book: set[str] = set()
+    for recipe in manager.recipes.values():
+        book |= _name_words(recipe["name"])
+    return food_words(text, names, book) or fallback
+
+
+def food_words(text: Any, names: Collection[str] = (), book: Collection[str] = ()) -> str:
+    """The food in a typed text, see food_text(). names: the (folded) names of the
+    household; book: words of its dishes; "" when nothing is left."""
+    kept: list[str] = []
+    link, before = "", ""
+    for raw in _RAW_WORD.findall(str(text or "")[:200]):
+        word, previous = fold(raw), before
+        before = word
+        if word in _LINKS:
+            link = raw if kept and not link and kept[-1] else ""
+            continue
+        part = word if word in book else _food_part(word)
+        if (
+            not part
+            or previous in _BEFORE_NAME
+            or _PEOPLE.match(word)
+            or word in names
+            or word.removesuffix("s") in names
+        ):
+            link = ""
+            if kept and kept[-1]:
+                kept.append("")  # a gap: "Salat, bringt Sam mit Brot" is no "Salat mit Brot"
+            continue
+        if link:
+            kept.append(link)
+        # the part of a longer word as it was written ("Geburtstagskuchen" -> "Kuchen")
+        shown = raw if part == word else raw[-len(part) :] if len(raw) == len(word) else part
+        kept.append(shown[:1].upper() + shown[1:] if part != word else shown)
+        link = ""
+    return " ".join(w for w in kept if w)[:FOOD_TEXT_MAX].strip()
+
+
+# ----------------------------------------------------------------------------------
 # JSON in and out
 # ----------------------------------------------------------------------------------
+
+
+def _whole_text(text: str) -> str:
+    """A text without half an emoji ("\\ud83c"): it could neither be sent nor saved."""
+    if text.isascii() or not re.search("[\ud800-\udfff]", text):
+        return text
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "ignore")
+
+
+def clean_answer(value: Any, depth: int = 0) -> Any:
+    """A JSON value of the AI whose texts are whole. Raises ValueError when it is nested
+    like nothing that was asked for."""
+    if depth > ANSWER_DEPTH:
+        raise ValueError("nested too deeply")
+    if isinstance(value, str):
+        return _whole_text(value)
+    if isinstance(value, list):
+        return [clean_answer(v, depth + 1) for v in value]
+    if isinstance(value, dict):
+        return {
+            _whole_text(k) if isinstance(k, str) else k: clean_answer(v, depth + 1)
+            for k, v in value.items()
+        }
+    return value
 
 
 def extract_json(text: str) -> Any:
@@ -289,8 +445,8 @@ def extract_json(text: str) -> Any:
         candidate = _balanced(raw, start)
         for attempt in (candidate, re.sub(r",\s*([}\]])", r"\1", candidate)):
             try:
-                return json.loads(attempt)
-            except ValueError:
+                return clean_answer(json.loads(attempt))
+            except (ValueError, RecursionError):
                 continue
     raise ValueError("invalid JSON")
 
@@ -408,7 +564,10 @@ def parse_answer(mode: str, response: Any, entity: str) -> Any:
     if mode == MODE_AI_TASK:
         value = response.get("data") if isinstance(response, dict) else None
         if isinstance(value, (dict, list)):
-            return value
+            try:
+                return clean_answer(value)
+            except ValueError as err:
+                raise _error("ai_invalid", entity=entity) from err
         text = str(value or "")
     else:
         inner = response.get("response") if isinstance(response, dict) else None

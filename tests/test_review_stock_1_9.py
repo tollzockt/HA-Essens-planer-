@@ -9,7 +9,7 @@ from homeassistant.core import HomeAssistant
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.essensplaner import inventory, leftovers
+from custom_components.essensplaner import inventory, leftovers, planner, variants
 from tests.test_leftovers_1_9 import (
     DINNER,
     FREEZER,
@@ -245,3 +245,67 @@ async def test_minimum_after_midnight(hass: HomeAssistant, manager: Any, freezer
     assert [i["name"] for i in manager.shopping] == ["Hackfleisch"]
     manager.new_day()
     assert len(manager.shopping) == 1
+
+
+async def test_planning_anew_keeps_the_portions(hass: HomeAssistant, manager: Any) -> None:
+    """auto_plan with overwrite: the portions of the replaced meals are free again."""
+    _recipe(manager, "Gulasch mit Nudeln", "600 g Rindfleisch\n250 g Nudeln")
+    row = inventory.add(manager, "2 Portionen Gulasch")
+
+    def planned() -> list[str]:
+        return [
+            iso
+            for iso, meals in sorted(manager.plan.items())
+            for entry in meals.values()
+            if entry.get("from_stock") == row["id"]
+        ]
+
+    for _again in range(4):
+        views = manager.auto_plan(THURSDAY, 3, [DINNER], overwrite=True, servings=2)
+        assert len(views) == 3
+        assert len(planned()) == 1
+    assert leftovers.portions_left(manager)[row["id"]] == 0
+
+
+async def test_portions_are_handed_out_once(hass: HomeAssistant, manager: Any) -> None:
+    """Two rows of a plan cannot both get the same two portions."""
+    lasagne = _lasagne(manager)
+    row = leftovers.add_portions(manager, TODAY, LUNCH, 2, FRIDGE, recipe_id=lasagne["id"])
+    rows = [
+        {"date": day.isoformat(), "meal": DINNER, "from_stock": row["id"], "servings": 2}
+        for day in (THURSDAY, FRIDAY)
+    ]
+    result = manager.apply_plan(rows)
+    assert [v["date"] for v in result["saved"]] == [THURSDAY.isoformat()]
+    assert [(s["date"], s["reason"]) for s in result["skipped"]] == [(FRIDAY.isoformat(), "gone")]
+
+
+async def test_variants_survive_export_and_import(hass: HomeAssistant, manager: Any) -> None:
+    """The dish a variant comes from is exported by its name: ids are new on an import."""
+    base = _recipe(manager, "Nudelauflauf Test", "250 g Nudeln\n300 g Lauch")
+    kept = _recipe(manager, "Paprikaglück", "250 g Nudeln\n2 Paprika")
+    kept["variant_of"] = base["id"]
+    alone = _recipe(manager, "Karottenglück", "250 g Nudeln\n300 g Karotten")
+    alone["variant_of"] = "gone"
+    exported = manager.export_recipes([kept["id"], alone["id"], base["id"]])
+    assert {data["name"]: data.get("variant_of") for data in exported} == {
+        "Paprikaglück": "Nudelauflauf Test",
+        "Karottenglück": "gone",
+        "Nudelauflauf Test": None,
+    }
+
+    for recipe in (base, kept, alone):
+        manager.delete_recipe(recipe["id"])
+    assert len(manager.import_recipes(exported)["added"]) == 3
+    new = {name: manager.get_recipe_by_name(name) for name in (kept["name"], base["name"])}
+    assert new[kept["name"]]["variant_of"] == new[base["name"]]["id"] != base["id"]
+    assert variants.is_variant(manager.get_recipe_by_name("Karottenglück"))
+    assert planner.family_id(new[kept["name"]]) == planner.family_id(new[base["name"]])
+    # nonsense in a file does no harm, and a recipe is no variant of itself
+    odd = [
+        {"name": "Odd eins", "ingredients": "1 Ei", "variant_of": {"a": 1}},
+        {"name": "Odd zwei", "ingredients": "1 Ei", "variant_of": "Odd zwei"},
+    ]
+    assert len(manager.import_recipes(odd)["added"]) == 2
+    assert "variant_of" not in manager.get_recipe_by_name("Odd eins")
+    assert "variant_of" not in manager.get_recipe_by_name("Odd zwei")
