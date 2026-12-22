@@ -7,8 +7,10 @@ Made-up recipes, products and brands only; the clock is frozen (conftest: Wednes
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date, datetime
 import json
+import random
 from typing import Any
 
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
@@ -30,6 +32,7 @@ from custom_components.essensplaner.const import (
     CONF_REGISTER_INTENTS,
     CONF_SHOW_PANEL,
     DOMAIN,
+    STRATEGY_CHEAP,
 )
 from custom_components.essensplaner.products import save_manual
 
@@ -390,22 +393,28 @@ async def test_replan_meal_service(hass: HomeAssistant, manager: Any) -> None:
 async def test_replan_meal_keeps_the_budget(
     hass: HomeAssistant, manager: Any, setup_integration: MockConfigEntry
 ) -> None:
-    """With the strategy "günstig" and a small budget the cheapest fitting recipe wins
-    most of the time (the weights of the auto plan)."""
+    """With the strategy "günstig" and a small budget cheap recipes win more often (the
+    weights of the auto plan), but not always the same one."""
     manager = await _use(hass, setup_integration, **{CONF_BUDGET: 20})
-    manager.plan_meal(TODAY, DINNER, recipe=manager.get_recipe_by_name("Rindersteak vom Grill"))
+    steak = manager.get_recipe_by_name("Rindersteak vom Grill")
+    manager.plan_meal(TODAY, DINNER, recipe=steak)
+    result = await _call(hass, "replan_meal", meal=DINNER, strategy="günstig")
+    assert result["entry"]["recipe_id"] != steak["id"]
     costs = {
         r["id"]: manager.recipe_cost(r, 2, TODAY)["total"]
         for r in manager.recipes.values()
-        if manager._fits_meal(r, DINNER)
+        if manager._fits_meal(r, DINNER) and r is not steak
     }
-    picked = []
-    for _ in range(8):
-        result = await _call(hass, "replan_meal", meal=DINNER, strategy="günstig")
-        picked.append(costs[result["entry"]["recipe_id"]])
-        manager.plan_meal(TODAY, DINNER, recipe=manager.get_recipe_by_name("Rindersteak vom Grill"))
-    expensive = max(costs.values())
-    assert sum(1 for c in picked if c < expensive) >= 6
+    rng = random.Random(7)
+    picked = Counter()
+    for _ in range(100):
+        manager.plan_meal(TODAY, DINNER, recipe=steak)
+        found = manager.replan_meal(TODAY, DINNER, strategy=STRATEGY_CHEAP, rng=rng)
+        picked[found["entry"]["recipe_id"]] += 1
+    assert len(picked) == len(costs)
+    by_cost = sorted(costs, key=lambda rid: costs[rid])
+    assert picked[by_cost[0]] + picked[by_cost[1]] > picked[by_cost[-1]] + picked[by_cost[-2]]
+    assert sum(costs[rid] * n for rid, n in picked.items()) / 100 < sum(costs.values()) / len(costs)
 
 
 # ----------------------------------------------------------------------

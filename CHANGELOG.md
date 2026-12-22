@@ -24,12 +24,16 @@
   „Koch gleich mehr Kartoffeln für Donnerstag“.
 - **„Nicht gekocht“** legt die abgebuchten Zutaten zurück in den Vorrat.
 - **Einkaufstage** (⚙️ → Koch- und Einkaufstage): Ein Angebot zählt, wenn es am Einkaufstag gilt.
-- **Behoben:** Vergangene Mahlzeiten von heute werden nicht mehr verplant, Gekochtes kommt nicht
-  erneut auf die Einkaufsliste, was zu Abgehaktem noch fehlt, steht wieder offen da, „Eier“ findet nicht mehr „Reis“, Stückgewichte und übliche
-  Packungen für Frisches (keine 18 € mehr für einen halben Weißkohl), veganes Hack ersetzt kein
-  echtes und umgekehrt.
-- **Datenschutz:** Die KI bekommt keine Vornamen und keine Freitext-Mahlzeiten mehr; der
-  Abschnitt „Was die KI bekommt“ in der README ist richtiggestellt.
+- **Allergien und Ernährung** werden viel genauer erkannt (z. B. Camembert, Cashewkerne,
+  Austernsauce, Pesto) – im ganzen Rezeptbuch, bei Resten und bei allem, was die KI erfindet.
+  Manche Rezepte können dadurch neu als unpassend gelten.
+- **Behoben:** Vergangene Mahlzeiten von heute werden nicht mehr verplant. Gekochtes kommt
+  nicht erneut auf die Einkaufsliste; was zu Abgehaktem noch fehlt, steht wieder offen da.
+  Abgehaktes bleibt in den Wochenkosten, auch wenn die Liste geleert wird. „Eier“ findet nicht
+  mehr „Reis“. Stückgewichte und übliche Packungen für Frisches (keine 18 € mehr für einen
+  halben Weißkohl). Veganes Hack ersetzt kein echtes und umgekehrt.
+- **Datenschutz:** Die KI bekommt keine Vornamen mehr, und von frei eingetippten Texten nur noch
+  die Lebensmittel; der Abschnitt „Was die KI bekommt“ in der README ist richtiggestellt.
 
 ## 1.8.0
 
