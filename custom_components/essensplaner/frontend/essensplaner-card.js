@@ -35,6 +35,7 @@ import {
 const MEAL_NAMES = { fruehstueck: "Frühstück", mittagessen: "Mittagessen", snack: "Snack", abendessen: "Abendessen" };
 /** "🍲 Reste von Dienstag (Lasagne)" for leftovers, else the entry's title. */
 const entryTitle = (entry, iso) => {
+  if (entry?.from_stock) return `🍲 ${entry.title || "Reste"} (aus dem Vorrat)`; // 1.9: cooked portions
   const lo = entry?.leftover_of;
   if (!lo?.date) return entry?.title || "";
   const when = lo.date === iso ? `vom ${MEAL_NAMES[lo.meal] || lo.meal}` : `von ${WEEKDAYS[weekdayIndex(fromIso(lo.date))]}`;

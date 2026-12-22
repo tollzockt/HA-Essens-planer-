@@ -12,7 +12,7 @@ invented and nothing is fetched from the network."""
 from __future__ import annotations
 
 import copy
-from datetime import datetime
+from datetime import date, datetime
 import hashlib
 import json
 from pathlib import Path
@@ -900,9 +900,71 @@ async def _record_proposals(manager: Any, rec: Recorder) -> None:
         manager.plan = saved[1]
 
 
+async def _record_rests(manager: Any, rec: Recorder) -> None:
+    """1.9.0, ?rests=1: "Gestern gekocht?", a dish on trial, cooked portions, spoiled food and
+    the hints of the rest kitchen – the data as "data@rests" and the answers of its buttons."""
+    from custom_components.essensplaner import inventory, leftovers, variants
+
+    saved = _snapshot(manager), copy.deepcopy((manager.plan, manager.trial_recipes))
+    try:
+        entry = manager.plan["2026-11-03"]["abendessen"]
+        for key in ("cooked", "cooked_at", "auto_cooked", "stock_taken"):
+            entry.pop(key, None)
+        chance = variants.random.Random(3)
+        drafts = variants.propose(manager, date(2026, 11, 4), 7, ["abendessen"], 2, chance)
+        for day, draft in zip(("2026-11-02", "2026-11-07"), drafts, strict=True):
+            trial = manager.add_trial(draft)
+            manager.plan_meal(date.fromisoformat(day), "mittagessen", trial, servings=2)
+        manager.plan["2026-11-02"]["mittagessen"]["cooked"] = True
+        inventory.add(manager, "Lauch", 1, "", best_before="2026-10-30", location="kuehlschrank")
+        inventory.add(manager, "Hackfleisch", 400, "g", location="kuehlschrank")
+        old = next(i for i in manager.inventory if i["name"] == "Hackfleisch")
+        old["added"] = old["updated"] = "2026-10-24T17:00:00+02:00"
+        day = date(2026, 11, 2)
+        leftovers.add_portions(manager, day, "abendessen", 2, "kuehlschrank")
+        soup = leftovers.add_portions(
+            manager, day, "abendessen", 3, "gefrierschrank", "Linsensuppe"
+        )
+        manager.plan.get("2026-11-08", {}).pop("mittagessen", None)
+        manager.plan_from_stock(date(2026, 11, 8), "mittagessen", soup["id"], 2)
+        data = (await rec._send(rec.client, "data", {}))["result"]
+        keys = (
+            "plan inventory trial_recipes trial_questions cooked_questions portions kitchen_hints"
+        )
+        rec.ws_static("data@rests", {k: data[k] for k in keys.split()})
+        for trial in data["trial_recipes"]:
+            for servings in {2, 4, trial["servings"]}:
+                await rec.service("get_recipe", recipe=trial["id"], servings=servings)
+        ask = {"date": "2026-11-03", "meal": "abendessen"}
+        state = _snapshot(manager), copy.deepcopy((manager.plan, manager.trial_recipes))
+        fridge = {"portions": 2, "location": "kuehlschrank"}
+        trial_id = data["trial_questions"][0]["id"]
+        spoiled = [i["id"] for i in data["inventory"]["items"] if not i["usable"]]
+        portion = data["portions"][0]["item_id"]
+        for command, params in (
+            ("cooked_answer", {**ask, "answer": "yes"}),
+            ("cooked_answer", {**ask, "answer": "yes", **fridge}),
+            ("cooked_answer", {**ask, "answer": "no"}),
+            ("cooked_answer", {**ask, "answer": "move"}),
+            ("trial_keep", {"recipe_id": trial_id}),
+            ("trial_drop", {"recipe_id": trial_id}),
+            ("inventory_still_good", {"ids": spoiled}),
+            ("plan_from_stock", {"date": "2026-11-05", "meal": "fruehstueck", "item_id": portion}),
+        ):
+            rec.admin_only.append(f"-{command}")  # everybody may; no second call
+            await rec.ws_call(command, **params)
+            _restore(manager, state[0])
+            manager.plan, manager.trial_recipes = copy.deepcopy(state[1])
+            manager.recipes.pop(trial_id, None)
+    finally:
+        _restore(manager, saved[0])
+        manager.plan, manager.trial_recipes = saved[1]
+
+
 async def _record_changes(hass: Any, manager: Any, rec: Recorder) -> None:
     """Samples of answers of changing services (the data above stays as recorded)."""
     await _record_proposals(manager, rec)
+    await _record_rests(manager, rec)
     await rec.service("replan_meal", date="2026-11-09", meal="abendessen")
     await rec.service("auto_plan", start_date="2026-11-11", days=5, meals=["abendessen"])
     await rec.service("generate_shopping_list", start_date="2026-11-04", days=7)

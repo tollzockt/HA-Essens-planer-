@@ -21,7 +21,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.essensplaner import inventory, leftovers, options_schema as schema, packs
 from custom_components.essensplaner.const import DOMAIN
 from custom_components.essensplaner.economy import shopping_day_for
-from custom_components.essensplaner.ingredients import CATEGORY_ORDER
+from custom_components.essensplaner.ingredients import CATEGORY_ORDER, ingredient_key
 from custom_components.essensplaner.products import save_manual
 
 FRIDGE = inventory.LOCATION_FRIDGE
@@ -930,3 +930,64 @@ async def test_store_prices_of_the_shopping_day(
     assert (
         manager.price_at({**item, "cook_day": "2026-11-08"}, "lidl", None, TODAY, 0)["price"] == 4.0
     )
+
+
+# ----------------------------------------------------------------------
+# "Noch gut?" and the panel
+# ----------------------------------------------------------------------
+
+
+async def test_still_good_counts_again(
+    hass: HomeAssistant, manager: Any, hass_ws_client: Any
+) -> None:
+    """Meat nobody noted a date for stops counting; "👍 Ja" brings it back for some days."""
+    row = inventory.add(manager, "Hackfleisch", 400, "g", location=FRIDGE)
+    row["added"] = row["updated"] = "2026-10-24T17:00:00+02:00"
+    group = next(g for g in inventory.view(manager)["groups"] if g["name"] == "Hackfleisch")
+    assert group["check"] and group["unusable"] == 1
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": f"{DOMAIN}/inventory_still_good", "ids": [row["id"]]})
+    answer = await client.receive_json()
+    assert answer["success"], answer
+    group = next(g for g in answer["result"]["inventory"]["groups"] if g["name"] == "Hackfleisch")
+    assert not group["check"] and group["unusable"] == 0
+    assert inventory.usable(row, THURSDAY)
+    await client.send_json_auto_id({"type": f"{DOMAIN}/inventory_still_good", "ids": ["gone"]})
+    assert (await client.receive_json())["error"]["code"] == "inventory_item_not_found"
+
+
+@pytest.mark.parametrize(
+    ("stock", "needed", "same"),
+    [
+        ("veganes Hack", "Hackfleisch", False),
+        ("Veggie-Hack", "Rinderhackfleisch", False),
+        ("vegane Sahne", "Schlagsahne", False),
+        ("veganes Hack", "Veggie-Hack", True),
+        ("Rinderhackfleisch", "Hackfleisch", True),
+        ("laktosefreie Milch", "Milch", True),
+    ],
+)
+def test_plant_based_food_is_another_thing(stock: str, needed: str, same: bool) -> None:
+    """Vegan mince in the freezer does not replace the real one, nor the other way round."""
+    keys = ingredient_key(stock), ingredient_key(needed)
+    assert inventory.same_thing(*keys) is same
+    assert inventory.same_thing(*reversed(keys)) is same
+
+
+def test_panel_asks_and_answers() -> None:
+    """The panel uses the commands of cooked portions, trials and spoiled food."""
+    panel = (COMPONENT / "frontend" / "essensplaner-panel.js").read_text(encoding="utf-8")
+    for needle in (
+        '"cooked_answer"',
+        '"trial_keep" : "trial_drop"',
+        '"plan_from_stock"',
+        '"recipe_variant"',
+        '"inventory_still_good"',
+        "cooked_questions",
+        "trial_questions",
+        "kitchen_hints",
+        "Es ist was übrig",
+        "Ins Rezeptbuch",
+        "Fertig im Vorrat",
+    ):
+        assert needle in panel, needle

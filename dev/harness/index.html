@@ -488,6 +488,9 @@
         if (settings?.values) settings.values.stock_shopping_ask = false;
       }
 
+      // ?rests=1 (1.9): "Gestern gekocht?", a dish on trial, cooked portions, spoiled food
+      if (params.get("rests") === "1") Object.assign(live(), clone(dump.ws["essensplaner/data@rests"][0].result));
+
       /* services changed in memory where that is cheap; others only answer what was recorded.
        * A handler returns the response (or undefined: the recorded one / an empty one). */
       const SERVICE_HANDLERS = {
@@ -723,6 +726,24 @@
           const text = pack && Math.abs(changed - full) < 0.001 ? `${Math.abs(delta)} × ${packTextOf(pack, item.unit)}` : fmtAmount(nice(changed, item.unit), item.unit);
           return { group, removed: !group, taken_text: text, inventory: inv };
         },
+        /* 1.9 – the questions of the plan: the recorded answer, and the question is gone */
+        "essensplaner/cooked_answer"(msg) {
+          const d = live();
+          d.cooked_questions = d.cooked_questions.filter((q) => q.date !== msg.date || q.meal !== msg.meal);
+          harness.fire("plan");
+          return pick(dump.ws["essensplaner/cooked_answer"], msg)?.result || { answer: msg.answer };
+        },
+        ...Object.fromEntries(
+          ["trial_keep", "trial_drop"].map((type) => [
+            `essensplaner/${type}`,
+            (msg) => {
+              const d = live();
+              d.trial_questions = d.trial_questions.filter((q) => q.id !== msg.recipe_id);
+              harness.fire("plan");
+              return pick(dump.ws[`essensplaner/${type}`], msg)?.result || {};
+            },
+          ]),
+        ),
         "essensplaner/inventory_remove"({ item_id, ids }) {
           const inv = live().inventory;
           const wanted = new Set(ids?.length ? ids : [item_id]);

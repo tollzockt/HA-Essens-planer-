@@ -346,6 +346,7 @@ const MEAL_NAMES = { fruehstueck: "Frühstück", mittagessen: "Mittagessen", sna
 const recipeKind = (r) => r?.kind || (isDrinkRecipe(r) ? "drink" : "meal");
 /** "🍲 Reste von Dienstag (Lasagne)" for leftovers, else the entry's title. */
 const entryTitle = (entry, iso) => {
+  if (entry?.from_stock) return `🍲 ${entry.title || "Reste"} (aus dem Vorrat)`; // 1.9: cooked portions
   const lo = entry?.leftover_of;
   if (!lo?.date) return entry?.title || "";
   const when = lo.date === iso ? `vom ${MEAL_NAMES[lo.meal] || lo.meal}` : `von ${WEEKDAYS[weekdayIndex(fromIso(lo.date))]}`;
@@ -508,7 +509,7 @@ const SETTING_INFO = {
   branch_route_radius_m: ["Korridor am Arbeitsweg", "So weit darf ein Laden höchstens neben dem Arbeitsweg liegen.", "m"],
   receipt_ai_task_entity: ["KI-Aufgabe für Kassenzettel-Fotos", "Optional: eine KI-Aufgabe (z. B. Claude, OpenAI, Google Gemini oder Ollama mit Bildverarbeitung) liest Fotos und PDFs. Sie bekommt nur das Bild des Kassenzettels. Leer: die KI aus „🤖 KI“, wenn sie eine KI-Aufgabe ist. Ohne KI kannst du den Text einfügen – er wird lokal gelesen."],
   ai_entity: ["KI (über Home Assistant)", "Eine KI-Aufgabe (ai_task) oder ein Gesprächsagent (conversation, z. B. Jarvis). Die KI ordnet und ergänzt nur die Vorschläge der Regeln und wird nur auf Knopfdruck gefragt."],
-  ai_features: ["KI nutzen für", "Ohne Haken arbeitet die Funktion nur nach Regeln. Mit Haken gibt es die Knöpfe „🤖 KI-Menü“ im Anlass, „🤖 KI-Vorschläge“ bei den Getränken, „🤖 mit KI“ beim automatischen Planen sowie „🤖 Artikel sortieren“ und „🤖 Rezepte sortieren“ – die KI wird nur gefragt, wenn du sie drückst; nur das Sortieren prüft zusätzlich jeden Sonntag gegen 3 Uhr, was neu dazugekommen ist."],
+  ai_features: ["KI nutzen für", "Ohne Haken arbeitet die Funktion nur nach Regeln. Mit Haken gibt es die Knöpfe „🤖 KI-Menü“ im Anlass, „🤖 KI-Vorschläge“ bei den Getränken, „🤖 mit KI“ beim automatischen Planen, neu erfundene Gerichte im Wochenplan und „🤖 Abwandeln“ im Rezept (nur mit Haken bei „Rezepte erfinden“) sowie „🤖 Artikel sortieren“ und „🤖 Rezepte sortieren“ – die KI wird nur gefragt, wenn du sie drückst; nur das Sortieren prüft zusätzlich jeden Sonntag gegen 3 Uhr, was neu dazugekommen ist."],
 };
 /* where the choices of entity / select / multi fields come from (keys of get_settings'
  * choices) – the field type and limits come from the backend (options_schema.py) */
@@ -1574,6 +1575,14 @@ const STYLE = `
   .prow .pi { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .prow .pa { flex: none; display: flex; gap: 4px; align-items: center; }
   .prow.busy { opacity: 0.6; }
+  .asks { position: relative; display: flex; flex-direction: column; gap: 10px; padding: 12px 44px 12px 14px; margin-bottom: 14px; }
+  .ask { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+  .ask .aq { flex: 1 1 220px; }
+  .ask .ab { display: flex; flex-wrap: wrap; gap: 6px; }
+  .mbody > .seg { align-self: flex-start; }
+  .askx { position: absolute; top: 6px; right: 6px; }
+  .vrow .vask { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 4px 0 6px; font-size: 13px; }
+  .vwish { flex: 1 1 200px; min-width: 0; }
   /* 1.9: the preview of a week */
   .planwait { padding: 28px 8px; text-align: center; font-size: 15px; }
   .planrange { font-size: 15px; }
@@ -2112,8 +2121,20 @@ class EssensplanerPanel extends HTMLElement {
     this.dispatchEvent(new CustomEvent("hass-notification", { detail: { message }, bubbles: true, composed: true }));
   }
 
+  /** A recipe of the book, else one on trial (1.9). */
   _recipe(id) {
-    return this._data?.recipes.find((r) => r.id === id);
+    if (!id) return undefined;
+    return this._data?.recipes.find((r) => r.id === id) || (this._data?.trial_recipes || []).find((r) => r.id === id);
+  }
+
+  /** A websocket command of the plan; an error is shown and thrown. */
+  async _planWs(type, msg = {}) {
+    try {
+      return await this._hass.callWS({ type: `${DOMAIN}/${type}`, ...msg });
+    } catch (err) {
+      this._toast(errText(err));
+      throw err;
+    }
   }
 
   _today() {
@@ -2150,7 +2171,7 @@ class EssensplanerPanel extends HTMLElement {
     for (let i = 0; i <= 3; i++) {
       const day = toIso(addDays(fromIso(iso), -i));
       for (const [m, e] of Object.entries(this._data.plan[day] || {})) {
-        if (e.leftover_of || !(e.recipe_id || e.title)) continue;
+        if (e.leftover_of || e.from_stock || !(e.recipe_id || e.title)) continue;
         if (i === 0 && this._mealRank(m) >= this._mealRank(meal)) continue;
         found.push({ date: day, meal: m, entry: e });
       }
@@ -2423,7 +2444,7 @@ class EssensplanerPanel extends HTMLElement {
           <div class="htitle">${esc(entryTitle(up.entry, up.date))}</div>
           <div class="hmeta">${esc(meta.join(" · "))}</div>
           <div class="hactions">
-            ${recipe ? `<button class="btn primary" data-action="cook" data-id="${esc(recipe.id)}" data-date="${up.date}" data-meal="${up.meal}" data-servings="${up.entry.servings || ""}">👩‍🍳 Kochmodus</button>` : ""}
+            ${recipe && !up.entry.from_stock ? `<button class="btn primary" data-action="cook" data-id="${esc(recipe.id)}" data-date="${up.date}" data-meal="${up.meal}" data-servings="${up.entry.servings || ""}">👩‍🍳 Kochmodus</button>` : ""}
             ${recipe ? `<button class="btn" data-action="open-recipe" data-id="${esc(recipe.id)}" data-servings="${up.entry.servings || ""}">📖 Rezept</button>` : ""}
             <button class="btn" data-action="open-entry" data-date="${up.date}" data-meal="${up.meal}">✏️ Ändern</button>
           </div>
@@ -2457,16 +2478,19 @@ class EssensplanerPanel extends HTMLElement {
             const extras = entry.extras?.length ? `＋ ${entry.extras.map((x) => x.title).join(", ")}` : "";
             const lefts = entry.leftover_of ? [] : this._leftoversOf(iso, mealId);
             const leftText = lefts.length ? `🍲 +${lefts.reduce((n, l) => n + (Number(l.entry.servings) || 0), 0) || lefts.length} für ${lefts.map((l) => WEEKDAYS[weekdayIndex(fromIso(l.date))].slice(0, 2)).join(", ")}` : "";
-            const sub = [entry.servings ? `👥 ${entry.servings}` : "", recipe?.total_time && !entry.leftover_of ? `⏱ ${recipe.total_time} min` : "", entry.note || "", extras, leftText, drinks].filter(Boolean).join(" · ");
+            const warm = entry.leftover_of || entry.from_stock;
+            const sub = [entry.servings ? `👥 ${entry.servings}` : "", recipe?.total_time && !warm ? `⏱ ${recipe.total_time} min` : "", entry.not_cooked ? "nicht gekocht" : "", recipe?.trial && !warm ? (recipe.trial.origin === "ai" ? "🤖 neu erfunden" : "🔁 abgewandelt") : "", entry.note || "", extras, leftText, drinks].filter(Boolean).join(" · ");
             const mc = weekCosts?.[iso]?.[mealId];
             const costHtml = mc?.cost != null && !mc.leftover ? `<span class="cost">≈ ${eur(mc.cost)}</span>${mc.on_offer?.length ? `<span class="tagoffer" title="Im Angebot: ${esc(mc.on_offer.join(", "))}">🏷️ ${mc.on_offer.length}</span>` : ""}` : "";
             const thumb = recipe?.image && safeUrl(recipe.image)
               ? `<span class="thumb" ${bg(recipe.image)}></span>`
-              : `<span class="thumb">${entry.cooked ? "✅" : recipe ? dishEmoji(recipe.name) : "📝"}</span>`;
+              : `<span class="thumb">${entry.cooked ? "✅" : entry.from_stock ? "🍲" : recipe ? dishEmoji(recipe.name) : "📝"}</span>`;
             // 1.5.1: opened packs – "♻️ verbraucht die restliche Sahne von Dienstag", "📦 Rest: 100 g Schmand"
             const ph = entry.cooked ? null : this._data.pack_hints?.[`${iso}|${mealId}`];
-            const packLine = ph ? [...(ph.uses || []), ...(ph.rests || []).map((x) => `📦 ${x.text}`)].join(" · ") : "";
-            inner = `<button class="meal ${recipe ? "" : "free"} ${entry.cooked ? "cooked" : ""} ${entry.leftover_of ? "leftover" : ""}" draggable="true" data-drag-date="${iso}" data-drag-meal="${mealId}" data-action="open-entry" data-date="${iso}" data-meal="${mealId}" title="Klicken zum Bearbeiten, ziehen zum Verschieben">
+            // 1.9: "🥔 Koch gleich mehr Kartoffeln für Donnerstag (Bratkartoffeln)"
+            const kitchen = entry.cooked ? [] : this._data.kitchen_hints?.[`${iso}|${mealId}`] || [];
+            const packLine = [...kitchen, ...(ph?.uses || []), ...(ph?.rests || []).map((x) => `📦 ${x.text}`)].join(" · ");
+            inner = `<button class="meal ${recipe ? "" : "free"} ${entry.cooked ? "cooked" : ""} ${warm ? "leftover" : ""}" draggable="true" data-drag-date="${iso}" data-drag-meal="${mealId}" data-action="open-entry" data-date="${iso}" data-meal="${mealId}" title="Klicken zum Bearbeiten, ziehen zum Verschieben">
                 ${thumb}<span><div class="t">${esc(entryTitle(entry, iso))}</div>${sub || costHtml ? `<div class="s">${esc(sub)} ${costHtml}</div>` : ""}${packLine ? `<div class="ph" title="${esc(packLine)}">${esc(packLine)}</div>` : ""}</span>
               </button>`;
           } else {
@@ -2492,6 +2516,7 @@ class EssensplanerPanel extends HTMLElement {
     const pct = capacity ? Math.min(100, Math.round((planned / capacity) * 100)) : 0;
     return `
       ${this._renderHero()}
+      ${this._renderAsks()}
       ${this._renderSeasonRow()}
       <div class="row">
         <button class="icon" data-action="week" data-delta="-7" title="Vorherige Woche">◀</button>
@@ -2511,6 +2536,85 @@ class EssensplanerPanel extends HTMLElement {
       </div>
       <div class="week">${days}</div>
       <p class="hint dndtip" style="text-align:center;margin-top:14px">Tipp: Mahlzeiten mit der Maus auf einen anderen Tag ziehen – belegte Plätze werden getauscht.</p>`;
+  }
+
+  /** 1.9: what the planner would like to know – "Gestern gekocht?" and, after a dish on
+   *  trial was eaten, "Ins Rezeptbuch?". Two at a time; ✕ hides them for today. Without an
+   *  answer a meal counts as cooked. */
+  _renderAsks() {
+    if (this._pref("asks-hidden", "") === this._today()) return "";
+    const rows = [
+      ...(this._data.trial_questions || []).map((q) => {
+        const why = q.origin === "ai" ? "von der KI erfunden" : q.base_name ? `abgewandelt von „${q.base_name}“` : "abgewandelt";
+        return `<div class="ask"><span class="aq">Hat <b>${esc(q.name)}</b> geschmeckt? <span class="meta">${esc(why)}</span></span><span class="ab">
+          <button class="btn small" data-action="trial-keep" data-id="${esc(q.id)}">👍 Ins Rezeptbuch</button>
+          <button class="btn small" data-action="trial-drop" data-id="${esc(q.id)}">👎 Weg damit</button></span></div>`;
+      }),
+      ...(this._data.cooked_questions || []).map((q) => {
+        const when = relativeDay(q.date, this._today()).split(",")[0];
+        const at = `data-date="${q.date}" data-meal="${q.meal}"`;
+        return `<div class="ask"><span class="aq"><b>${esc(q.title)}</b> ${esc(when.toLowerCase() === "gestern" ? "gestern" : `am ${q.weekday}`)} gekocht?</span><span class="ab">
+          <button class="btn small" data-action="cooked-yes" ${at}>✓ Ja</button>
+          <button class="btn small" data-action="cooked-rest" ${at}>🍲 Ja, es ist was übrig</button>
+          <button class="btn small" data-action="cooked-no" ${at}>Nein</button>
+          <button class="btn small" data-action="cooked-move" ${at} title="Kommt an den nächsten freien Tag">↪ Verschieben</button></span></div>`;
+      }),
+    ];
+    if (!rows.length) return "";
+    const more = rows.length > 2 ? `<div class="hint">und ${rows.length - 2} weitere</div>` : "";
+    return `<div class="card asks"><button class="icon askx" data-action="asks-hide" title="Heute nicht mehr fragen" aria-label="Heute nicht mehr fragen">✕</button>${rows.slice(0, 2).join("")}${more}</div>`;
+  }
+
+  /** The answer to "Gestern gekocht?" (also the buttons of a meal). */
+  async _cookedAnswer(date, meal, answer, more = {}) {
+    const res = await this._planWs("cooked_answer", { date, meal, answer, ...more });
+    const back = res.stock === "restored" ? " Die Zutaten sind wieder im Vorrat." : "";
+    if (answer === "no") this._toast(`Als nicht gekocht vermerkt.${back}`);
+    else if (answer === "move") {
+      const to = res.moved?.moved;
+      this._toast(`↪ ${to?.title || "Verschoben"}${to?.date ? `: ${this._dateLabel(to.date)}, ${this._mealLabel(to.meal)}` : ""}${back ? ` ·${back}` : ""}`);
+    } else if (res.item) this._toast(`🍲 ${num(more.portions)} ${Number(more.portions) === 1 ? "Portion" : "Portionen"} im ${res.item.location_label}`);
+    else this._toast("✓ Vermerkt");
+    return res;
+  }
+
+  /** "Es ist was übrig": how many portions of a cooked meal go into the fridge or freezer. */
+  _openPortions(date, meal, title) {
+    let count = this._data.default_servings || 2;
+    let place = "kuehlschrank";
+    const html = () => `
+      <div>Wie viele Portionen <b>${esc(title)}</b> sind übrig?</div>
+      <div class="stepper"><button class="icon minus" aria-label="Weniger">−</button><b class="pcount" aria-live="polite">${count}</b><button class="icon plus" aria-label="Mehr">＋</button> ${count === 1 ? "Portion" : "Portionen"}</div>
+      <div class="seg" role="group" aria-label="Wohin">${[["kuehlschrank", "🧊 Kühlschrank"], ["gefrierschrank", "❄️ Gefrierschrank"]].map(([id, label]) => `<button type="button" class="${place === id ? "on" : ""}" data-place="${id}" aria-pressed="${place === id}">${label}</button>`).join("")}</div>
+      <div class="hint">${place === "kuehlschrank" ? "Hält etwa 3 Tage." : "Hält etwa 3 Monate."} Beim nächsten Planen sind sie eine fertige Mahlzeit.</div>`;
+    this._showModal("🍲 Es ist was übrig", html(), `<button class="btn" data-close>Abbrechen</button><button class="btn primary save">✓ In den Vorrat</button>`, (root) => {
+      const body = root.querySelector(".mbody");
+      body.addEventListener("click", (ev) => {
+        const seg = ev.target.closest("[data-place]");
+        if (seg) place = seg.dataset.place;
+        else if (ev.target.closest(".minus")) count = Math.max(1, count - 1);
+        else if (ev.target.closest(".plus")) count = Math.min(20, count + 1);
+        else return;
+        body.innerHTML = html();
+      });
+      root.querySelector(".save").addEventListener("click", async (ev) => {
+        ev.currentTarget.disabled = true;
+        try {
+          await this._cookedAnswer(date, meal, "yes", { portions: count, location: place });
+          this._closeModal();
+        } catch (e) {
+          root.querySelector(".save").disabled = false;
+        }
+      });
+    });
+  }
+
+  /** 👍 / 👎 of a dish on trial. */
+  async _trialAnswer(id, keep) {
+    const name = this._recipe(id)?.name || "Das Gericht";
+    const res = await this._planWs(keep ? "trial_keep" : "trial_drop", { recipe_id: id });
+    if (keep) this._toast(`👍 „${res.recipe?.name || name}“ steht jetzt im Rezeptbuch`);
+    else this._toast(`👎 „${name}“ ist weg${res.upcoming ? ` – ${res.upcoming === 1 ? "eine geplante Mahlzeit braucht" : `${res.upcoming} geplante Mahlzeiten brauchen`} ein anderes Gericht` : ""}`);
   }
 
   _weekCostMap(start) {
@@ -2938,17 +3042,16 @@ class EssensplanerPanel extends HTMLElement {
 
   /** The pack hints of a planned meal as a section of its dialog ("" without): "💡 ganze
    * Packung verwenden: …", "♻️ verbraucht …", "📦 Rest: 100 g Schmand – passt zu: …". */
-  _packHintHtml(date, meal) {
-    const h = this._data.pack_hints?.[`${date}|${meal}`];
-    if (!h) return "";
+  _packHintHtml(date, meal, kitchen = []) {
+    const h = this._data.pack_hints?.[`${date}|${meal}`] || {};
     const rest = (r) => {
       const recipes = (r.recipes || []).slice(0, 2);
       const chips = recipes.map((x) => `<button class="chip" data-rest="${esc(x.id)}" data-from="${esc(r.date || "")}" data-until="${esc(r.until || "")}" title="${esc(x.name)} einplanen">＋ ${esc(x.name)}</button>`).join("");
       const tail = r.freeze ? `<span>${recipes.length ? "oder " : "– "}❄️ einfrieren</span>` : recipes.length ? "" : `<span>– bis ${esc(shortDate(r.until))} verbrauchen</span>`;
       return `<div class="phrow"><span>📦 ${esc(r.text)}${recipes.length ? " – passt zu:" : ""}</span>${chips}${tail}</div>`;
     };
-    const rows = [...(h.whole || []).map((t) => `<div class="phrow">💡 ${esc(t)}</div>`), ...(h.uses || []).map((t) => `<div class="phrow">${esc(t)}</div>`), ...(h.rests || []).map(rest)];
-    return rows.length ? `<div class="section packhint"><h4>📦 Packungen</h4>${rows.join("")}</div>` : "";
+    const rows = [...kitchen.map((t) => `<div class="phrow">${esc(t)}</div>`), ...(h.whole || []).map((t) => `<div class="phrow">💡 ${esc(t)}</div>`), ...(h.uses || []).map((t) => `<div class="phrow">${esc(t)}</div>`), ...(h.rests || []).map(rest)];
+    return rows.length ? `<div class="section packhint"><h4>💡 Nichts verschwenden</h4>${rows.join("")}</div>` : "";
   }
 
   async _stockEmpty(it) {
@@ -3077,12 +3180,17 @@ class EssensplanerPanel extends HTMLElement {
       const id = esc(g.ids[0]);
       const key = esc(g.key);
       const name = esc(g.name);
+      // 1.9: spoiled (or meat nobody noted a date for): it no longer counts
+      const part = g.unusable && g.unusable < g.ids.length;
+      const doubt = g.unusable
+        ? `<div class="vask" title="Zählt im Plan und auf der Einkaufsliste nicht mehr mit"><span>${part ? "Altes noch gut?" : "Noch gut?"}</span><button class="btn small" data-action="stock-good" data-key="${key}">👍 Ja</button><button class="btn small" data-action="stock-thrown" data-key="${key}">🗑 Weggeworfen</button></div>`
+        : "";
       const one = g.pack ? "eine Packung" : "etwas";
       return `<div class="vrow grp${sub ? " sub" : ""}">
         <button class="vtxt" data-action="stock-edit" data-id="${id}" title="Bearbeiten"><div class="vname">${name}</div></button>
         <span class="qstep" role="group" aria-label="Menge ${name}"><button class="qb" data-action="stock-take" data-key="${key}" data-delta="-1" title="${g.pack ? "Eine Packung genommen" : "Weniger"}" aria-label="${one} weniger: ${name}">−</button><button class="qv" data-action="stock-edit" data-id="${id}" title="Menge ändern">${esc(g.qty_text || g.amount_text || "")}</button><button class="qb" data-action="stock-take" data-key="${key}" data-delta="1" title="${g.pack ? "Eine Packung dazu" : "Mehr"}" aria-label="${one} mehr: ${name}">+</button></span>
         <button class="vempty" data-action="stock-empty-group" data-key="${key}" title="Aufgebraucht – alles aus dem Vorrat nehmen">leer</button>
-        ${sub ? `<div class="vsub" data-action="stock-edit" data-id="${id}">${sub}</div>` : ""}
+        ${sub ? `<div class="vsub" data-action="stock-edit" data-id="${id}">${sub}</div>` : ""}${doubt}
       </div>`;
     };
     const cards = (inv.locations || [])
@@ -4808,6 +4916,32 @@ class EssensplanerPanel extends HTMLElement {
         break;
       }
       /* 1.8: groups of the stock, minimum-stock rules, shopping → stock with a choice */
+      case "asks-hide":
+        this._setPref("asks-hidden", this._today());
+        this._renderContent();
+        break;
+      case "cooked-yes":
+      case "cooked-no":
+      case "cooked-move":
+        await this._cookedAnswer(d.date, d.meal, action.slice(7));
+        break;
+      case "cooked-rest":
+        this._openPortions(d.date, d.meal, (this._data.plan[d.date] || {})[d.meal]?.title || "");
+        break;
+      case "trial-keep":
+      case "trial-drop":
+        await this._trialAnswer(d.id, action === "trial-keep");
+        break;
+      case "stock-good":
+      case "stock-thrown": {
+        // 1.9: food that no longer counts – "👍 Noch gut" (looked at it) or gone
+        const g = (this._stockGroups() || []).find((x) => x.key === d.key);
+        const old = (g?.lots || []).filter((l) => l.usable === false).map((l) => l.id);
+        if (!old.length) break;
+        await this._stockWs(action === "stock-good" ? "inventory_still_good" : "inventory_remove", { ids: old });
+        this._toast(action === "stock-good" ? `👍 ${g.name} zählt wieder mit` : `🗑 ${g.name} ist aus dem Vorrat`);
+        break;
+      }
       case "stock-take":
         await this._stockTake(d.key, Number(d.delta) || -1);
         break;
@@ -5166,8 +5300,17 @@ class EssensplanerPanel extends HTMLElement {
           .map((x) => `<button class="sg" data-left="${x.date}|${x.meal}"><span class="sthumb">🍲</span><span class="sgt"><b>${esc(entryTitle({ title: x.entry.title, leftover_of: { date: x.date, meal: x.meal } }, date))}</b><div class="why">${esc(this._dateLabel(x.date))} · ${esc(this._mealLabel(x.meal))} – wird dort für alle mitgekocht</div></span></button>`)
           .join("")}</div></div>`
       : "";
+    // 1.9: cooked portions of the fridge and the freezer
+    const portions = current || only ? [] : (this._data.portions || []).filter((x) => !x.until || x.until >= date);
+    const stockHtml = portions.length
+      ? `<div class="section"><h4>🍲 Fertig im Vorrat</h4><div class="suglist stocklist">${portions
+          .slice(0, 6)
+          .map((x) => `<button class="sg" data-portion="${esc(x.item_id)}"><span class="sthumb">${x.frozen ? "❄️" : "🍲"}</span><span class="sgt"><b>${esc(x.title)}</b><div class="why">${num(x.portions)} ${Number(x.portions) === 1 ? "Portion" : "Portionen"} · ${x.frozen ? "Gefrierschrank, am Vorabend auftauen" : `Kühlschrank${x.until ? `, bis ${shortDate(x.until)}` : ""}`}</div></span></button>`)
+          .join("")}</div></div>`
+      : "";
     const body = `
       <div class="hint" style="display:flex;align-items:center;gap:6px"><i style="width:9px;height:9px;border-radius:50%;background:${this._mealColor(meal)};display:inline-block"></i>${esc(this._dateLabel(date))} · ${esc(this._mealLabel(meal))}</div>
+      ${stockHtml}
       ${leftHtml}
       <input type="search" placeholder="${only ? "Rezept suchen …" : "Rezept suchen oder Freitext („Pizza bestellen“) …"}" class="q" value="${esc(current && !current.recipe_id ? current.title : "")}">
       <div class="row" style="margin:0"><button class="btn small psuggest">💡 Vorschläge</button><span class="hint">nach Favoriten, Saison, Angeboten und Abwechslung</span></div>
@@ -5198,7 +5341,7 @@ class EssensplanerPanel extends HTMLElement {
         dazu.innerHTML = dazuHtml();
         root.querySelector(".dazuinfo").innerHTML = dazuInfo();
       };
-      q.focus();
+      q.focus({ preventScroll: true }); // the leftovers above stay in sight
       q.addEventListener("input", () => {
         query = q.value;
         selected = null;
@@ -5227,6 +5370,14 @@ class EssensplanerPanel extends HTMLElement {
           extras = extras.filter((x) => x.recipe_id || x.title !== free.dataset.xfree);
         } else return;
         renderDazu();
+      });
+      root.querySelector(".stocklist")?.addEventListener("click", async (ev) => {
+        const one = ev.target.closest("[data-portion]");
+        if (!one) return;
+        const res = await this._planWs("plan_from_stock", { date, meal, item_id: one.dataset.portion });
+        this._toast(`🍲 ${res.entry.title}: ${this._dateLabel(date)}, ${this._mealLabel(meal)}`);
+        if (opts.saved) return opts.saved(res.entry);
+        this._closeModal();
       });
       root.querySelector(".leftlist")?.addEventListener("click", async (ev) => {
         const left = ev.target.closest("[data-left]");
@@ -5293,12 +5444,15 @@ class EssensplanerPanel extends HTMLElement {
     if (!entry) return;
     const recipe = this._recipe(entry.recipe_id);
     const lo = entry.leftover_of;
-    const lefts = lo ? [] : this._leftoversOf(date, meal);
+    const stock = entry.from_stock;
+    const lefts = lo || stock ? [] : this._leftoversOf(date, meal);
     // cooked here: its own servings and those of its leftovers
     const cookServings = lefts.length ? (Number(entry.servings) || this._data.default_servings) + lefts.reduce((n, l) => n + (Number(l.entry.servings) || 0), 0) : entry.servings;
     // 1.5.1: "🍲 Für einen weiteren Tag mitkochen" (default: the next day, the same meal)
     const next = toIso(addDays(fromIso(date), 1));
-    const leftoverSec = lo
+    const leftoverSec = stock
+      ? `<div class="section"><h4>🍲 Aus dem Vorrat</h4><div>Ist schon gekocht: nur aufwärmen. ${esc((this._data.kitchen_hints?.[`${date}|${meal}`] || []).join(" · "))}</div></div>`
+      : lo
       ? `<div class="section"><h4>🍲 Reste</h4><div>Gekocht wird am ${esc(this._dateLabel(lo.date))} (${esc(this._mealLabel(lo.meal))}) für alle Portionen – hier kommt nichts auf die Einkaufsliste, die Reste kosten nichts.</div><div><button class="btn small fresh">🍳 Doch frisch kochen</button></div></div>`
       : `<div class="section leftsec"><h4>🍲 Für einen weiteren Tag mitkochen</h4>
           ${lefts.length ? `<div>Mitgekocht für: ${lefts.map((l) => `${esc(this._dateLabel(l.date))}, ${esc(this._mealLabel(l.meal))}${l.entry.servings ? ` (👥 ${l.entry.servings})` : ""}`).join(" · ")}</div>` : ""}
@@ -5311,16 +5465,21 @@ class EssensplanerPanel extends HTMLElement {
           <div class="hint lwarn"></div>
           <div><button class="btn small leftover">🍲 Mitkochen</button></div>
         </div>`;
+    // 1.9: what is left of a cooked meal goes into the stock
+    const restSec = entry.cooked && !lo && !stock ? `<div class="section"><h4>🍲 Ist was übrig?</h4><div><button class="btn small restadd">＋ Portionen in den Vorrat</button></div></div>` : "";
+    const past = date <= this._today() && !entry.not_cooked;
     const extras = entry.extras || [];
     const extrasSec = `<div class="section"><h4>➕ Dazu</h4><div class="xchips">${extras.length ? extras.map((x, n) => `<span class="dchip-x">${x.recipe_id ? dishEmoji(x.title) : "📝"} ${esc(x.title)}<button class="icon" data-xx="${n}" aria-label="${esc(x.title)} entfernen" title="Entfernen">✕</button></span>`).join("") : '<span class="hint">Beilagen, Saucen & Dips, Getränke oder ein Dessert zur Mahlzeit – kommen mit auf die Einkaufsliste.</span>'}</div><div><button class="btn small xadd">＋ Dazu planen</button></div></div>`;
     const body = `
       <div class="hint" style="display:flex;align-items:center;gap:6px"><i style="width:9px;height:9px;border-radius:50%;background:${this._mealColor(meal)};display:inline-block"></i>${esc(this._dateLabel(date))} · ${esc(this._mealLabel(meal))}</div>
-      <div class="heroimg" ${recipe ? bg(recipe.image) : ""}>${recipe && safeUrl(recipe.image) ? "" : lo ? "🍲" : recipe ? dishEmoji(recipe.name) : "📝"}</div>
-      <div class="meta" style="font-size:14px">${[entry.servings ? `👥 ${entry.servings} Portionen` : "", recipe?.total_time && !lo ? `⏱ ${recipe.total_time} min` : "", entry.cooked ? "✅ gekocht" : ""].filter(Boolean).join(" · ")}</div>
+      <div class="heroimg" ${recipe ? bg(recipe.image) : ""}>${recipe && safeUrl(recipe.image) ? "" : lo || stock ? "🍲" : recipe ? dishEmoji(recipe.name) : "📝"}</div>
+      <div class="meta" style="font-size:14px">${[entry.servings ? `👥 ${entry.servings} Portionen` : "", recipe?.total_time && !lo && !stock ? `⏱ ${recipe.total_time} min` : "", entry.cooked ? (lo || stock ? "✅ gegessen" : "✅ gekocht") : entry.not_cooked ? "nicht gekocht" : ""].filter(Boolean).join(" · ")}</div>
       ${entry.note ? `<div>📝 ${esc(entry.note)}</div>` : ""}
-      ${!recipe && !lo ? `<div class="hint">Freitext ohne Rezept – Zutaten landen nicht auf der Einkaufsliste.</div>` : ""}
-      ${entry.cooked ? "" : this._packHintHtml(date, meal)}
-      ${leftoverSec}
+      ${recipe?.trial && !lo && !stock ? this._trialHtml(recipe) : ""}
+      ${!recipe && !lo && !stock ? `<div class="hint">Freitext ohne Rezept – Zutaten landen nicht auf der Einkaufsliste.</div>` : ""}
+      ${entry.cooked ? "" : this._packHintHtml(date, meal, stock ? [] : this._data.kitchen_hints?.[`${date}|${meal}`] || [])}
+      ${restSec}
+      ${entry.cooked && !lo ? "" : leftoverSec}
       ${extrasSec}
       ${recipe && isDrinkRecipe(recipe) ? "" : `<div class="section drinksec"><h4>🥤 Getränke dazu</h4><div class="dchips"></div><div class="dadd"></div></div>`}
       <div class="section">
@@ -5334,8 +5493,9 @@ class EssensplanerPanel extends HTMLElement {
     const footer = `
       <button class="btn danger remove">🗑 Entfernen</button>
       <button class="btn change">✏️ Ändern</button>
-      ${entry.cooked ? "" : `<button class="btn cooked">✅ ${lo ? "Gegessen" : "Gekocht"}</button>`}
-      ${recipe ? `<button class="btn showr">📖 Rezept</button><button class="btn primary cookbtn">👩‍🍳 Kochmodus</button>` : ""}`;
+      ${entry.cooked ? "" : `<button class="btn cooked">✅ ${lo || stock ? "Gegessen" : "Gekocht"}</button>`}
+      ${entry.cooked || (past && date < this._today()) ? `<button class="btn uncooked">↩︎ Nicht ${lo || stock ? "gegessen" : "gekocht"}</button>` : ""}
+      ${recipe ? `<button class="btn showr">📖 Rezept</button>${stock ? "" : '<button class="btn primary cookbtn">👩‍🍳 Kochmodus</button>'}` : ""}`;
     // the same dish with other extras (plan_meal keeps cooked, drinks and the leftovers link)
     const planSame = (extrasList) => {
       const data = { date, meal, extras: extrasList.map((x) => (x.recipe_id ? { recipe_id: x.recipe_id } : { title: x.title })) };
@@ -5363,6 +5523,11 @@ class EssensplanerPanel extends HTMLElement {
         await this._service("mark_cooked", { date, meal });
         this._closeModal();
       });
+      root.querySelector(".uncooked")?.addEventListener("click", async () => {
+        await this._cookedAnswer(date, meal, "no");
+        this._closeModal();
+      });
+      root.querySelector(".restadd")?.addEventListener("click", () => this._openPortions(date, meal, entry.title));
       root.querySelector(".showr")?.addEventListener("click", () => this._openRecipe(recipe.id, cookServings, { date, meal }));
       root.querySelector(".cookbtn")?.addEventListener("click", () => {
         this._closeModal();
@@ -5420,6 +5585,30 @@ class EssensplanerPanel extends HTMLElement {
     });
   }
 
+  /** What a recipe on trial is: invented or varied, why, and what to check before cooking. */
+  _trialHtml(r) {
+    const t = r.trial || {};
+    const what = t.origin === "ai" && !t.base_name ? "🤖 Von der KI erfunden" : `🔁 Abgewandelt${t.base_name ? ` von „${esc(t.base_name)}“` : ""}`;
+    return `<div class="notice">${what}${t.reason ? ` – ${esc(t.reason)}` : ""}. Noch nicht im Rezeptbuch: Nach dem Essen frage ich dich.${t.check ? `<br>${esc(t.check)}` : ""}</div>`;
+  }
+
+  /** "🤖 Variante" of a recipe (AI feature "invent"): kept on trial and shown. */
+  async _makeVariant(root, r, ctx) {
+    const btn = root.querySelector(".mkvariant");
+    const wish = root.querySelector(".vwish").value.trim();
+    btn.disabled = true;
+    btn.textContent = `⏳ ${this._aiName()} überlegt … (${AI_WAIT})`;
+    try {
+      const res = await this._planWs("recipe_variant", { recipe_id: r.id, ...(wish ? { wish } : {}) });
+      if (!this._recipe(res.recipe.id)) this._data.trial_recipes = [...(this._data.trial_recipes || []), res.recipe];
+      if (this._modal?.root === root) this._openRecipe(res.recipe.id, undefined, ctx);
+      else this._toast(`🤖 Variante fertig: ${res.recipe.name}`);
+    } catch (e) {
+      btn.disabled = false;
+      btn.textContent = "🤖 Abwandeln";
+    }
+  }
+
   _recipeText(r) {
     const lines = [`${r.name} (${r.servings} Portionen)`, ""];
     if (r.ingredient_lines?.length) lines.push("Zutaten:", ...r.ingredient_lines.map((l) => `• ${l}`), "");
@@ -5439,15 +5628,16 @@ class EssensplanerPanel extends HTMLElement {
       const season = this._data.recipe_season?.[id];
       const body = `
         <div class="heroimg" ${bg(r.image)}>${safeUrl(r.image) ? "" : dishEmoji(r.name)}</div>
+        ${current.trial ? this._trialHtml(current) : ""}
         <div class="row" style="margin:0;justify-content:space-between">
           <span class="stepper">👥 <button class="icon minus" title="Weniger">−</button><input type="number" class="servings" min="1" max="50" value="${servings}"><button class="icon plus" title="Mehr">＋</button> Portionen</span>
-          <span class="rating">${stars(current.rating, true)}</span>
+          <span class="rating" ${current.trial ? "hidden" : ""}>${stars(current.rating, true)}</span>
         </div>
         <div class="meta">${[r.prep_time ? `Vorbereitung ${r.prep_time} min` : "", r.cook_time ? `Kochen ${r.cook_time} min` : "", r.total_time ? `Gesamt ${r.total_time} min` : "", current.cooked_count ? `🍳 ${current.cooked_count}× gekocht${current.last_cooked ? `, zuletzt ${this._dateLabel(current.last_cooked)}` : ""}` : ""].filter(Boolean).join(" · ")}</div>
         <div class="chips">${(r.tags || []).map((t) => `<span class="chip">${esc(t)}</span>`).join("")}</div>
         ${season?.hints?.length ? `<div class="meta">${esc(season.hints.join(" · "))}</div>` : ""}${season?.out?.length ? `<div class="meta">⏳ Gerade nicht in Saison: ${esc(season.out.join(", "))}</div>` : ""}
         ${this._profileBadges(id, true) || `<div class="pfwrap"></div>`}
-        ${this._myFavHtml(id) ? `<div>${this._myFavHtml(id)}</div>` : ""}
+        ${!current.trial && this._myFavHtml(id) ? `<div>${this._myFavHtml(id)}</div>` : ""}
         ${r.cost ? `<div class="section"><div class="costbox"><span class="big">≈ ${eur(r.cost.total)}</span><span class="meta">${eur(r.cost.per_serving)} pro Portion${r.cost.savings ? ` · 🏷️ ${eur(r.cost.savings)} gespart` : ""} · Schätzung</span></div>${r.cost.on_offer?.length ? `<div class="meta">🏷️ Im Angebot: ${r.cost.on_offer.map((o) => `${esc(o.ingredient)} (${esc(o.store)} ${eur(o.price)}${o.valid_to ? ` bis ${shortDate(o.valid_to)}` : ""})`).join(", ")}</div>` : ""}${r.cost.unknown?.length ? `<div class="hint">Ohne Preis: ${esc(r.cost.unknown.join(", "))}</div>` : ""}</div>` : ""}
         ${isDrinkRecipe(r) ? "" : `<div class="section drinkbox"><h4>🍷 Passt dazu</h4><div class="dchips"><span class="hint">⏳ Suche passende Getränke …</span></div><div class="dinfo" hidden></div></div>`}
         <div><h4>Zutaten</h4>${(r.ingredient_lines || []).length ? `<ul>${r.ingredient_lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>` : '<div class="hint">Keine Zutaten hinterlegt.</div>'}</div>
@@ -5461,8 +5651,15 @@ class EssensplanerPanel extends HTMLElement {
             <label class="field">Mahlzeit<select class="pmeal">${this._mealOptions(ctx?.meal || this._data.default_meal)}</select></label>
           </div>
           <div><button class="btn primary plan">📅 Einplanen</button></div>
-        </div>`;
-      const footer = `
+        </div>
+        ${this._aiOn("invent") ? `<div class="section"><h4>🤖 Abwandeln</h4><div class="row" style="margin:0"><input class="vwish" maxlength="200" placeholder="z. B. ohne Fleisch, schneller, mit Zucchini" aria-label="Wunsch für die Variante"><button class="btn mkvariant">🤖 Abwandeln</button></div></div>` : ""}`;
+      const footer = current.trial
+        ? `
+        ${ctx?.occasion ? `<button class="btn back" title="Zurück zum Anlass">← Anlass</button>` : ""}
+        <button class="btn tdrop" title="Weg damit">👎</button>
+        <button class="btn tkeep">👍 Ins Rezeptbuch</button>
+        <button class="btn primary cookbtn">👩‍🍳 Kochmodus</button>`
+        : `
         ${ctx?.occasion ? `<button class="btn back" title="Zurück zum Anlass">← Anlass</button>` : ""}
         <button class="btn danger delete" title="Löschen">🗑</button>
         <button class="btn share" title="Rezept teilen">📤</button>
@@ -5498,19 +5695,26 @@ class EssensplanerPanel extends HTMLElement {
           this._toast(res?.entry?.added_as_extra ? `➕ ${r.name} zu ${res.entry.title}: ${this._dateLabel(date)}, ${this._mealLabel(meal)}` : `📅 ${r.name}: ${this._dateLabel(date)}, ${this._mealLabel(meal)}`);
           this._closeModal();
         });
-        root.querySelector(".fav").addEventListener("click", async () => {
+        root.querySelector(".mkvariant")?.addEventListener("click", () => this._makeVariant(root, r, ctx));
+        for (const keep of [true, false]) {
+          root.querySelector(keep ? ".tkeep" : ".tdrop")?.addEventListener("click", async () => {
+            await this._trialAnswer(id, keep);
+            this._closeModal();
+          });
+        }
+        root.querySelector(".fav")?.addEventListener("click", async () => {
           await this._service("update_recipe", { recipe: id, favorite: !current.favorite });
           current.favorite = !current.favorite;
           root.querySelector(".fav").textContent = current.favorite ? "★ Favorit" : "☆ Favorit";
         });
-        root.querySelector(".share").addEventListener("click", () => this._share(r.name, this._recipeText(r)));
+        root.querySelector(".share")?.addEventListener("click", () => this._share(r.name, this._recipeText(r)));
         root.querySelector(".myfav")?.addEventListener("click", () => this._toggleMyFav(id, root));
-        root.querySelector(".edit").addEventListener("click", () => this._openEditor(this._recipe(id)));
+        root.querySelector(".edit")?.addEventListener("click", () => this._openEditor(this._recipe(id)));
         root.querySelector(".cookbtn").addEventListener("click", () => {
           this._closeModal();
           this._openCooking(id, servings, ctx);
         });
-        root.querySelector(".delete").addEventListener("click", async () => {
+        root.querySelector(".delete")?.addEventListener("click", async () => {
           if (!confirm(`Rezept „${r.name}“ wirklich löschen?`)) return;
           await this._service("delete_recipe", { recipe: id });
           this._closeModal();
@@ -6010,7 +6214,7 @@ class EssensplanerPanel extends HTMLElement {
     const v = st.view;
     return v.left.length
       ? `<div class="planfood warn"><div>⚠️ Das wird in diesen Tagen schlecht und bleibt übrig:</div>${v.left
-          .map((x, n) => `<div class="planleft"><span>${this._planFoodName(x)}</span><button class="btn small" data-p="use" data-v="${n}" ${dis}>🍳 Gericht dafür</button>${x.item_id ? `<button class="btn small" data-p="freeze" data-v="${esc(x.item_id)}" ${dis}>❄️ Einfrieren</button>` : ""}</div>`)
+          .map((x, n) => `<div class="planleft"><span>${this._planFoodName(x)}</span>${x.portions ? "" : `<button class="btn small" data-p="use" data-v="${n}" ${dis}>🍳 Gericht dafür</button>`}${x.item_id ? `<button class="btn small" data-p="freeze" data-v="${esc(x.item_id)}" ${dis}>❄️ Einfrieren</button>` : ""}</div>`)
           .join("")}</div>`
       : "";
   }
@@ -6032,14 +6236,14 @@ class EssensplanerPanel extends HTMLElement {
       const add = r.state === "free" || r.state === "none" ? `<span class="pa"><button class="btn small" data-p="reroll" data-k="${esc(k)}" ${dis}>✨ Vorschlagen</button><button class="btn small" data-p="pick" data-k="${esc(k)}" ${dis}>✏️ Aussuchen</button></span>` : "";
       return `<div class="prow planned" data-k="${esc(k)}">${day}<span class="pi">${text}${r.state === "fixed" ? ' <span class="meta">schon geplant</span>' : ""}</span>${add}</div>`;
     }
-    const left = r.leftover_of;
-    const title = left ? (r.auto ? esc(r.title) : `🍲 Reste von ${esc(left.weekday)} <span class="meta">${esc(r.title)}</span>`) : `<b>${esc(r.title)}</b>`;
+    const left = r.leftover_of || r.from_stock;
+    const title = r.from_stock ? `🍲 <b>${esc(r.title)}</b> <span class="meta">aus dem Vorrat</span>` : left ? (r.auto ? esc(r.title) : `🍲 Reste von ${esc(left.weekday)} <span class="meta">${esc(r.title)}</span>`) : `<b>${esc(r.title)}</b>`;
     const badges = [
       r.cooks_for?.length ? `<span class="pbadge">🍲 reicht auch für ${esc(r.cooks_for.join(" und "))}</span>` : "",
       r.invented ? '<span class="pbadge">🤖 neu erfunden</span>' : r.trial ? '<span class="pbadge">🔁 abgewandelt</span>' : "",
     ].join("");
     const facts = left ? "" : [r.extra != null ? (r.extra >= 0.05 ? `≈ ${eur(r.extra)} extra` : "kostet nichts extra") : "", r.minutes ? `${r.minutes} min` : "", r.servings && r.servings !== this._data.default_servings ? `${r.servings} Portionen` : ""].filter(Boolean).join(" · ");
-    const why = (r.reasons || []).join(" · ");
+    const why = [...(r.reasons || []), r.check].filter(Boolean).join(" · ");
     const buttons = r.auto
       ? ""
       : `<span class="pa">

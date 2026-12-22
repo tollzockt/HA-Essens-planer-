@@ -1586,7 +1586,7 @@ def build_problem(
         doubles=min(MAX_DOUBLES, max(0, request.doubles)) * max(1, math.ceil(days / 7)),
         meat_limit=FLEXI_MEAT_PER_WEEK if manager.profile.diet == DIET_FLEXI else None,
         rescue=1.6 if request.motto == MOTTO_LEFTOVERS else 1.0,
-        kitchen=4.0 if request.motto == MOTTO_LEFTOVERS else 2.0,
+        kitchen=4.0 if request.motto == MOTTO_LEFTOVERS else 1.2,
     )
     position = {(s.date.isoformat(), s.meal): i for i, s in enumerate(slots)}
     for key, rid in request.locked.items():

@@ -30,6 +30,7 @@ from datetime import date, timedelta
 from functools import lru_cache
 import logging
 import math
+import re
 from typing import TYPE_CHECKING, Any
 import uuid
 
@@ -1236,6 +1237,10 @@ def overview(manager: EssensplanerManager, name: str | None = None) -> dict[str,
 _RICE = {f"{sort}rei" for sort in ("basmati", "jasmin", "langkorn", "duft", "parboiled")}
 
 
+# "veganes Hack" is no mince, "Mozzarella" no vegan one (1.9.0)
+_PLANT_BASED = re.compile(r"\b(vegan|vegetarisch|veggie|pflanzlich|soja)")
+
+
 @lru_cache(maxsize=8192)
 def same_thing(a: str, b: str) -> bool:
     """Do two ingredient keys mean the same thing in the stock? The same key, a plain name
@@ -1243,7 +1248,7 @@ def same_thing(a: str, b: str) -> bool:
     same fresh thing ("sahne" – "schlagsahne", packs.shelf)."""
     if a == b:
         return bool(a)
-    if not a or not b:
+    if not a or not b or bool(_PLANT_BASED.search(a)) != bool(_PLANT_BASED.search(b)):
         return False
     if (a == "reis" and b in _RICE) or (b == "reis" and a in _RICE):
         return True
@@ -2192,12 +2197,13 @@ def uncooked(manager: EssensplanerManager, records: Any) -> int:
     return restored
 
 
-def still_good(manager: EssensplanerManager, item_id: Any) -> dict[str, Any]:
-    """ "Noch gut" (1.9.0): somebody looked at it – it counts again for CHECKED_DAYS."""
-    item = require(manager, item_id)
-    item["checked"] = manager.today().isoformat()
+def still_good(manager: EssensplanerManager, ids: list[str]) -> None:
+    """ "Noch gut" (1.9.0): somebody looked at these rows – they count again for
+    CHECKED_DAYS."""
+    items = [require(manager, item_id) for item_id in ids]
+    for item in items:
+        item["checked"] = manager.today().isoformat()
     manager._changed("inventory")
-    return item
 
 
 def _counted(pool: Pool, need: dict[str, Any]) -> bool:
@@ -3583,6 +3589,27 @@ def ws_inventory_consume(
     connection.send_result(msg["id"], {**result, "inventory": view(manager)})
 
 
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/inventory_still_good",
+        vol.Required("ids"): vol.All([str], vol.Length(min=1, max=100)),
+    }
+)
+@callback
+def ws_inventory_still_good(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """ "👍 Noch gut" (1.9.0): somebody looked at these rows, they count again: {inventory}."""
+    if (manager := _ws_manager(hass, connection, msg)) is None:
+        return
+    try:
+        still_good(manager, msg["ids"])
+    except HomeAssistantError as err:
+        _ws_error(connection, msg, err)
+        return
+    connection.send_result(msg["id"], {"inventory": view(manager)})
+
+
 @callback
 def async_setup_inventory_websocket(hass: HomeAssistant) -> None:
     """Register the websocket commands of the stock."""
@@ -3594,6 +3621,7 @@ def async_setup_inventory_websocket(hass: HomeAssistant) -> None:
         ws_inventory_consume,
         ws_inventory_save_group,
         ws_inventory_take,
+        ws_inventory_still_good,
         ws_inventory_rule_set,
         ws_inventory_rule_remove,
         ws_inventory_rule_shop,
