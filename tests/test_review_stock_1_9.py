@@ -230,3 +230,18 @@ async def test_another_dish_than_the_planned_one(hass: HomeAssistant, manager: A
     manager.unmark_cooked(TODAY, DINNER)
     assert (curry["cooked_count"], lasagne["cooked_count"]) == (1, 5)
     assert _stock(manager) == {"Hackfleisch": "500 g"}
+
+
+async def test_minimum_after_midnight(hass: HomeAssistant, manager: Any, freezer: Any) -> None:
+    """Mince that went off overnight is below its minimum the next morning."""
+    row = inventory.add(manager, "500 g Hackfleisch", best_before=TODAY.isoformat())
+    inventory.save_group(
+        manager, [row["id"]], "Hackfleisch", unit="g",
+        lots=[{"id": row["id"], "amount": 500, "best_before": TODAY.isoformat()}], minimum=400,
+    )  # fmt: skip
+    assert manager.stock_rules and not manager.shopping
+    _go(freezer, THURSDAY, 1)
+    manager.new_day()
+    assert [i["name"] for i in manager.shopping] == ["Hackfleisch"]
+    manager.new_day()
+    assert len(manager.shopping) == 1

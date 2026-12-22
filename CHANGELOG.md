@@ -11,12 +11,12 @@
   und einmal kochen, zweimal essen.
 - **Haltbarkeit zählt:** Was am Kochtag nicht mehr gut ist, wird nicht mehr eingeplant und
   wieder eingekauft. Frisches ohne Datum bekommt eine geschätzte Haltbarkeit; im Vorrat fragt
-  „Noch gut?“ nach.
+  „Noch gut?“ nach. Auch der Mindestbestand zählt Verdorbenes nicht mehr mit.
 - **Preise wie an der Kasse:** Wochenkosten, Budget, Sensor und Sprache rechnen mit ganzen
   Packungen und ziehen den Vorrat ab. Das Budget kann dadurch anders aussehen als bisher.
 - **🔁 Abgewandelte Gerichte:** Passt ein Tausch zu etwas, das weg muss, schlägt der Planer eine
-  Variante vor („Paprika statt Tomaten“). Sie liegt auf Probe neben dem Rezeptbuch, nach dem
-  Essen fragt der Plan: „Ins Rezeptbuch?“
+  Variante vor („Paprika statt Tomaten“). Sie liegt auf Probe neben dem Rezeptbuch
+  (Rezepte → „🧪 Auf Probe“), nach dem Essen fragt der Plan: „Ins Rezeptbuch?“
 - **🤖 Rezepte erfinden** (zuerst aus, ⚙️ → 🤖 KI): Die KI erfindet Gerichte aus dem, was weg
   muss, und wandelt Rezepte nach Wunsch ab.
 - **🍲 Reste:** „Gestern gekocht?“ mit Ja, Nein und Verschieben. Übrige Portionen kommen in den
@@ -25,7 +25,7 @@
 - **„Nicht gekocht“** legt die abgebuchten Zutaten zurück in den Vorrat.
 - **Einkaufstage** (⚙️ → Koch- und Einkaufstage): Ein Angebot zählt, wenn es am Einkaufstag gilt.
 - **Behoben:** Vergangene Mahlzeiten von heute werden nicht mehr verplant, Gekochtes kommt nicht
-  erneut auf die Einkaufsliste, „Eier“ findet nicht mehr „Reis“, Stückgewichte und übliche
+  erneut auf die Einkaufsliste, was zu Abgehaktem noch fehlt, steht wieder offen da, „Eier“ findet nicht mehr „Reis“, Stückgewichte und übliche
   Packungen für Frisches (keine 18 € mehr für einen halben Weißkohl), veganes Hack ersetzt kein
   echtes und umgekehrt.
 - **Datenschutz:** Die KI bekommt keine Vornamen und keine Freitext-Mahlzeiten mehr; der

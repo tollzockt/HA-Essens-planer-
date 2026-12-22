@@ -3598,12 +3598,15 @@ class StoresMixin:
         started = any(str(o.get("valid_from") or "")[:10] == today for o in self.offers)
         if started:
             self._invalidate_prices()
+        from . import inventory
         from .products import prune_products  # the product database (1.5)
 
         self.prune_trials()  # recipes on trial nobody cooked (1.9.0, trials.py)
         prune_products(self)
         if removed or expired or started:
             self._after_price_change("offers")
+        if inventory.check_rules(self):
+            self._changed("shopping")  # food went off: below its minimum (1.9.0)
 
     def stores_summary(self: EssensplanerManager) -> list[dict[str, Any]]:
         """Open items per store (main branch first, then the selected order, "Ohne Laden").
