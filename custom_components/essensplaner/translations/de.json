@@ -461,6 +461,9 @@
     "ai_invalid": {
       "message": "Die KI {entity} hat keine verwertbare Antwort (JSON) geliefert – bitte erneut versuchen."
     },
+    "ai_recipe_unfit": {
+      "message": "Das Rezept der KI passt nicht ({reason}) – bitte noch einmal versuchen."
+    },
     "ai_feature_off": {
       "message": "Die KI ist für „{feature}“ ausgeschaltet (Essensplaner-Panel → Einstellungen → 🤖 KI)."
     },

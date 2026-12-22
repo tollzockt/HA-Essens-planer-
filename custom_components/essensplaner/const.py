@@ -113,6 +113,9 @@ AI_FEATURE_SEASON: Final = "season"
 AI_FEATURE_PRODUCTS: Final = "products"
 AI_FEATURE_RECIPES: Final = "recipes"
 AI_FEATURE_RECEIPTS: Final = "receipts"
+# 1.9.0: the AI invents dishes and varies recipes (ai_recipes.py, variants.py) – off until
+# somebody switches it on, also for a selection that was never changed
+AI_FEATURE_INVENT: Final = "invent"
 AI_FEATURES: Final = [
     AI_FEATURE_OCCASIONS,
     AI_FEATURE_DRINKS,
@@ -120,7 +123,9 @@ AI_FEATURES: Final = [
     AI_FEATURE_PRODUCTS,
     AI_FEATURE_RECIPES,
     AI_FEATURE_RECEIPTS,
+    AI_FEATURE_INVENT,
 ]
+# all but AI_FEATURE_INVENT
 DEFAULT_AI_FEATURES: Final = [
     AI_FEATURE_OCCASIONS,
     AI_FEATURE_DRINKS,

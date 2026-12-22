@@ -425,9 +425,9 @@ class GetRecipeIntent(_EssensplanerIntent):
             recipe = manager.resolve_recipe(name=dish)
         else:
             upcoming = manager.next_meal()
-            if not upcoming or not upcoming.get("recipe_id"):
+            recipe = manager.recipe((upcoming or {}).get("recipe_id"))
+            if not upcoming or recipe is None:
                 return "Es ist keine Mahlzeit mit Rezept geplant. Welches Rezept meinst du?", None
-            recipe = manager.recipes[upcoming["recipe_id"]]
             servings = servings or upcoming.get("servings")
         view = manager.recipe_view(recipe, servings)
         speech = f"{view['name']} für {view['servings']} Portionen"
@@ -2068,7 +2068,7 @@ class SuggestDrinksIntent(_EssensplanerIntent):
                 target = f"zu {dish}"
         if not recipes and not titles and template is None:
             upcoming = manager.next_meal()
-            recipe = manager.recipes.get((upcoming or {}).get("recipe_id") or "")
+            recipe = manager.recipe((upcoming or {}).get("recipe_id"))
             if recipe is None:
                 raise _SpokenError("Zu welchem Gericht oder Anlass suchst du ein Getränk?")
             recipes = [recipe]

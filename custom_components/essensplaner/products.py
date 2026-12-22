@@ -1499,7 +1499,8 @@ def protected_ids(manager: EssensplanerManager) -> set[str]:
             continue
         if (pid := product_for_item(manager, item)) is not None:
             found.add(pid)
-    for recipe in manager.recipes.values():
+    trials = getattr(manager, "trial_recipes", {})  # 1.9.0: a variant keeps the products too
+    for recipe in (*manager.recipes.values(), *trials.values()):
         for ingredient in recipe.get("ingredients") or []:
             if isinstance(ingredient, dict) and ingredient.get("product_id"):
                 found.add(str(ingredient["product_id"]))

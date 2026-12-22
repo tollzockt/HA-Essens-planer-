@@ -1025,7 +1025,7 @@ def _match_recipe(manager: EssensplanerManager, text: str) -> dict[str, Any] | N
     the wrong recipe)."""
     if not text:
         return None
-    if (recipe := manager.recipes.get(text)) is not None:
+    if (recipe := manager.recipe(text)) is not None:
         return recipe
     if (recipe := manager.get_recipe_by_name(text)) is not None:
         return recipe
@@ -1056,7 +1056,7 @@ def normalize_item(
     recipe = None
     product = None
     if raw.get("recipe_id"):
-        recipe = manager.recipes.get(str(raw["recipe_id"]))
+        recipe = manager.recipe(str(raw["recipe_id"]))
         if recipe is None:
             raise _error("recipe_not_found", name=raw["recipe_id"])
     elif raw.get("recipe"):
@@ -1485,7 +1485,7 @@ def _occasion_dishes(
         if item.get("course") in (COURSE_DRINK, COURSE_EXTRA):
             continue
         courses.add(item.get("course") or COURSE_MAIN)
-        recipe = manager.recipes.get(item.get("recipe_id") or "")
+        recipe = manager.recipe(item.get("recipe_id"))
         if recipe is not None:
             recipes.append(recipe)
         elif item.get("title"):
@@ -1905,7 +1905,7 @@ def item_costs(
     store = None
     for item in occasion.get("items") or []:
         cost: float | None = None
-        recipe = manager.recipes.get(item.get("recipe_id") or "")
+        recipe = manager.recipe(item.get("recipe_id"))
         if recipe is not None:
             result = manager.recipe_cost(recipe, item.get("servings") or servings, day)
             cost = result["total"] if result["items"] else None
@@ -1970,7 +1970,7 @@ def occasion_entries(
 
     store = None
     for item in occasion.get("items") or []:
-        recipe = manager.recipes.get(item.get("recipe_id") or "")
+        recipe = manager.recipe(item.get("recipe_id"))
         if recipe is not None:
             dishes += 1
             base = recipe.get("servings") or manager.default_servings
@@ -2072,7 +2072,7 @@ def item_view(
         "image": None,
     }
     if item.get("recipe_id"):
-        recipe = manager.recipes.get(item["recipe_id"])
+        recipe = manager.recipe(item["recipe_id"])
         if recipe is None:
             view["missing"] = True
         else:

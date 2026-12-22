@@ -461,6 +461,9 @@
     "ai_invalid": {
       "message": "The AI {entity} returned no usable answer (JSON) – please try again."
     },
+    "ai_recipe_unfit": {
+      "message": "The AI's recipe does not fit ({reason}) – please try again."
+    },
     "ai_feature_off": {
       "message": "The AI is switched off for “{feature}” (Essensplaner panel → settings → 🤖 AI)."
     },

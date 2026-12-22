@@ -1924,7 +1924,7 @@ async def ws_drinks_suggest(
     try:
         recipes = []
         for recipe_id in msg.get("recipe_ids") or []:
-            recipe = manager.recipes.get(recipe_id)
+            recipe = manager.recipe(recipe_id)
             if recipe is None:
                 raise _error("recipe_not_found", name=recipe_id)
             recipes.append(recipe)

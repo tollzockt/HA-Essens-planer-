@@ -838,13 +838,13 @@ def async_setup_services(hass: HomeAssistant) -> None:
 
     async def update_recipe(call: ServiceCall) -> ServiceResponse:
         manager = get_manager(hass)
-        recipe = manager.resolve_recipe(name=call.data[ATTR_RECIPE])
+        recipe = manager.resolve_recipe(name=call.data[ATTR_RECIPE], trials=False)
         updated = manager.update_recipe(recipe["id"], _recipe_payload(call))
         return {"recipe": manager.recipe_view(updated)}
 
     async def delete_recipe(call: ServiceCall) -> ServiceResponse:
         manager = get_manager(hass)
-        recipe = manager.resolve_recipe(name=call.data[ATTR_RECIPE])
+        recipe = manager.resolve_recipe(name=call.data[ATTR_RECIPE], trials=False)
         manager.delete_recipe(recipe["id"])
         return {"deleted": manager.recipe_summary(recipe)}
 
@@ -992,7 +992,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
         exclude: set[str] = set()
         values = call.data.get("exclude") or []
         for value in split_list(values) if isinstance(values, str) else values:
-            recipe = manager.recipes.get(value) or manager.find_recipe(value)
+            recipe = manager.recipe(value) or manager.find_recipe(value)
             if recipe is not None:
                 exclude.add(recipe["id"])
         result = manager.replan_meal(
@@ -1163,7 +1163,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
         manager = get_manager(hass)
         ids = None
         if names := call.data.get("recipes"):
-            ids = [manager.resolve_recipe(name=n)["id"] for n in names]
+            ids = [manager.resolve_recipe(name=n, trials=False)["id"] for n in names]
         return {"version": 1, "recipes": manager.export_recipes(ids)}
 
     async def import_recipes(call: ServiceCall) -> ServiceResponse:

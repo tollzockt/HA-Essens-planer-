@@ -61,6 +61,7 @@ from .rewe import (
     rewe_enabled,
 )
 from .services import async_setup_services
+from .trials import async_setup_trials_websocket
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,6 +77,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async_setup_services(hass)
     async_setup_websocket(hass)
     async_setup_inventory_websocket(hass)  # the stock at home (1.5.1)
+    async_setup_trials_websocket(hass)  # recipes on trial, invented and varied (1.9.0)
     async_setup_inventory_scan_websocket(hass)  # the stock from photos (1.7.1)
     # receipt photos: upload and (signed) image links of the panel
     async_register_views(hass)
