@@ -10073,7 +10073,7 @@ class EssensplanerPanel extends HTMLElement {
           ${f("ai_features")}
           ${this._data?.ai?.sort ? `<div class="sfield"><div class="fhelp">🗂️ <b>Sortieren:</b> ${this._aiSortLine("products", true)}<br>${this._aiSortLine("recipes", true)}</div></div>` : ""}`;
         after += `<div class="hint sintro">📷 Kassenzettel-Fotos brauchen eine <b>KI-Aufgabe</b>, die Bilder lesen kann – ein Gesprächsagent bekommt keine Bilder. Eine eigene KI-Aufgabe dafür: <button class="btn small" data-spage="receipts">🧾 Kassenzettel-KI</button></div>
-          <div class="hint sintro">🔒 Die KI bekommt nur Rezeptnamen, Tags und Zutaten, Kettennamen, Angebotspreise, Monat, Gästezahl und euer Profil (Ernährung, Allergien, Geräte, Zeiten; mit eigenem Geschmack: Vornamen und was jemand mag oder nicht isst) – keine Adressen, Postleitzahlen, Notizen oder Kassenzettel-Texte. Antworten werden gegen deine Rezepte geprüft und nie ungefragt übernommen; während einer Anfrage sind die Essensplaner-Sprachbefehle für die KI gesperrt (keine Schleifen).</div>`;
+          <div class="hint sintro">🔒 Die KI bekommt Rezeptnamen, Tags, Zeiten und Kosten, deinen Vorrat mit Haltbarkeit, Angebote, Monat, Budget, Gästezahl und euer Profil (Ernährung, Allergien, Geräte, was jemand mag oder nicht isst) – aber keine Namen („Person 1“), Adressen, Postleitzahlen, Notizen oder Kassenzettel-Texte. Antworten werden gegen deine Rezepte geprüft und nie ungefragt übernommen; während einer Anfrage sind die Essensplaner-Sprachbefehle für die KI gesperrt (keine Schleifen).</div>`;
         break;
       }
       case "receipts":

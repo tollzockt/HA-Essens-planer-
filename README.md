@@ -149,10 +149,12 @@ Danach gibt es im Panel diese Knöpfe – nur für die angehakten Funktionen, au
 
 ### Was die KI bekommt
 
-- **Anlässe:** die Art des Anlasses („Grillabend“ – nicht der Name, den du ihm gibst), Monat, Zahl der Gäste und Kinder, die Gänge, die passenden Rezepte (Name, Gang, Kategorien), was schon im Anlass steht, deine ausgeschlossenen Zutaten und ob Alkohol erlaubt ist.
+- **Anlässe:** die Art des Anlasses („Grillabend“ – nicht der Name, den du ihm gibst), Monat, Zahl der Gäste und Kinder, die Gänge, die passenden Rezepte (Name, Gang, Kategorien), was schon im Anlass steht, deine ausgeschlossenen Zutaten, euer Profil (siehe unten) und ob Alkohol erlaubt ist.
 - **Getränke:** Namen und Kategorien der Gerichte, die Art des Anlasses, Monat, Gäste, Kinder, die Getränke nach Regeln und ob Alkohol erlaubt ist.
-- **Saisonplan:** Monat, Jahreszeit, was gerade Saison hat, die Zeiten des Jahres, die Tage und Mahlzeiten, die Planungsart und die passenden Rezepte (Name, Kategorien, Saison-Zutaten, Zutaten im Angebot, Kosten je Portion).
-- **Kassenzettel-Fotos:** nur das Bild. **Verbindungstest:** nur die feste Testanfrage.
+- **Wochenplan:** Monat, Jahreszeit, was gerade Saison hat, die Zeiten des Jahres, die Tage und Mahlzeiten, die Planungsart, dein Wochenbudget, was schon geplant ist (nur Rezeptnamen, sonst „eigenes Essen“), dein Vorrat (Lebensmittel, Menge, Haltbarkeit), angebrochene Packungen, euer Profil und bis zu 40 passende Rezepte (Name, Kategorien, Zeit, Bewertung, wann zuletzt gekocht, Saison-Zutaten, Zutaten im Angebot, Kosten je Portion, was es aus dem Vorrat verbraucht).
+- **Euer Profil:** Ernährung, Allergien, Lieblingsküchen und -aromen, Geräte, Kochtage und Zeiten. Wer eigene Vorlieben eingetragen hat, steht dort als „Person 1“, „Person 2“ … mit Ernährung, Allergien, Lieblingsessen und dem, was die Person nicht mag – ohne Namen.
+- **Sortieren:** Namen, Marken und Kategorien von Artikeln bzw. Namen, Zutaten und Kategorien von Rezepten.
+- **Kassenzettel- und Vorrats-Fotos:** nur das Bild. **Verbindungstest:** nur die feste Testanfrage.
 - **Nie:** Notizen, Namen von Anlässen oder Personen, Filialen, Adressen, Postleitzahlen, Kassenzettel-Texte, deine Einkaufsliste – und in den Diagnose-Daten stehen weder Fragen noch Antworten der KI.
 
 Ist die KI ein Cloud-Dienst (Anthropic, OpenAI, Google, Ollama-Cloud-Modelle), geht das an diesen Anbieter; eine lokale KI wie Ollama bleibt im Haus. KI-Antworten werden gegen deine Rezepte geprüft und nie ungefragt übernommen.
@@ -604,8 +606,8 @@ Daten © OpenStreetMap-Mitwirkende (ODbL). In den Diagnose-Daten sind Koordinate
 | `todo.essensplaner_shopping_list` | Die Einkaufsliste |
 | `button.essensplaner_create_shopping_list` | Einkaufsliste für die nächsten 7 Tage erstellen |
 | `button.essensplaner_auto_plan_week` | Freie Plätze der nächsten 7 Tage automatisch füllen |
-| `sensor.essensplaner_week_cost` | Geschätzte Kosten des Plans dieser Woche (€), Budget, Kosten je Tag |
-| `sensor.essensplaner_budget_remaining` | Restbudget der Woche (€) |
+| `sensor.essensplaner_week_cost` | Was der Einkauf für diese Woche an der Kasse etwa kostet (€, ganze Packungen, ohne was im Vorrat ist); dazu Budget, Kosten je Tag und `meals_total` (nur der verbrauchte Anteil) |
+| `sensor.essensplaner_budget_remaining` | Was vom Wochenbudget nach diesem Einkauf übrig ist (€) |
 | `sensor.essensplaner_offers` | Anzahl aktueller Angebote, die zu deinen Rezepten passen; Top-Angebote als Attribut |
 | `sensor.essensplaner_shopping_stores` | Anzahl Läden mit offenen Artikeln; Attribut `stores` je Laden mit offenen Artikeln, Zwischensumme, Ersparnis und Artikeln, dazu `main_store` |
 | `sensor.essensplaner_shopping_total` | Geschätzte Summe der offenen Einkaufsliste (€); Artikel mit/ohne Preis, Angebote, Ersparnis durch die Ladenwahl |

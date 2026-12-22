@@ -821,14 +821,21 @@ AI_INSTRUCTIONS = (
     "5. Beachte 'profile' (Ernährung, Allergien, Geräte, Lieblingsküchen und -aromen) und "
     "je Tag 'max_minutes' (höchstens so lange Zubereitungszeit 'minutes'); an Tagen mit "
     "'no_cooking' nur Frühstück und Snacks planen.\n"
-    "6. Verbrauche angebrochene frische Packungen ('open_rests', bis 'use_until') und Vorräte "
-    "('stock', zuerst die mit 'use_soon'), wenn ein Rezept aus 'candidates' dazu passt.\n"
+    "6. Nichts wegwerfen ist das Wichtigste: 'uses_up' nennt, was ein Rezept aus dem Vorrat "
+    "verbraucht und bis wann es weg muss. Plane für jedes dieser Lebensmittel ein Gericht, "
+    "spätestens an diesem Tag. Verbrauche auch angebrochene frische Packungen ('open_rests', "
+    "bis 'use_until') und Vorräte ('stock').\n"
+    "7. Mische Vertrautes mit Neuem: je Woche ein bis zwei Gerichte mit 'never_cooked' oder "
+    "lange nicht gekochte ('cooked_days_ago').\n"
     'Antworte nur mit JSON: {"plan": [{"date": "JJJJ-MM-TT", "meal": "<id aus meals>", '
     '"id": "<rezept-id>", "reason": "höchstens 10 Wörter"}], "order": ["<id>", …], '
     '"notes": "ein Satz zur Woche"} – "order" sind die übrigen passenden Rezepte, das '
     "passendste zuerst (höchstens 40)."
 )
 AI_DAY_CANDIDATES = 8  # per day the ids the rules rank best that day
+AI_RESCUE = 10  # 1.9.0: of the 40 candidates for food that has to go …
+AI_DISCOVER = 10  # … and for dishes nobody cooked for a while (or ever)
+AI_LONG_AGO = 60  # days
 AI_TIMEOUT = 180  # 1.5.1: a whole week (a local model is slow)
 AI_PAYLOAD_MAX = 16000
 REASON_MAX = 140
@@ -861,6 +868,55 @@ def rank_candidates(
         scored.append((manager._suggest_weight(recipe, ctx), recipe))
     scored.sort(key=lambda s: (-s[0], fold(s[1]["name"])))
     return [recipe for _, recipe in scored[: max(1, limit)]]
+
+
+def ai_candidates(
+    manager: EssensplanerManager,
+    start: date,
+    days: int,
+    meals: list[str],
+    tag: str | None = None,
+    max_time: int | None = None,
+    strategy: str | None = None,
+    servings: int | None = None,
+    exclude: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """What the AI may choose from (1.9.0): the rules' best – but always the dishes that use
+    food that has to go in these days, and some that were not cooked for a while."""
+    ranked = rank_candidates(
+        manager, start, days, meals, tag, max_time, strategy, servings, exclude, limit=10_000
+    )
+    if len(ranked) <= CANDIDATES:
+        return ranked
+    from . import inventory
+
+    ctx = inventory.context(manager, start)
+    last = start + timedelta(days=max(1, days) - 1)
+    servings = servings or manager.default_servings
+    chosen: set[str] = set()
+    if ctx is not None:
+        # one after the other for every food: the first ten must not all be cream dishes
+        by_food: dict[str, list[str]] = {}
+        for recipe in ranked:
+            for name, _until in inventory.rescues(manager, recipe, servings, ctx, last):
+                by_food.setdefault(name, []).append(recipe["id"])
+        for turn in range(AI_RESCUE):
+            for ids in by_food.values():
+                if turn < len(ids) and len(chosen) < AI_RESCUE:
+                    chosen.add(ids[turn])
+    today = manager.today()
+    rare = [
+        r["id"]
+        for r in ranked
+        if r["id"] not in chosen
+        and ((ago := _days_ago(today, r.get("last_cooked"))) is None or ago >= AI_LONG_AGO)
+    ]
+    chosen.update(rare[:AI_DISCOVER])
+    for recipe in ranked:
+        if len(chosen) >= CANDIDATES:
+            break
+        chosen.add(recipe["id"])
+    return [r for r in ranked if r["id"] in chosen]
 
 
 def day_candidates(
@@ -925,8 +981,12 @@ def ai_payload(
         if not manager.profile.cooks_on(day):
             entry["no_cooking"] = True
         days_view.append(entry)
+    from . import inventory, packs
+
     rows = []
     today = manager.today()
+    stock = inventory.context(manager, start)
+    last = start + timedelta(days=max(1, days) - 1)
     for recipe in candidates:
         cost = manager.recipe_cost(recipe, servings, around)
         season = recipe_season(manager, recipe, around)
@@ -956,6 +1016,10 @@ def ai_payload(
             row["rating"] = recipe["rating"]
         if (ago := _days_ago(today, recipe.get("last_cooked"))) is not None:
             row["cooked_days_ago"] = ago
+        else:
+            row["never_cooked"] = True
+        if uses := inventory.rescues(manager, recipe, servings, stock, last):
+            row["uses_up"] = [f"{name} (bis {until})" if until else name for name, until in uses]
         rows.append(row)
     planned = []
     for offset in range(-3, max(1, days) + 3):
@@ -988,12 +1052,10 @@ def ai_payload(
         "profile": summary_texts(manager.profile),
     }
     # 1.5.1: opened packs of fresh food and the stock at home (ingredients only)
-    from . import inventory, packs
-
     if rests := packs.open_rests(manager, start, days):
         payload["open_rests"] = rests
-    if stock := inventory.soon_for_ai(manager, around):
-        payload["stock"] = stock
+    if at_home := inventory.soon_for_ai(manager, start):
+        payload["stock"] = at_home
     if manager.weekly_budget:
         week = manager.week_overview(around)
         payload["budget"] = {
@@ -1104,7 +1166,7 @@ async def async_ai_plan(
     id)."""
     from .ai import _error, async_ai_json  # the AI module imports the manager
 
-    candidates = rank_candidates(
+    candidates = ai_candidates(
         manager, start, days, meals, tag, max_time, strategy, servings, exclude
     )
     if not candidates:

@@ -688,9 +688,17 @@ def related_keys(wanted: str, key: str) -> bool:
         return True
     if short == "ei":
         return any(word in _EGG_PARTS for word in words)
-    return all(
-        len(part) >= 4 and any(w.startswith(part) or w.endswith(part) for w in words)
-        for part in parts
+    return all(len(part) >= 4 and any(_in_word(part, w) for w in words) for part in parts)
+
+
+def _in_word(part: str, word: str) -> bool:
+    """The start or end of a word – "hack" also in "Rinderhackfleisch", "reis" also in
+    "Basmatireis" (whose key has lost its s; a Rührei has none)."""
+    return (
+        word.startswith(part)
+        or word.endswith(part)
+        or word.removesuffix("fleisch").endswith(part)
+        or (part.endswith("s") and f"{word}s".endswith(part) and not word.endswith("ruehrei"))
     )
 
 

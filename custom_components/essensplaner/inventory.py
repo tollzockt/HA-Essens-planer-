@@ -1207,6 +1207,10 @@ def overview(manager: EssensplanerManager, name: str | None = None) -> dict[str,
 # ----------------------------------------------------------------------
 
 
+# varieties written as one word (their keys lose the s) that serve for plain rice
+_RICE = {f"{sort}rei" for sort in ("basmati", "jasmin", "langkorn", "duft", "parboiled")}
+
+
 @lru_cache(maxsize=8192)
 def same_thing(a: str, b: str) -> bool:
     """Do two ingredient keys mean the same thing in the stock? The same key, a plain name
@@ -1216,6 +1220,8 @@ def same_thing(a: str, b: str) -> bool:
         return bool(a)
     if not a or not b:
         return False
+    if (a == "reis" and b in _RICE) or (b == "reis" and a in _RICE):
+        return True
     words_a, words_b = a.split(), b.split()
     if words_a[-1] == words_b[-1] and (len(words_a) == 1 or len(words_b) == 1):
         return not ((set(words_a[:-1]) | set(words_b[:-1])) & _PROCESSED)
@@ -2308,6 +2314,25 @@ def reasons(
     if plain:
         result.append(f"🏠 aus dem Vorrat: {', '.join(plain[:REASON_NAMES])}")
     return result[:3]
+
+
+def rescues(
+    manager: EssensplanerManager,
+    recipe: dict[str, Any],
+    servings: int | None,
+    ctx: dict[str, Any] | None,
+    last: date,
+) -> list[tuple[str, str]]:
+    """What a recipe uses of the stock that ends until last or has to go soon anyway (1.9.0,
+    for the AI's week plan): [(name, last good day or "")], the most urgent first."""
+    if ctx is None:
+        return []
+    found = []
+    for pool, level, _left in _matches(manager, recipe, servings, ctx):
+        until = str(pool.item.get("best_before") or "")[:10]
+        if level or (until and until <= last.isoformat()):
+            found.append((-level, until or "9999", pool.item["name"], until))
+    return [(name, until) for _level, _sort, name, until in sorted(found)][:3]
 
 
 def _plural(name: str) -> bool:
