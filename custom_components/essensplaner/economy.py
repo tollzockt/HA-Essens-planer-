@@ -219,17 +219,17 @@ class EconomyMixin:
         days the one before its first cooking day ("cook_day", else day)."""
         if not self.shopping_days:
             return day, True
-        cooking = self.item_cook_day(item, day)
+        cooking = max(self.item_cook_day(item, day), self.today())
         buy = self.buy_day(self._item_name(item), cooking, item.get("category"))
         if buy is None:
             return shopping_day_for(self, cooking), False
         return buy, True
 
-    @staticmethod
-    def item_cook_day(item: dict[str, Any], day: date) -> date:
-        """The first cooking day of a shopping item of the plan ("cook_day"), else day."""
+    def item_cook_day(self: EssensplanerManager, item: dict[str, Any], day: date) -> date:
+        """The first cooking day of a shopping item of the plan ("cook_day", at the earliest
+        today), else day."""
         try:
-            return date.fromisoformat(str(item["cook_day"]))
+            return max(date.fromisoformat(str(item["cook_day"])), self.today())
         except (KeyError, ValueError):
             return day
 
@@ -1155,15 +1155,16 @@ def _key_by_name(items: dict[str, Any], name: str) -> str | None:
 def shopping_day_for(manager: EssensplanerManager, day: date) -> date:
     """When the food for a meal on day is bought (1.9.0, option "Einkaufstage"): the last
     shopping day on or before it, not before today – today when none is left until then
-    (somebody has to go). Without shopping days the day itself."""
+    (somebody has to go). Without shopping days the day itself. A meal of a past day keeps
+    the shopping day before it (its costs do not follow today's offers)."""
     today = manager.today()
-    if day <= today:
-        return today
     days = manager.shopping_days
     if not days:
-        return day
-    for back in range(min(7, (day - today).days + 1)):
+        return max(day, today)
+    for back in range(7):
         shop = day - timedelta(days=back)
+        if day >= today > shop:
+            break
         if shop.weekday() in days:
             return shop
     return today
