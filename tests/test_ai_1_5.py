@@ -161,7 +161,8 @@ async def test_status(hass: HomeAssistant, setup_integration: MockConfigEntry) -
     status = ai.ai_status(hass, manager)
     assert status["configured"] is False and status["available"] is False
     assert status["ready"] == {
-        f: False for f in ("occasions", "drinks", "season", "products", "recipes", "receipts")
+        f: False
+        for f in ("occasions", "drinks", "season", "products", "recipes", "receipts", "invent")
     }
     _fake_agent(hass, _speech("{}"))
     manager = await _use(hass, setup_integration, ai_entity=AGENT, ai_features=["drinks"])

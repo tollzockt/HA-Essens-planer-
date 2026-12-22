@@ -125,6 +125,7 @@ async def test_data_export_ai_block(
         "products": True,  # 1.5.1: on by default (articles sorted by the AI)
         "recipes": True,
         "receipts": False,  # photos need an AI Task, not a conversation agent
+        "invent": False,  # 1.9.0: off until somebody switches it on
     }
     assert block["ready"]["occasions"] and block["ready"]["season"]
     assert AGENT not in repr(block)
