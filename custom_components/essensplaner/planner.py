@@ -607,7 +607,8 @@ class _Rater:
         trace: dict[int, dict[str, Any]] | None = None,
     ) -> tuple[dict[int, float], list[float]]:
         """What the week still needs per thing, and what is left of every lot. trace: per
-        slot what it took of the lots and what it has to buy."""
+        slot what it took of the lots and what it has to buy. The meals planned before and
+        after these days only take from the stock: their shopping is another list."""
         p = self.p
         left = self.amounts[:]
         late = self.late = [0.0] * len(left)
@@ -618,6 +619,7 @@ class _Rater:
             cooks[source] = cooks.get(source, 1) + 1
         until = self.until
         for kind, index, day in self.steps:
+            buys = True
             if kind:
                 dish = chosen[index]
                 if dish < 0 or index in links:
@@ -627,6 +629,7 @@ class _Rater:
             else:
                 needs = p.planned[index].needs
                 factor = 1
+                buys = p.planned[index].in_range
             for need in needs:
                 share = 1.0
                 for lot, amount in need.lots:
@@ -644,7 +647,7 @@ class _Rater:
                     if share < 0.03:
                         share = 0.0
                         break
-                if share:
+                if share and buys:
                     amount = need.amount * factor * share
                     missing[need.thing] = missing.get(need.thing, 0.0) + amount
                     if trace is not None and kind:
@@ -1000,14 +1003,23 @@ def report(problem: Problem, solution: Solution) -> Report:
                 shares,
             )
         )
-    saved = [i for i, _w, amount in rater.wanted if left[i] <= (1 - RESCUED) * amount]
+    # what these dishes use in time; what nobody uses although they could
+    helped = {lot for row in rows for lot in row.rescues}
+    saved = [
+        i for i, _w, amount in rater.wanted if i in helped and left[i] <= (1 - RESCUED) * amount
+    ]
     not_saved = [
         i
         for i, _w, amount in rater.wanted
         if left[i] > (1 - RESCUED) * amount and _ends_soon(problem, i)
     ]
     return Report(
-        rows, round(till, 2), round(kept, 2), saved, not_saved, _relaxed(problem, rater, solution)
+        rows,
+        round(till, 2),
+        round(kept, 2),
+        saved,
+        not_saved,
+        _relaxed(problem, rater, solution),
     )
 
 
@@ -1020,8 +1032,9 @@ def _much(problem: Problem, lot: int, take: float) -> bool:
 
 
 def _ends_soon(problem: Problem, lot: int) -> bool:
+    """It ends in these days – and is not over before they begin."""
     end = problem.lots[lot].end
-    return end is not None and (end - problem.start).days <= problem.days
+    return end is not None and 0 <= (end - problem.start).days <= problem.days
 
 
 def _relaxed(problem: Problem, rater: _Rater, solution: Solution) -> dict[str, int]:
@@ -1126,7 +1139,7 @@ class _Builder:
             if told:
                 end = date.fromisoformat(told)
                 days = (end - self.end).days
-                weight = 9.0 if days <= 2 else 3.0 if days <= 7 else 0.0
+                weight = 12.0 if days <= 2 else 3.0 if days <= 7 else 0.0
             elif (guess := inventory.estimated_until(item)) is not None:
                 end = guess
                 days = (guess - self.end).days

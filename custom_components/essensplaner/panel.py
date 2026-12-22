@@ -1999,7 +1999,7 @@ async def ws_plan_propose(
     if (manager := _loaded_manager(hass, connection, msg)) is None:
         return
     try:
-        start = parse_date(msg["start"], manager.today()) if msg.get("start") else None
+        start = parse_date(msg["start"], manager.today())[0] if msg.get("start") else None
     except DateParseError:
         connection.send_error(msg["id"], "invalid_date", "Das Datum wurde nicht verstanden.")
         return

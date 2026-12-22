@@ -865,8 +865,44 @@ async def _record_18(manager: Any, rec: Recorder) -> None:
     _restore(manager, saved)
 
 
+async def _record_proposals(manager: Any, rec: Recorder) -> None:
+    """1.9.0, the preview of a week: a proposal, what its buttons do and the empty cases
+    (always the same ones: the chance has a fixed seed)."""
+    from custom_components.essensplaner import proposals
+
+    chance = proposals.random.Random
+    proposals.random.Random = lambda *_args: chance(11)
+    saved = _snapshot(manager), copy.deepcopy(manager.plan)
+    try:
+        # the 7 days of the plan are full: a week further there is room
+        start = "2026-11-12"
+        view = await rec.ws_call("plan_propose", days=7)
+        view = await rec.ws_call("plan_propose", start=start, days=7)
+        first, second = ([r["date"], r["meal"]] for r in view["rows"][:2])
+        drafts: list[dict[str, Any]] = [
+            {"action": "lock", "slots": [first]},
+            {"action": "reroll", "slots": [second]},
+            {"action": "clear", "slots": [second]},
+            {"action": "reroll_all"},
+            {"action": "options", "options": {"motto": "asia"}},
+            {"action": "options", "options": {"strategy": "cheap"}},
+            {"action": "options", "options": {"double_meals": 2}},
+            {"action": "options", "options": {"meals": ["mittagessen", "abendessen"]}},
+        ]
+        if view["left"]:
+            drafts.append({"action": "use", "food": view["left"][0]["name"]})
+        for draft in drafts:
+            await rec.ws_call("plan_draft", proposal_id=view["id"], **draft)
+        await rec.ws_call("plan_apply", proposal_id=view["id"])
+    finally:
+        proposals.random.Random = chance
+        _restore(manager, saved[0])
+        manager.plan = saved[1]
+
+
 async def _record_changes(hass: Any, manager: Any, rec: Recorder) -> None:
     """Samples of answers of changing services (the data above stays as recorded)."""
+    await _record_proposals(manager, rec)
     await rec.service("replan_meal", date="2026-11-09", meal="abendessen")
     await rec.service("auto_plan", start_date="2026-11-11", days=5, meals=["abendessen"])
     await rec.service("generate_shopping_list", start_date="2026-11-04", days=7)

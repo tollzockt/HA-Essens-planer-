@@ -1587,7 +1587,8 @@ const STYLE = `
   .planmoney .big { font-size: 22px; font-weight: 700; }
   .planmoney .row { margin: 4px 0 0; flex-wrap: wrap; }
   .planfood { font-size: 13.5px; line-height: 1.45; }
-  .planfood.ok > span:first-child { font-weight: 500; }
+  .planmore > summary { white-space: nowrap; }
+  .planmore > summary .meta { overflow: hidden; text-overflow: ellipsis; }
   .planfood.warn > div:first-child { font-weight: 500; }
   .planleft { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; padding: 5px 0; }
   .planleft > span { flex: 1 1 130px; }
@@ -1616,6 +1617,7 @@ const STYLE = `
     .ochead .oname { grid-column: 1 / -1; }
     .tplgrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .prow .pd { width: 70px; }
+    .planleft > span { flex: 1 1 100%; }
     .planrows .prow { flex-wrap: wrap; }
     .planrows .pi { flex: 1 1 calc(100% - 82px); }
     .planrows .pa { flex: 1 1 100%; padding-left: 82px; }
@@ -5960,9 +5962,9 @@ class EssensplanerPanel extends HTMLElement {
     const rows = v.rows.map((r) => this._planRowHtml(st, r, dis)).join("");
     return `${err}${head}${mottos}${this._planOptionsHtml(st, dis)}${ai}
       ${v.count ? this._planMoneyHtml(st, dis) : ""}
-      ${v.count ? this._planFoodHtml(st, dis) : ""}
       ${empty ? `<div class="notice">${esc(empty)}</div>` : ""}
       <div class="plist planrows ${st.busy ? "busy" : ""}">${rows}</div>
+      ${v.count ? this._planLeftHtml(st, dis) : ""}
       ${v.relaxed.length && v.count ? `<div class="hint">Damit kein Tag leer bleibt: ${esc(v.relaxed.join(", "))}.</div>` : ""}
       ${v.count ? `<div class="planagain"><button class="btn" data-p="all" ${dis}>🎲 Neu würfeln</button>${this._aiOn("invent") ? `<button class="btn" data-p="invent" ${dis}>🤖 Neues Gericht erfinden</button>` : ""}<span class="hint">📌 bleibt beim Würfeln stehen.</span></div>` : ""}`;
   }
@@ -5987,23 +5989,29 @@ class EssensplanerPanel extends HTMLElement {
       o.double_meals >= 3 ? "" : `<button class="btn small" data-p="double" data-v="${o.double_meals + 1}" ${dis}>🍲 Öfter doppelt kochen</button>`,
     ].join("");
     return `<div class="planmoney ${v.over_budget ? "over" : ""}">
-      <div><span class="big">≈ ${eur(v.till)}</span> <span>an der Kasse</span>${v.kept >= 1 ? ` <span class="meta">davon bleiben ≈ ${eur(v.kept)} im Schrank</span>` : ""}</div>
-      ${v.occasions_total ? `<div class="meta">dazu Anlässe ≈ ${eur(v.occasions_total)}</div>` : ""}
-      ${v.allowance != null && !v.budget_note ? `<div class="meta">Budget für diese Tage: ${eur(v.allowance)}</div>` : ""}
+      <div><span class="big">≈ ${eur(v.till)}</span> an der Kasse</div>
+      <div class="meta">${[
+        v.kept >= 1 ? `≈ ${eur(v.kept)} davon bleiben im Schrank` : "",
+        v.allowance != null && !v.budget_note ? `Budget für diese Tage ${eur(v.allowance)}` : "",
+        v.occasions_total ? `Anlässe kosten extra ≈ ${eur(v.occasions_total)}` : "",
+      ].filter(Boolean).join(" · ")}</div>
+      ${v.rescued.length ? `<div class="planfood">⏳ Rechtzeitig verbraucht: ${v.rescued.map((x) => this._planFoodName(x)).join(", ")}</div>` : ""}
       ${v.budget_note ? `<div>⚠️ ${esc(v.budget_note)}</div><div class="row">${cheaper}</div>` : ""}
     </div>`;
   }
 
-  _planFoodHtml(st, dis) {
+  _planFoodName(x) {
+    return `${esc(x.name)}${x.label ? ` <span class="meta">${esc(x.label)}</span>` : ""}`;
+  }
+
+  /** The food that ends in these days and that no dish uses. */
+  _planLeftHtml(st, dis) {
     const v = st.view;
-    const name = (x) => `${esc(x.name)}${x.label ? ` <span class="meta">${esc(x.label)}</span>` : ""}`;
-    const saved = v.rescued.length ? `<div class="planfood ok"><span>⏳ Wird rechtzeitig verbraucht:</span> ${v.rescued.map(name).join(", ")}</div>` : "";
-    const left = v.left.length
-      ? `<div class="planfood warn"><div>⚠️ Bleibt übrig:</div>${v.left
-          .map((x, n) => `<div class="planleft"><span>${name(x)}</span><button class="btn small" data-p="use" data-v="${n}" ${dis}>🍳 Gericht dafür</button>${x.item_id ? `<button class="btn small" data-p="freeze" data-v="${esc(x.item_id)}" ${dis}>❄️ Einfrieren</button>` : ""}</div>`)
+    return v.left.length
+      ? `<div class="planfood warn"><div>⚠️ Das wird in diesen Tagen schlecht und bleibt übrig:</div>${v.left
+          .map((x, n) => `<div class="planleft"><span>${this._planFoodName(x)}</span><button class="btn small" data-p="use" data-v="${n}" ${dis}>🍳 Gericht dafür</button>${x.item_id ? `<button class="btn small" data-p="freeze" data-v="${esc(x.item_id)}" ${dis}>❄️ Einfrieren</button>` : ""}</div>`)
           .join("")}</div>`
       : "";
-    return saved + left;
   }
 
   _planRowHtml(st, r, dis) {
@@ -6044,7 +6052,7 @@ class EssensplanerPanel extends HTMLElement {
   _planFoot(st) {
     const n = st.view?.count || 0;
     if (!n) return `<button class="btn" data-p="discard">Schließen</button>`;
-    return `<button class="btn" data-p="discard">Verwerfen</button><button class="btn primary" data-p="apply" ${st.busy ? "disabled" : ""}>${st.busy && !st.row ? '<span class="spin">⏳</span> ' : "✓ "}${n} ${n === 1 ? "Mahlzeit" : "Mahlzeiten"} übernehmen</button>`;
+    return `<button class="btn" data-p="discard">Verwerfen</button><button class="btn primary" data-p="apply" ${st.busy ? "disabled" : ""}>${st.busy && !st.row ? '<span class="spin">⏳</span> ' : "✓ "}${n} übernehmen</button>`;
   }
 
   _planChange(st, ev) {
@@ -6090,9 +6098,8 @@ class EssensplanerPanel extends HTMLElement {
     if (p === "clear") return this._planDraft(st, "clear", { slots: slot }, null, k);
     if (p === "use") return this._planDraft(st, "use", { food: st.view.left[Number(v)]?.name }, "Ich suche ein Gericht dafür …");
     if (p === "freeze") {
-      const freezer = (this._data.inventory?.locations || []).find((l) => l.freezer) || { id: "freezer" };
       try {
-        await this._stockWs("inventory_update", { item_id: v, location: freezer.id });
+        await this._stockWs("inventory_update", { item_id: v, location: "gefrierschrank" });
       } catch (e) {
         return;
       }

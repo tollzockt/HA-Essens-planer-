@@ -717,9 +717,9 @@ def _reasons(
     for index in row.rescues[:2]:
         lot = problem.lots[index]
         if _estimated(manager, lot):
-            reasons.append(f"⏳ {lot.name} sollte bald weg")
+            reasons.append(f"⏳ {lot.name} bald aufbrauchen")
         else:
-            reasons.append(f"⏳ {lot.name} muss weg ({_until(lot.end, today)})")
+            reasons.append(f"⏳ {lot.name} aufbrauchen ({_until(lot.end, today)})")
     if row.stock:
         names = [problem.lots[i].name for i in row.stock]
         reasons.append(f"🏠 Aus dem Vorrat: {_names(names)}")

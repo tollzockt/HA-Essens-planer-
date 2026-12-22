@@ -216,7 +216,7 @@ async def test_preview_changes_nothing(hass: HomeAssistant, manager: Any) -> Non
     rows = _new(view)
     assert len(rows) == 7 and view["count"] == 7
     assert view["rescued"][0]["name"] == "Blattspinat"
-    assert any("Blattspinat muss weg (bis Fr)" in " ".join(r["reasons"]) for r in rows)
+    assert any("Blattspinat aufbrauchen (bis Fr)" in " ".join(r["reasons"]) for r in rows)
 
     async def change(action: str, *slots: tuple[str, str], **values: Any) -> dict[str, Any]:
         return await proposals.async_change(
@@ -269,6 +269,29 @@ async def test_till_is_the_shopping_list(hass: HomeAssistant, manager: Any) -> N
     with pytest.raises(ServiceValidationError) as err:
         proposals.apply(manager, USER, view["id"])
     assert err.value.translation_key == "proposal_gone"
+
+
+async def test_a_later_week(
+    hass: HomeAssistant, manager: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next week is planned while this one is full: this week's shopping does not count
+    for the budget of the next, and what is over by then is not "left over"."""
+    _options(monkeypatch, manager, **{CONF_BUDGET: 80})
+    _stock(manager, "Joghurt", 500, "g", -2)
+    _stock(manager, "Sahne", 200, "ml", 2)
+    manager.auto_plan(TODAY, 5, rng=random.Random(2))
+    view = await proposals.async_propose(
+        hass, manager, USER, start=date(2026, 11, 9), options={"double_meals": 0}
+    )
+    assert view["count"] == 7 and view["allowance"] == 80
+    assert manager.proposals[USER].report.till == pytest.approx(view["till"], abs=0.02)
+    assert view["till"] <= 80 and view["cheapest"] is None
+    assert view["left"] == []
+    # today in the middle of it: what is over already is not proposed as "left over"
+    manager.plan = {}
+    view = await proposals.async_propose(hass, manager, USER)
+    names = [x["name"] for x in (*view["left"], *view["rescued"])]
+    assert "Joghurt" not in names and "Sahne" in names
 
 
 async def test_apply_checks_again(hass: HomeAssistant, manager: Any) -> None:
@@ -435,7 +458,9 @@ async def test_websocket(hass: HomeAssistant, manager: Any, hass_ws_client: Any)
     answer = await ask(type=f"{DOMAIN}/plan_apply", proposal_id=view["id"])
     assert len(answer["result"]["saved"]) == 3
     assert len(manager.plan) == 3
-    answer = await ask(type=f"{DOMAIN}/plan_propose", days=2)
+    answer = await ask(type=f"{DOMAIN}/plan_propose", start="2026-11-04", days=2)
     assert answer["result"]["reason"] == "all_planned"
+    answer = await ask(type=f"{DOMAIN}/plan_propose", start="irgendwann")
+    assert answer["error"]["code"] == "invalid_date"
     answer = await ask(type=f"{DOMAIN}/plan_apply", proposal_id="", discard=True)
     assert answer["result"] == {"discarded": True} and manager.proposals == {}
