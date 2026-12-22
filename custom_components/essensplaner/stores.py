@@ -2556,6 +2556,11 @@ class StoresMixin:
         offers of other products there do not count.
         """
         day = day or self.today()
+        offers = True
+        if lead_days and self.shopping_days:
+            # 1.9.0: the offers of the day the item is bought (lead_days 0: of the day itself)
+            day, offers = self.item_buy_day(item, day)
+            lead_days = 0
         today = self.today().isoformat()
         name = self._item_name(item)
         key = item.get("key") or ingredient_key(name)
@@ -2593,7 +2598,7 @@ class StoresMixin:
         regular_entry = self._chosen_entry(item, retailer, branch_id)
         own_product = regular_entry is not None and bool(chosen.get("product_id"))
         if regular_entry is None and (item.get("product_id") or chosen.get("product_id")):
-            regular_entry = self._own_product_entry(item, retailer, branch_id, day)
+            regular_entry = self._own_product_entry(item, retailer, branch_id, day, offers)
             own_product = regular_entry is not None
         if regular_entry is None:
             regular_entry = self.regular_book(retailer).lookup(name)
@@ -2602,7 +2607,9 @@ class StoresMixin:
         # offers of the product itself price the item
         same_product = same_product or not self.has_estimate(name)
         for offer in (
-            [] if own_product else self.offers_for(name, day, lead_days, retailer=retailer)
+            []
+            if own_product or not offers
+            else self.offers_for(name, day, lead_days, retailer=retailer)
         ):
             if (offer.get("valid_to") or "9999")[:10] < today:
                 continue  # no longer buyable
@@ -2627,6 +2634,7 @@ class StoresMixin:
         retailer: str | None,
         branch_id: str | None,
         day: date,
+        offers: bool = True,
     ) -> PriceEntry | None:
         """The price of the item's own product (product_id of the recipe / "Produkt
         wechseln" / shopping_add, or of its picked price) at a chain: the product there or
@@ -2640,7 +2648,7 @@ class StoresMixin:
         chosen = item.get("chosen") if isinstance(item.get("chosen"), dict) else {}
         for pid in (item.get("product_id"), chosen.get("product_id")):
             if pid and (product := _at_retailer(store, pid, chain)) is not None:
-                return product_entry(product, day, branch_id)
+                return product_entry(product, day, branch_id, offers)
         return None
 
     def assign_stores(
@@ -3056,6 +3064,7 @@ class StoresMixin:
         key = item.get("key")
         if store is None or not retailer or not key:
             return None, None, None
+        buy, offers = self.item_buy_day(item, day)  # 1.9.0: with shopping days
         chosen = item.get("chosen") if isinstance(item.get("chosen"), dict) else {}
         amounts = self._item_amounts(item)
         as_packs = item.get("source") != "plan"
@@ -3089,14 +3098,14 @@ class StoresMixin:
                 if cost is _UNSET:
                     cost = self.price_at(item, retailer, branch_id, day)
                 return self._product_behind(item, retailer, branch_id, cost, day)
-            entry = product_entry(own, day, branch_id)
+            entry = product_entry(own, buy, branch_id, offers)
             new = (
                 counted(item, item_cost(amounts, key, entry, category, as_packs)) if entry else None
             )
             return own, REASON_MANUAL, (new, entry) if new and entry else None
-        product, reason = choose_for_item(self, view, retailer, branch_id, day)
+        product, reason = choose_for_item(self, view, retailer, branch_id, buy, offers)
         if product is not None and reason not in (REASON_OFFER, REASON_CHEAPEST):
-            entry = product_entry(product, day, branch_id)
+            entry = product_entry(product, buy, branch_id, offers)
             new = (
                 counted(item, item_cost(amounts, key, entry, category, as_packs)) if entry else None
             )
@@ -3135,15 +3144,18 @@ class StoresMixin:
         amounts = self._item_amounts(item)
         as_packs = item.get("source") != "plan"
         category = item.get("category")
+        buy, offers = self.item_buy_day(item, day)
         if cheapest is None:
-            best = best_for(self, key, retailer, amounts, day, branch_id, category, as_packs)
+            best = best_for(
+                self, key, retailer, amounts, buy, branch_id, category, as_packs, offers
+            )
             product = best["product"] if best else None
             reason = (REASON_OFFER if best["entry"].offer else REASON_CHEAPEST) if best else None
         else:
             product, reason = cheapest
         if product is None:
             return None, None, None
-        entry = product_entry(product, day, branch_id)
+        entry = product_entry(product, buy, branch_id, offers)
         new = counted(item, item_cost(amounts, key, entry, category, as_packs)) if entry else None
         if new is None or entry is None:
             if cost is None and entry is not None:
@@ -3181,7 +3193,7 @@ class StoresMixin:
         )
         if product is None:
             return
-        slim = slim_product(product, new[1] if new else None, day)
+        slim = slim_product(product, *self._slim_price(item, product, new, day))
         alternative["product"] = {k: slim[k] for k in ALTERNATIVE_PRODUCT_FIELDS}
         if new is not None:
             alternative["price"] = new[0][0]
@@ -3228,10 +3240,28 @@ class StoresMixin:
                 continue
             if new is not None:
                 self._reprice_item(item, new[0], new[1])
-            item["product"] = slim_product(product, new[1] if new else None, day)
+            item["product"] = slim_product(product, *self._slim_price(item, product, new, day))
             item["product_reason"] = reason
             count += 1
         return count
+
+    def _slim_price(
+        self: EssensplanerManager,
+        item: dict[str, Any],
+        product: dict[str, Any],
+        new: tuple[tuple[float, int], PriceEntry] | None,
+        day: date | None,
+    ) -> tuple[PriceEntry | None, date | None]:
+        """(price entry, day) for products.slim_product(): the price the item gets with the
+        product, else the product's own on the day it is bought (1.9.0: shopping days)."""
+        if new is not None:
+            return new[1], day
+        if day is None or not self.shopping_days:
+            return None, day
+        from .products import product_entry
+
+        buy, offers = self.item_buy_day(item, day)
+        return product_entry(product, buy, None, offers), None
 
     def _reprice_item(
         self: EssensplanerManager,

@@ -170,6 +170,12 @@
         "vegetarisch": "Vegetarisch",
         "reste": "Reste"
       }
+    },
+    "leftover_location": {
+      "options": {
+        "kuehlschrank": "Kühlschrank",
+        "gefrierschrank": "Gefrierschrank"
+      }
     }
   },
   "entity": {
@@ -287,6 +293,24 @@
     },
     "inventory_rules_full": {
       "message": "Es gibt schon {count} Mindestbestände – bitte erst einen löschen."
+    },
+    "portions_invalid": {
+      "message": "Wie viele Portionen? Möglich sind bis zu {count}."
+    },
+    "portions_not_enough": {
+      "message": "Von „{title}“ ist nicht mehr genug da – frei: {left}."
+    },
+    "portions_expired": {
+      "message": "„{title}“ ist nur bis zum {date} gut."
+    },
+    "meal_slot_taken": {
+      "message": "Am {date} ist als {meal} schon etwas geplant."
+    },
+    "move_to_past": {
+      "message": "Verschieben geht nur auf heute oder einen späteren Tag."
+    },
+    "no_free_slot": {
+      "message": "In den nächsten {days} Tagen ist kein Platz im Plan frei."
     },
     "inventory_rule_not_found": {
       "message": "Diesen Mindestbestand gibt es nicht (mehr)."
@@ -944,6 +968,18 @@
         "meal": {
           "name": "Mahlzeit",
           "description": "Frühstück, Mittagessen, Snack oder Abendessen."
+        },
+        "cooked": {
+          "name": "Gekocht",
+          "description": "Aus: Die Mahlzeit wurde doch nicht gekocht – ihre Zutaten kommen zurück in den Vorrat."
+        },
+        "leftover_portions": {
+          "name": "Übrige Portionen",
+          "description": "Gekochte Portionen, die in den Vorrat kommen (und später eingeplant werden können)."
+        },
+        "leftover_location": {
+          "name": "Portionen kommen in den",
+          "description": "Kühlschrank (3 Tage gut) oder Gefrierschrank (90 Tage)."
         }
       }
     },

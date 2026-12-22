@@ -25,7 +25,7 @@ flexitarians, no dish twice within six days."""
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from functools import lru_cache
 import math
@@ -33,6 +33,7 @@ import random
 import time as clock
 from typing import TYPE_CHECKING, Any
 
+from . import leftovers
 from .const import ALL_MEALS, STRATEGY_BALANCED, STRATEGY_CHEAP, STRATEGY_SEASONAL
 from .ingredients import aggregate, fold, guess_category
 
@@ -454,8 +455,9 @@ class Dish:
     meat: bool = False
     is_meal: bool = True
     points: float = 0.0
-    # cooked portions from the stock: no cooking, no cost
+    # cooked portions from the stock (the id of their row): no cooking, no cost
     portion: str | None = None
+    until: int | None = None  # … and the last day they are good
     gives: frozenset[str] = frozenset()
     wants: frozenset[str] = frozenset()
 
@@ -1097,7 +1099,15 @@ class Request:
     # recipes that are not in the book (drafts of the AI, variants)
     drafts: list[dict[str, Any]] = field(default_factory=list)
     # {recipe id: points} on top (dishes that should stay or come in)
+    portions: bool = True  # cooked portions of the stock may be a meal
     bonus: dict[str, float] = field(default_factory=dict)
+
+
+# cooked portions of the stock among the candidates (1.9.0): "stock:<id of the row>"
+PORTION_ID = "stock:"
+PORTION_FRIDGE = 10.0  # they are good for a few days
+PORTION_FROZEN = 0.5  # … these can wait
+PORTION_FROZEN_WEEK = 2  # at most this many a week, the oldest first
 
 
 class _Builder:
@@ -1105,10 +1115,12 @@ class _Builder:
 
     def __init__(self, manager: EssensplanerManager, request: Request) -> None:
         from . import inventory
+        from .economy import shopping_day_for
 
         self.m = manager
         self.r = request
         self.end = request.start + timedelta(days=max(1, request.days) - 1)
+        self.buy = shopping_day_for(manager, request.start)  # 1.9.0, "Einkaufstage"
         self.things: list[Thing] = []
         self.by_key: dict[str, int] = {}
         self.entries: list[Any] = []
@@ -1134,7 +1146,7 @@ class _Builder:
         end: date | None = None
         weight = 0.0
         frozen = inventory.is_frozen(item)
-        if not frozen:
+        if not frozen and not item.get("dish"):  # portions are meals: _portions()
             told = item.get("best_before")
             if told:
                 end = date.fromisoformat(told)
@@ -1189,11 +1201,11 @@ class _Builder:
         if retailer := manager.main_retailer:
             from .products import best_for
 
-            best = best_for(manager, key, retailer, None, self.r.start, None, category, True)
+            best = best_for(manager, key, retailer, None, self.buy, None, category, True)
             if best is not None:
                 entry = best["entry"]
         if entry is None:
-            entry = manager.best_price(item["name"], self.r.start)[0]
+            entry = manager.best_price(item["name"], self.buy)[0]
         pack, unit = (None, "")
         if entry is not None:
             pack, unit = to_pricing_base(entry.amount, entry.unit)
@@ -1272,7 +1284,6 @@ class _Builder:
             if self.rests
             else ()
         )
-        gives, wants = _kitchen(recipe)
         return Dish(
             recipe["id"],
             recipe["name"],
@@ -1283,16 +1294,37 @@ class _Builder:
             is_meat(recipe),
             recipe_kind(recipe) == KIND_MEAL,
             points,
-            None,
-            gives,
-            wants,
+            gives=leftovers.gives(recipe),
+            wants=leftovers.wants(recipe),
         )
 
-
-def _kitchen(recipe: dict[str, Any]) -> tuple[frozenset[str], frozenset[str]]:
-    """What a dish leaves for another one and what it can be made of (boiled potatoes ->
-    fried potatoes)."""
-    return frozenset(), frozenset()
+    def portions(self, servings: int, skip: set[tuple[str, str]]) -> list[Dish]:
+        """Cooked portions of the stock that are a meal for everybody."""
+        weeks = math.ceil(max(1, self.r.days) / 7)
+        frozen = 0
+        result: list[Dish] = []
+        for row in leftovers.plannable(self.m, self.r.start, skip):
+            if float(row["portions"]) + 1e-6 < servings:
+                continue
+            if row["frozen"]:
+                frozen += 1
+                if frozen > PORTION_FROZEN_WEEK * weeks:
+                    continue
+            recipe = self.m.recipe(row["recipe_id"]) or {"name": row["title"], "ingredients": []}
+            until = row["until"]
+            result.append(
+                Dish(
+                    f"{PORTION_ID}{row['item_id']}",
+                    row["title"],
+                    (),
+                    features_of(recipe),
+                    frozenset(m for m in self.r.meals if m in MAIN_MEALS),
+                    points=PORTION_FROZEN if row["frozen"] else PORTION_FRIDGE,
+                    portion=row["item_id"],
+                    until=(date.fromisoformat(until) - self.r.start).days if until else None,
+                )
+            )
+        return result
 
 
 def new_dishes_count(manager: EssensplanerManager) -> bool:
@@ -1454,7 +1486,10 @@ def build_problem(
                     continue
             elif number < -REPEAT_DAYS:
                 continue
-            leftover = isinstance(entry.get("leftover_of"), dict)
+            leftover = (
+                isinstance(entry.get("leftover_of"), dict)
+                or leftovers.from_stock(entry) is not None
+            )
             needs: tuple[Need, ...] = ()
             if day >= manager.today() and not entry.get("cooked"):
                 found, _without, _counted = manager.entry_ingredients(day, meal, entry)
@@ -1502,6 +1537,9 @@ def build_problem(
         points += rng.gauss(0.0, weights.noise) + request.bonus.get(rid, 0.0)
         index_of[rid] = len(dishes)
         dishes.append(builder.dish(recipe, servings, points))
+    for dish in builder.portions(servings, replaced) if request.portions else ():
+        index_of[dish.id] = len(dishes)
+        dishes.append(replace(dish, points=dish.points + request.bonus.get(dish.id, 0.0)))
 
     near: dict[str, list[int]] = {}
     for meal in planned:
@@ -1515,6 +1553,10 @@ def build_problem(
         for dish in dishes:
             if slot.meal not in dish.meals or dish.id in avoid or dish.id in chosen_by_hand:
                 row.append(None)
+                continue
+            if dish.portion is not None:
+                good = dish.until is None or slot.day <= dish.until
+                row.append(dish.points if good else None)
                 continue
             points = dish.points
             if slot.main:
@@ -1567,11 +1609,21 @@ def _rest_days(
     resting: list[int],
     position: dict[tuple[str, str], int],
 ) -> None:
-    """Days without cooking eat the leftovers of a cooking day before (the same meal, at
-    most two days earlier, one meal per cooking day) – else they stay free."""
+    """Days without cooking eat cooked portions of the stock or the leftovers of a cooking
+    day before (the same meal, at most two days earlier, one meal per cooking day) – else
+    they stay free."""
+    portions = [n for n, dish in enumerate(problem.dishes) if dish.portion is not None]
     drop: list[int] = []
     for index in resting:
         if index in problem.links:
+            continue
+        ready = [
+            n
+            for n in portions
+            if problem.fit[index][n] is not None and n not in problem.locked.values()
+        ]
+        if ready:
+            problem.locked[index] = ready[0]
             continue
         slot = problem.slots[index]
         for back in range(1, DOUBLE_DAYS + 1):

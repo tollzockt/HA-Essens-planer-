@@ -15,6 +15,7 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CONF_BUDGET,
     CONF_OFFERS_SOURCE,
+    CONF_SHOPPING_DAYS,
     CONF_STORES,
     CONF_STRATEGY,
     CONF_WATCHLIST,
@@ -38,6 +39,7 @@ from .ingredients import (
     is_pantry_item,
     scale_ingredient,
 )
+from .inventory import bought_days
 from .offers import leaflet_week_end, manual_offer, offer_matches, store_allowed
 from .pricing import (
     LayeredPriceBook,
@@ -50,6 +52,7 @@ from .pricing import (
     package_cost,
     unit_price,
 )
+from .profile import WEEKDAYS
 from .retailers import DEFAULT_STORES, RETAILERS, STORES, resolve_retailer, retailer_name
 
 if TYPE_CHECKING:
@@ -143,7 +146,7 @@ class EconomyMixin:
     _cost_cache: dict[tuple, dict[str, Any]]
     _till_cache: dict[tuple[date, date], float]
     _offer_name_cache: dict[tuple[str, str | None], list[dict[str, Any]]]
-    _offer_day_cache: dict[date, Any]
+    _offer_day_cache: dict[Any, Any]
     _recipes_using_cache: dict[tuple[str, ...], list[str]]
 
     # ------------------------------------------------------------------
@@ -185,6 +188,51 @@ class EconomyMixin:
         """Default planning strategy."""
         value = self.options.get(CONF_STRATEGY) or STRATEGY_BALANCED
         return value if value in STRATEGIES else STRATEGY_BALANCED
+
+    # ------------------------------------------------------------------
+    # Shopping days (1.9.0)
+    # ------------------------------------------------------------------
+
+    @property
+    def shopping_days(self: EssensplanerManager) -> frozenset[int]:
+        """The weekdays (0 = Monday) of the option "Einkaufstage" (empty: any day)."""
+        chosen = self.options.get(CONF_SHOPPING_DAYS)
+        if not isinstance(chosen, (list, tuple)) or not chosen:
+            return frozenset()
+        return frozenset(n for n, day in enumerate(WEEKDAYS) if day in chosen)
+
+    def buy_day(
+        self: EssensplanerManager, name: str, day: date, category: str | None = None
+    ) -> date | None:
+        """The day an ingredient for a meal on day is bought (shopping_day_for()); None: it
+        does not keep that long (mince of Saturday for Thursday) – no offer counts then."""
+        shop = shopping_day_for(self, day)
+        gap = (day - shop).days
+        if gap <= 0:
+            return shop
+        keeps = bought_days(name, category)
+        return shop if keeps is None or gap <= keeps else None
+
+    def item_buy_day(
+        self: EssensplanerManager, item: dict[str, Any], day: date
+    ) -> tuple[date, bool]:
+        """(the day a shopping item is priced for, whether offers count) – with shopping
+        days the one before its first cooking day ("cook_day", else day)."""
+        if not self.shopping_days:
+            return day, True
+        cooking = max(self.item_cook_day(item, day), self.today())
+        buy = self.buy_day(self._item_name(item), cooking, item.get("category"))
+        if buy is None:
+            return shopping_day_for(self, cooking), False
+        return buy, True
+
+    def item_cook_day(self: EssensplanerManager, item: dict[str, Any], day: date) -> date:
+        """The first cooking day of a shopping item of the plan ("cook_day", at the earliest
+        today), else day."""
+        try:
+            return max(date.fromisoformat(str(item["cook_day"])), self.today())
+        except (KeyError, ValueError):
+            return day
 
     # ------------------------------------------------------------------
     # Price book & offers index
@@ -236,7 +284,9 @@ class EconomyMixin:
         lead_days: int = 3,
         retailer: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Offers usable for an ingredient (on a given day, optionally of one retailer)."""
+        """Offers usable for an ingredient (on a given day, optionally of one retailer).
+        1.9.0, with shopping days: for a meal on this day – valid on the day it is bought
+        (buy_day()); lead_days 0 asks for the day itself."""
         self._ensure_price_context()
         index = self._offers_index()
         if not index:
@@ -266,6 +316,10 @@ class EconomyMixin:
             cache[cache_key] = [o for o in found if self._offer_in_scope(o, retailer, active)]
         found = list(cache[cache_key])
         if day is not None:
+            if lead_days and self.shopping_days:
+                if (buy := self.buy_day(name, day)) is None:
+                    return []
+                day, lead_days = buy, 0
             found = [o for o in found if offer_valid_on(o, day, lead_days)]
         return found
 
@@ -365,6 +419,16 @@ class EconomyMixin:
         if not self.offers:
             return "-"
         cache = self._offer_day_cache
+        if self.shopping_days:
+            # 1.9.0: the offers of the shopping day – and how long before the meal it is
+            # (what does not keep that long is not bought then)
+            shop = shopping_day_for(self, day)
+            if ("shop", shop) not in cache:
+                cache[("shop", shop)] = frozenset(
+                    o.get("id") for o in self.offers if offer_valid_on(o, shop, 0)
+                )
+            valid = cache[("shop", shop)]
+            return (valid, max(0, (day - shop).days)) if valid else valid
         if day not in cache:
             cache[day] = frozenset(o.get("id") for o in self.offers if offer_valid_on(o, day))
         return cache[day]
@@ -671,10 +735,11 @@ class EconomyMixin:
     def price_shopping_items(
         self: EssensplanerManager, items: list[dict[str, Any]], day: date
     ) -> float:
-        """Add price/offer info to aggregated shopping items. Returns the total."""
+        """Add price/offer info to aggregated shopping items (day: the first day of the
+        list; an item with its own "cook_day" for that one). Returns the total."""
         total = 0.0
         for item in items:
-            best, regular = self.best_price(item["name"], day)
+            best, regular = self.best_price(item["name"], self.item_cook_day(item, day))
             item["price"] = None
             item["offer"] = None
             for entry in (best, regular):
@@ -1136,6 +1201,24 @@ def _key_by_name(items: dict[str, Any], name: str) -> str | None:
         ),
         None,
     )
+
+
+def shopping_day_for(manager: EssensplanerManager, day: date) -> date:
+    """When the food for a meal on day is bought (1.9.0, option "Einkaufstage"): the last
+    shopping day on or before it, not before today – today when none is left until then
+    (somebody has to go). Without shopping days the day itself. A meal of a past day keeps
+    the shopping day before it (its costs do not follow today's offers)."""
+    today = manager.today()
+    days = manager.shopping_days
+    if not days:
+        return max(day, today)
+    for back in range(7):
+        shop = day - timedelta(days=back)
+        if day >= today > shop:
+            break
+        if shop.weekday() in days:
+            return shop
+    return today
 
 
 def _offer_short(offer: dict[str, Any]) -> dict[str, Any]:

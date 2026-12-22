@@ -43,6 +43,7 @@ from .edeka import SOURCE_EDEKA, async_refresh_edeka_offers, edeka_enabled
 from .intents import async_register_intents, async_remove_intents
 from .inventory import async_setup_inventory_websocket
 from .inventory_scan import async_setup_inventory_scan_websocket
+from .leftovers import async_setup_leftovers_websocket
 from .manager import EssensplanerManager
 from .online_prices import STATUS_BLOCKED, STATUS_ERROR, OnlinePriceSource
 from .panel import (
@@ -79,6 +80,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async_setup_inventory_websocket(hass)  # the stock at home (1.5.1)
     async_setup_trials_websocket(hass)  # recipes on trial, invented and varied (1.9.0)
     async_setup_inventory_scan_websocket(hass)  # the stock from photos (1.7.1)
+    async_setup_leftovers_websocket(hass)  # cooked portions, "Gestern gekocht?" (1.9.0)
     # receipt photos: upload and (signed) image links of the panel
     async_register_views(hass)
     # article search: REWE online shop and ALDI SÜD (experimental, only while their option

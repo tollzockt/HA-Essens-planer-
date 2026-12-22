@@ -76,6 +76,11 @@ class MealPlanCalendar(EssensplanerEntity, CalendarEntity):
             description_parts.append(
                 f"Vorgekocht am {leftover['weekday']} ({leftover['meal_label']})"
             )
+        elif stock := view.get("from_stock"):
+            # 1.9.0: cooked portions of the stock
+            description_parts.append(
+                " · ".join(filter(None, ("Aus dem Vorrat – nichts zu kochen", stock["hint"])))
+            )
         elif recipe:
             servings = view.get("cook_servings") or view.get("servings")
             lines = self.manager.recipe_view(recipe, servings)["ingredient_lines"]

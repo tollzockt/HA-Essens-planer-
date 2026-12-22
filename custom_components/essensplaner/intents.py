@@ -19,7 +19,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, intent
 import voluptuous as vol
 
-from . import inventory
+from . import inventory, leftovers
 from .ai import AI_ACTIVE, AI_REFUSED_DE
 from .const import DOMAIN, MEAL_LABELS, MEAL_SNACK, SPLIT_OFF
 from .dates import describe_date
@@ -680,17 +680,35 @@ class MarkCookedIntent(_EssensplanerIntent):
         vol.Optional("dish", description="Gericht/Rezeptname"): cv.string,
         vol.Optional("date", description=_DATE_DESC): cv.string,
         vol.Optional("meal", description=_MEAL_DESC): cv.string,
+        vol.Optional(
+            "leftover_portions",
+            description="Übrige Portionen, die in den Vorrat kommen/portions left over",
+        ): _INT_1_30,
+        vol.Optional(
+            "leftover_location",
+            description="Wohin die Portionen kommen: Kühlschrank (Standard) oder Gefrierschrank",
+        ): cv.string,
     }
 
     async def _async_handle(self, hass, manager, values):
         day, hint = resolve_day(manager, values.get("date"))
         meal = resolve_meal(manager, values.get("meal"), hint, default=False)
         recipe = manager.resolve_recipe(name=values["dish"]) if values.get("dish") else None
-        recipe = manager.mark_cooked(recipe, day, meal)
+        recipe, portions = leftovers.cooked_with_portions(
+            manager,
+            recipe,
+            day,
+            meal,
+            values.get("leftover_portions"),
+            values.get("leftover_location"),
+        )
+        added = f" {portions['text']}: im {portions['location_label']}." if portions else ""
+        data = {"portions": portions} if portions else {}
         if recipe is None:
-            return "Alles klar, ich habe es als gekocht markiert.", None
-        return f"Alles klar, {recipe['name']} ist als gekocht vermerkt.", {
-            "recipe": manager.recipe_summary(recipe)
+            return f"Alles klar, ich habe es als gekocht markiert.{added}", data or None
+        return f"Alles klar, {recipe['name']} ist als gekocht vermerkt.{added}", {
+            "recipe": manager.recipe_summary(recipe),
+            **data,
         }
 
 
@@ -2195,6 +2213,10 @@ class PlanLeftoverIntent(_EssensplanerIntent):
         )
         view = manager.plan_leftover(day, meal, src_day, src_meal, servings=values.get("servings"))
         link = view["leftover_of"]
+        if link is None:  # more of the portions in the stock (1.9.0)
+            when = describe_date(day, manager.today())
+            speech = f"Alles klar: {view['dish']} aus dem Vorrat gibt es auch {when}."
+            return speech, {"entry": view, "cooking": None}
         cooking_day = date.fromisoformat(link["date"])
         cooking = manager.entry_view(
             cooking_day, link["meal"], manager.plan[link["date"]][link["meal"]]

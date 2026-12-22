@@ -164,6 +164,9 @@ PROFILE_KEYS: Final = (
     CONF_WEEKDAY_TIME,
     CONF_WEEKEND_TIME,
 )
+# the days somebody shops (1.9.0, settings: next to the cooking days): an offer counts for a
+# meal when it is valid on the last shopping day before it; empty = any day
+CONF_SHOPPING_DAYS: Final = "shopping_days"
 # leaflets of all saved branches (1.5, only with marktguru)
 CONF_ALL_LEAFLETS: Final = "all_leaflets"
 DEFAULT_ALL_LEAFLETS: Final = True

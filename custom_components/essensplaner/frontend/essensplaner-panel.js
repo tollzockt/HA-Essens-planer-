@@ -415,7 +415,7 @@ const SETTINGS_PAGES = {
   pantry: { emoji: "🧂", title: "Vorrat", fields: ["pantry_staples"] },
   household: { emoji: "👨‍👩‍👧", title: "Haushalt", fields: ["default_servings"] },
   meals: { emoji: "🍳", title: "Mahlzeiten", fields: ["enabled_meals", "default_meal", "time_fruehstueck", "time_mittagessen", "time_snack", "time_abendessen"] },
-  days: { emoji: "📅", title: "Tage, an denen du kochst", fields: ["cook_days"] },
+  days: { emoji: "📅", title: "Koch- und Einkaufstage", fields: ["cook_days", "shopping_days"] },
   time: { emoji: "⏰", title: "Zeit unter der Woche", fields: ["weekday_time", "weekend_time"] },
   budget: { emoji: "💰", title: "Wochenbudget", fields: ["weekly_budget", "occasions_in_budget"] },
   strategy: { emoji: "⚖️", title: "Planungsart", fields: ["plan_strategy"] },
@@ -463,6 +463,7 @@ const SETTING_INFO = {
   liked_flavors: ["Lieblingsaromen", "Gerichte mit diesen Aromen kommen etwas öfter dran – ein Wunsch, kein Filter."],
   kitchen: ["Geräte in deiner Küche", "Braucht ein Rezept ein Gerät, das fehlt (z. B. Grill, Waffeleisen, Heißluftfritteuse), plant der Auto-Plan es nicht ein. Steht „im Ofen oder in der Mikrowelle“ im Rezept, reicht eins davon. Bei Anlässen kommen solche Rezepte nur seltener."],
   cook_days: ["Kochtage", "An den anderen Tagen plant der Auto-Plan kein Mittag- und Abendessen – höchstens die Reste vom Kochtag davor (doppelt kochen). Frühstück und Snacks plant er immer."],
+  shopping_days: ["Einkaufstage", "Wann du einkaufst. Angebote zählen dann nur, wenn sie am Einkaufstag gelten und die Ware bis zum Kochen hält. Ohne Auswahl zählt der Kochtag."],
   weekday_time: ["Montag bis Freitag", "So lange darf ein Mittag- oder Abendessen höchstens dauern. Gibt es zu wenige passende Rezepte, kommen längere dazu – mit dem Hinweis „⏱️ länger als …“."],
   weekend_time: ["Samstag und Sonntag", ""],
   default_servings: ["Personen", "So viele Portionen plant der Essensplaner für jede Mahlzeit ein (im Plan je Mahlzeit änderbar)."],
@@ -517,7 +518,7 @@ const ENTITY_CHOICES = {
   ai_entity: { list: "ai_entities", none: "– keine KI –", empty: "Keine KI gefunden – richte z. B. Anthropic (Claude), OpenAI, Google Gemini oder Ollama in Home Assistant ein (Einstellungen → Geräte & Dienste).", groups: { ai_task: "🧠 KI-Aufgaben", conversation: "💬 Gesprächsagenten" } },
 };
 const SELECT_CHOICES = { default_meal: "meals", plan_strategy: "strategies", store_split_mode: "split_modes", offers_source: "offers_sources", diet: "diets", p_diet: "diets" };
-const MULTI_CHOICES = { enabled_meals: "meals", offer_stores: "stores", ai_features: "ai_features", allergies: "allergens", liked_cuisines: "cuisines", liked_flavors: "flavors", kitchen: "devices", cook_days: "weekdays", p_allergies: "allergens", p_cuisines: "cuisines", p_flavors: "flavors" };
+const MULTI_CHOICES = { enabled_meals: "meals", offer_stores: "stores", ai_features: "ai_features", allergies: "allergens", liked_cuisines: "cuisines", liked_flavors: "flavors", kitchen: "devices", shopping_days: "weekdays", cook_days: "weekdays", p_allergies: "allergens", p_cuisines: "cuisines", p_flavors: "flavors" };
 const AI_KIND_LABELS = { ai_task: "KI-Aufgabe", conversation: "Gesprächsagent" };
 // how many articles one "🤖 Artikel sortieren" takes (0: all that are open)
 const AI_SORT_LIMITS = [["300", "300 Artikel"], ["1000", "1.000 Artikel"], ["3000", "3.000 Artikel"], ["0", "alle offenen"]];

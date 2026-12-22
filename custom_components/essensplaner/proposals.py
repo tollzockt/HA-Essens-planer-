@@ -19,9 +19,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.util import dt as dt_util
 
-from . import planner
+from . import leftovers, planner
 from .const import CONF_DOUBLE_MEALS, DOMAIN, MEAL_LABELS, STRATEGIES, STRATEGY_CHEAP
 from .dates import WEEKDAY_NAMES
+from .ingredients import format_amount
 
 if TYPE_CHECKING:
     from .manager import EssensplanerManager
@@ -658,14 +659,25 @@ def _entries(manager: EssensplanerManager, proposal: Proposal) -> list[dict[str,
                 # a day without cooking: the leftovers of a planned cooking day before
                 rows.append(row)
                 continue
+            row["servings"] = pick.servings or servings
+            if (portion := _portion(proposal, pick)) is not None:
+                row |= {"from_stock": portion.portion, "title": portion.name}
+                rows.append(row)
+                continue
             recipe = _recipe(manager, proposal, pick.recipe_id)
             row["recipe_id"] = pick.recipe_id
             row["title"] = recipe["name"] if recipe else ""
-            row["servings"] = pick.servings or servings
             if pick.source is not None:
                 row["leftover_of"] = {"date": pick.source[0], "meal": pick.source[1]}
             rows.append(row)
     return rows
+
+
+def _portion(proposal: Proposal, pick: Pick) -> planner.Dish | None:
+    """The cooked portions of the stock a pick eats (None: a dish that is cooked)."""
+    if not pick.recipe_id.startswith(planner.PORTION_ID) or proposal.problem is None:
+        return None
+    return next((d for d in proposal.problem.dishes if d.id == pick.recipe_id), None)
 
 
 def _weekday(day: date) -> str:
@@ -728,8 +740,6 @@ def _reasons(
     for thing, other in row.shares[:1]:
         day = _weekday(problem.slots[other].date)
         reasons.append(f"♻️ Teilt sich die Packung {problem.things[thing].name} mit {day}")
-    if recipe.get("variant_note"):
-        reasons.insert(0, f"🔁 {recipe['variant_note']}")
     if know and not recipe.get("last_cooked") and not recipe.get("trial"):
         reasons.append("✨ Neu für euch")
     motto = proposal.options["motto"]
@@ -781,6 +791,28 @@ def _row(
     return row
 
 
+def _pair_hints(
+    manager: EssensplanerManager, proposal: Proposal, rows: list[dict[str, Any]]
+) -> None:
+    """ "🥔 Koch gleich mehr Kartoffeln für Donnerstag (Bratkartoffeln)": what a dish leaves
+    over that one of the next two days needs."""
+    cooked = []
+    for row in rows:
+        if row["state"] not in (NEW, FIXED) or row.get("leftover_of") or row.get("from_stock"):
+            continue
+        if (recipe := _recipe(manager, proposal, row.get("recipe_id") or "")) is not None:
+            cooked.append((date.fromisoformat(row["date"]), recipe, row))
+    for day, recipe, row in cooked:
+        if row["state"] != NEW:
+            continue
+        for later, other, _other_row in cooked:
+            if not 1 <= (later - day).days <= leftovers.KITCHEN_DAYS:
+                continue
+            if hint := leftovers.pair_hint(recipe, other, _weekday(later)):
+                row["reasons"] = [hint, *row["reasons"][: REASONS_MAX - 1]]
+                break
+
+
 def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
     """The proposal for the panel."""
     from .occasions import occasion_cost, occasion_meals, occasions_on
@@ -827,6 +859,7 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
                     servings=entry["servings"],
                     locked=pick.locked,
                     trial=bool(recipe.get("trial")),
+                    check=(recipe.get("trial") or {}).get("check"),
                     invented=_invented(recipe),
                     leftover_of=None,
                     cooks_for=cooks_for.get(key, []),
@@ -834,7 +867,20 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
                     new=know and not recipe.get("last_cooked"),
                 )
                 row.pop("auto", None)
-                if pick.source is not None:
+                if (portion := _portion(proposal, pick)) is not None:
+                    shown = leftovers.stock_view(manager, day, entry) or {}
+                    row.update(
+                        title=portion.name,
+                        recipe_id=None,
+                        from_stock=portion.portion,
+                        reasons=[
+                            leftovers.STOCK_REASON,
+                            *([shown["hint"]] if shown.get("hint") else []),
+                        ],
+                        extra=0.0,
+                        new=False,
+                    )
+                elif pick.source is not None:
                     source = date.fromisoformat(pick.source[0])
                     row["leftover_of"] = {
                         "date": pick.source[0],
@@ -846,6 +892,7 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
                     if pick.ai is not None:
                         row["reasons"].insert(0, f"🤖 {pick.ai}" if pick.ai else "🤖 KI")
             rows.append(row)
+    _pair_hints(manager, proposal, rows)
     bill = manager.purchase(
         proposal.start,
         proposal.days,
@@ -931,7 +978,22 @@ def _food(manager: EssensplanerManager, proposal: Proposal, today: date) -> dict
             "label": "" if _estimated(manager, lot) else _until(lot.end, today),
         }
 
-    return {
-        "rescued": [item(i) for i in report.saved],
-        "left": [item(i) for i in report.left],
-    }
+    # cooked portions in the fridge are food that has to go, too
+    eaten = {p.portion for pick in proposal.picks.values() if (p := _portion(proposal, pick))}
+    rescued, left = [item(i) for i in report.saved], [item(i) for i in report.left]
+    last = (proposal.start + timedelta(days=proposal.days)).isoformat()
+    for row in leftovers.plannable(manager, proposal.start):
+        if row["until"] is None or row["until"] > last:
+            continue
+        end = date.fromisoformat(row["until"])
+        portions = format_amount(row["portions"], leftovers.UNIT)
+        (rescued if row["item_id"] in eaten else left).append(
+            {
+                "item_id": row["item_id"],
+                "name": f"{portions} {row['title']}",
+                "until": row["until"],
+                "label": _until(end, today),
+                "portions": row["portions"],
+            }
+        )
+    return {"rescued": rescued, "left": left}

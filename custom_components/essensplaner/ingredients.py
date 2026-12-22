@@ -53,6 +53,8 @@ _UNIT_ALIASES: dict[str, tuple[str, ...]] = {
     # drugstore / household packs (1.4): "8 Rollen", "20 WL" (Waschladungen)
     "Rolle": ("rolle", "rollen"),
     "WL": ("wl", "waschladung", "waschladungen"),
+    # cooked portions in the stock (1.9.0): "2 Portionen Lasagne"
+    "Portion": ("portion", "portionen"),
     "oz": ("oz", "ounce", "ounces"),
     "lb": ("lb", "lbs", "pound", "pounds"),
 }
@@ -313,6 +315,7 @@ _UNIT_PLURALS = {
     "Glas": "Gläser",
     "Blatt": "Blätter",
     "Rolle": "Rollen",
+    "Portion": "Portionen",
 }
 
 _IRREGULAR_PLURALS = {"apfel": "Äpfel", "ei": "Eier"}

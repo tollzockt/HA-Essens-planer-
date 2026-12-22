@@ -65,7 +65,7 @@ from .ingredients import (
     singularize,
     to_base,
 )
-from .packs import FRESH, MEDIUM, STABLE, WHOLE_SHARE, pack_of, shelf
+from .packs import FRESH, MEDIUM, STABLE, WHOLE_SHARE, pack_of, real_pack_of, shelf
 from .pricing import (
     _PACKAGE_UNITS,
     _PCK_WEIGHTS,
@@ -692,7 +692,8 @@ def update(manager: EssensplanerManager, item_id: Any, changes: dict[str, Any]) 
             raise _error("inventory_name_required")
         if fold(name) != fold(item["name"]):
             item["key"] = ingredient_key(name)
-            item["category"] = _category(name, item["unit"])
+            if not item.get("dish"):  # cooked portions keep their aisle
+                item["category"] = _category(name, item["unit"])
         item["name"] = name
     if "amount" in changes and changes["amount"] is not None:
         value = _number(changes["amount"])
@@ -712,7 +713,10 @@ def update(manager: EssensplanerManager, item_id: Any, changes: dict[str, Any]) 
         found = location_of(changes["location"])
         if found is None:
             raise _error("inventory_location_invalid", location=str(changes["location"]))
-        item["location"] = found
+        if found != item["location"]:
+            item["location"] = found
+            if item.get("dish") and "best_before" not in changes:
+                _redate(manager, item)
     if "best_before" in changes:
         value = changes["best_before"]
         if value in (None, ""):
@@ -727,6 +731,13 @@ def update(manager: EssensplanerManager, item_id: Any, changes: dict[str, Any]) 
     item["updated"] = dt_util.utcnow().isoformat()
     manager._changed("inventory")
     return item
+
+
+def _redate(manager: EssensplanerManager, item: dict[str, Any]) -> None:
+    """Cooked portions put into the freezer / the fridge get a new date (1.9.0)."""
+    from .leftovers import relocated
+
+    relocated(manager, item)
 
 
 def remove(manager: EssensplanerManager, item_id: Any) -> dict[str, Any]:
@@ -774,6 +785,10 @@ def consume(
     key = ingredient_key(name)
     found = [p for p in pools(manager) if _fits(p.item, key, {base})]
     if not found:
+        from .leftovers import consume_portions  # "2 Portionen Lasagne" (1.9.0)
+
+        if (result := consume_portions(manager, name, value, base)) is not None:
+            return result
         raise _error("inventory_item_not_found", name=name)
     left, used = _take(found, key, guess_category(name), {base: value})
     _write_back(manager, found)
@@ -868,6 +883,12 @@ def _keep_days(item: dict[str, Any], opened: bool = False) -> int | None:
     if not opened and (item.get("category") in _SEALED_CATEGORIES or found.label in _SEALED_LABELS):
         return max(found.days, SEALED_DAYS)
     return found.days
+
+
+@lru_cache(maxsize=4096)
+def bought_days(name: str, category: str | None = None) -> int | None:
+    """How many days a thing keeps (sealed) after it was bought (None: long enough)."""
+    return _keep_days({"name": name, "category": category or guess_category(name)})
 
 
 def estimated_until(item: dict[str, Any]) -> date | None:
@@ -1162,7 +1183,11 @@ def _group_view(
 def names(manager: EssensplanerManager) -> list[str]:
     """The names in stock for "Was kann ich kochen?": what has to go first, no non-food."""
     day = manager.today()
-    found = [i for i in manager.inventory if not is_nonfood_category(i.get("category"))]
+    found = [
+        i
+        for i in manager.inventory
+        if not is_nonfood_category(i.get("category")) and not i.get("dish")
+    ]
     found.sort(key=lambda i: (-urgency(i, day)[0], _use_first(i)))
     result: list[str] = []
     for item in found:
@@ -1659,18 +1684,23 @@ def proposal_of(manager: EssensplanerManager, item: dict[str, Any]) -> dict[str,
     pack (one pack in unit | None), count (packs; without a pack the pieces, else 1),
     product_id, key, category} – count × the pack of its product ("2 × 250 g Butter": 500 g
     in packs of 250 g), else its amount (a count on a weight without a product buys it that
-    often: "2 × 500 g Hackfleisch"), else one. None for non-food and nothing."""
+    often: "2 × 500 g Hackfleisch"), else one. None for non-food and nothing. 1.9.0: an item
+    of the plan without a product is bought in whole packs, too, when their size is real
+    (packs.real_pack_of()): "400 g Hackfleisch" of a 500 g offer are 500 g."""
     name = _food_name(manager, item)
     if name is None:
         return None
     category = item.get("category") or guess_category(name)
     pack = item_pack(item)
+    packs = item_count(item)
+    if pack is None and (real := real_pack_of(manager, item)) is not None:
+        pack, packs = real
     amounts = item.get("amounts") if isinstance(item.get("amounts"), dict) else {}
     size: float | None = None
     bare: dict[str, Any] | None = None
     if pack is not None and pack != (1.0, "Stück"):
         size = float(pack[0])
-        amount, unit = item_count(item) * size, "" if pack[1] == "Stück" else pack[1]
+        amount, unit = packs * size, "" if pack[1] == "Stück" else pack[1]
     elif amounts:
         unit = next((u for u in amounts if u in _WEIGHTS), next(iter(amounts)))
         amount = float(amounts[unit])
@@ -2926,7 +2956,8 @@ def save_group(
         key = own if own in keys or not keys else keys[0]
     else:
         key = ingredient_key(text)
-    if first is not None and not renamed and first["unit"] == base:
+    dish = first.get("dish") if first is not None else None  # cooked portions (1.9.0)
+    if first is not None and (dish or (not renamed and first["unit"] == base)):
         category = first.get("category") or _category(text, base)
     else:
         category = _category(text, base)
@@ -3037,13 +3068,12 @@ def save_group(
                 "updated": now,
                 "note": row_note,
                 "pack": lot_pack,
-                **{
-                    field: reuse[field]
-                    for field in ("checked", "dish")
-                    if reuse is not None and reuse.get(field)
-                },
+                **({"checked": reuse["checked"]} if reuse and reuse.get("checked") else {}),
+                **({"dish": (reuse or {}).get("dish") or dish} if dish else {}),
             }
         )
+        if dish and reuse and place != reuse["location"] and until == reuse.get("best_before"):
+            _redate(manager, rows[-1])
     position = next(
         (n for n, i in enumerate(manager.inventory) if id(i) in gone), len(manager.inventory)
     )

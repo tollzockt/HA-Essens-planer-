@@ -345,6 +345,26 @@ mark_cooked:
         text:
     date: *date
     meal: *meal
+    cooked:
+      default: true
+      selector:
+        boolean:
+    leftover_portions:
+      example: 2
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 0.5
+          mode: box
+    leftover_location:
+      example: kuehlschrank
+      selector:
+        select:
+          translation_key: leftover_location
+          options:
+            - kuehlschrank
+            - gefrierschrank
 
 move_meal:
   fields:

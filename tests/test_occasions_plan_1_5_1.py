@@ -719,11 +719,11 @@ def test_panel_uses_the_new_calls() -> None:
     for needle in (
         '"plan_draft"',  # 1.9.0: the preview of a week instead of "replan_meal"
         "🔄",
-        "Neu vorschlagen",
+        "Ein anderes Gericht vorschlagen",
         "✏️",
         "occasion_products",
         "update_items",
         "servings_ai",
-        "Woche ≈",
+        "an der Kasse",
     ):
         assert needle in panel, needle
