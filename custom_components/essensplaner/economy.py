@@ -141,6 +141,7 @@ class EconomyMixin:
     _price_book: PriceBook | None
     _offer_index: dict[str, list[dict[str, Any]]] | None
     _cost_cache: dict[tuple, dict[str, Any]]
+    _till_cache: dict[tuple[date, date], float]
     _offer_name_cache: dict[tuple[str, str | None], list[dict[str, Any]]]
     _offer_day_cache: dict[date, Any]
     _recipes_using_cache: dict[tuple[str, ...], list[str]]
@@ -193,6 +194,7 @@ class EconomyMixin:
         self._price_book = None
         self._offer_index = None
         self._cost_cache = {}
+        self._till_cache = {}
         self._offer_name_cache = {}
         self._offer_day_cache = {}
         self._store_books = {}
@@ -488,8 +490,55 @@ class EconomyMixin:
             "occasions_total": round(occasions_total, 2),
         }
 
-    def week_overview(self: EssensplanerManager, day: date | None = None) -> dict[str, Any]:
-        """Costs of the calendar week (Mon–Sun) containing `day`, incl. budget."""
+    def week_till(self: EssensplanerManager, start: date) -> float:
+        """What a calendar week (from Monday) costs at the till (1.9.0): the coming meals as
+        the shopping list buys them – whole packs, after the stock (purchase()) – plus what
+        was ticked off for them, and the meals that are over by what they used. The number
+        the preview of a week shows, so that both stay the same. Kept until the plan, the
+        prices or the options change (ticking off changes nothing: it was in the bill)."""
+        from .occasions import occasion_cost, occasions_on
+
+        today = self.today()
+        cached = self._till_cache.get((start, today))
+        if cached is not None:
+            return cached
+        total = 0.0
+        with_occasions = self.occasions_in_budget
+        for offset in range(7):
+            day = start + timedelta(days=offset)
+            if day > today:
+                break
+            for meal, entry in self.plan.get(day.isoformat(), {}).items():
+                if day < today or entry.get("cooked"):
+                    cost = self.entry_cost(day, meal, entry)
+                    total += cost["total"] if cost else 0.0
+            if day < today and with_occasions:
+                total += sum(occasion_cost(self, o)["total"] for o in occasions_on(self, day))
+        end = start + timedelta(days=6)
+        if end >= today:
+            first = max(start, today)
+            list_ = self.purchase(first, (end - first).days + 1, include_occasions=with_occasions)
+            total += list_["total_price"]
+            covered = {item["key"] for item in list_["in_stock"]} - list_["keys"]
+            total += sum(
+                item.get("price") or 0.0
+                for item in self.shopping
+                if item.get("source") == "plan"
+                and not item.get("occasion_id")
+                and item.get("status") == "completed"
+                and item.get("key") in covered
+            )
+            for occasion in list_.get("occasions_separate") or []:
+                total += occasion_cost(self, self.occasions[occasion["id"]])["total"]
+        self._till_cache[(start, today)] = total = round(total, 2)
+        return total
+
+    def week_overview(
+        self: EssensplanerManager, day: date | None = None, till: bool = True
+    ) -> dict[str, Any]:
+        """Costs of the calendar week (Mon–Sun) containing `day`, incl. budget. total: what
+        the meals use; till (1.9.0): what the week costs at the till (week_till()) – the
+        budget is compared with it. till False: only what the meals use (faster)."""
         day = day or self.today()
         start = day - timedelta(days=day.weekday())
         costs = self.plan_costs(start, 7)
@@ -500,6 +549,8 @@ class EconomyMixin:
             counted = round(counted - costs["occasions_total"], 2)
         costs["end"] = (start + timedelta(days=6)).isoformat()
         costs["budget"] = budget
+        if till:
+            costs["till"] = counted = self.week_till(start)
         costs["budget_total"] = round(counted, 2)
         costs["occasions_in_budget"] = self.occasions_in_budget
         costs["remaining"] = round(budget - counted, 2) if budget else None
@@ -592,7 +643,7 @@ class EconomyMixin:
         budget = self.weekly_budget
         if not budget:
             return None
-        week = self.week_overview(day)
+        week = self.week_overview(day, till=False)
         free = 0
         start = date.fromisoformat(week["start"])
         for offset in range(7):

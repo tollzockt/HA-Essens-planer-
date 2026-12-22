@@ -558,12 +558,13 @@ async def test_costs_and_budget(
         {"id": occasion["id"], "title": "Grillabend", "emoji": "🔥", "cost": cost["total"]}
     ]
     assert week["occasions_total"] == cost["total"] and week["total"] >= cost["total"]
-    assert week["budget_total"] == week["total"] and week["occasions_in_budget"] is True
-    assert week["remaining"] == round(50 - week["total"], 2)
+    # 1.9.0: the budget is compared with the till (the occasion's shopping in whole packs)
+    assert week["budget_total"] == week["till"] > 0 and week["occasions_in_budget"] is True
+    assert week["remaining"] == round(50 - week["till"], 2)
     manager = await _use(hass, setup_integration, **{CONF_OCCASIONS_IN_BUDGET: False})
     week = manager.week_overview()
     assert week["occasions_total"] == cost["total"]
-    assert week["budget_total"] == round(week["total"] - cost["total"], 2)
+    assert week["budget_total"] == week["till"] == 0  # only the occasion is planned
     assert week["remaining"] == round(50 - week["budget_total"], 2)
     speech = await _speech(hass, "essensplaner_get_costs")
     assert "Dazu kommt Grillabend mit etwa" in speech and "(nicht im Budget)" in speech

@@ -160,6 +160,16 @@
         "recipes": "Recipes",
         "all": "Articles and recipes"
       }
+    },
+    "motto": {
+      "options": {
+        "asia": "Asian",
+        "mittelmeer": "Mediterranean",
+        "ofen": "Oven",
+        "schnell": "Quick",
+        "vegetarisch": "Vegetarian",
+        "reste": "Leftovers"
+      }
     }
   },
   "entity": {
@@ -487,6 +497,12 @@
     },
     "invalid_template": {
       "message": "Unknown template “{template}” – e.g. film night, barbecue, family dinner, Christmas dinner, New Year's Eve, birthday, brunch, raclette, fondue, party or Easter dinner."
+    },
+    "proposal_gone": {
+      "message": "The proposal is no longer there. Ask for a new one."
+    },
+    "proposal_invalid": {
+      "message": "That does not fit this proposal."
     }
   },
   "services": {
@@ -843,6 +859,14 @@
         "ai": {
           "name": "With AI",
           "description": "The AI from the settings (🤖 KI, feature \"Saisonplan\") orders the best fitting recipes by season, offers and variety; without an AI or when it does not answer, the rules plan alone."
+        },
+        "double_meals": {
+          "name": "Cook twice as much",
+          "description": "How many dishes are cooked for two meals (0 to 3; default: your setting)."
+        },
+        "motto": {
+          "name": "Motto",
+          "description": "Prefers matching dishes, e.g. Asian or quick cooking."
         }
       }
     },

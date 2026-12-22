@@ -129,12 +129,15 @@ async def test_budget(hass: HomeAssistant, config_entry: MockConfigEntry, freeze
     week = await _call(hass, "get_costs")
     assert week["budget"] == 30
     assert week["total"] > 0
-    assert week["remaining"] == round(30 - week["total"], 2)
-    assert float(hass.states.get("sensor.essensplaner_week_cost").state) == week["total"]
+    # 1.9.0: the budget is compared with what the week costs at the till (whole packs)
+    manager = config_entry.runtime_data
+    assert week["till"] == manager.purchase(manager.today(), 4)["total_price"] > week["total"]
+    assert week["remaining"] == round(30 - week["till"], 2)
+    assert float(hass.states.get("sensor.essensplaner_week_cost").state) == week["till"]
     assert float(hass.states.get("sensor.essensplaner_budget_remaining").state) == week["remaining"]
     speech = await _speech(hass, "essensplaner_get_costs")
     assert speech.startswith("Die 2 geplanten Mahlzeiten kosten diese Woche etwa")
-    assert "Vom Budget (30,00 €) sind noch" in speech
+    assert "über dem Budget von 30,00 €" in speech
 
     # auto planning respects the budget: the rest of the week stays roughly within it
     result = await _call(hass, "auto_plan", days=5, strategy="günstig")

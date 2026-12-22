@@ -277,7 +277,8 @@ class RecipesSensor(EssensplanerEntity, SensorEntity):
 
 
 class WeekCostSensor(EssensplanerEntity, SensorEntity):
-    """Estimated cost of this week's meal plan (Mon–Sun)."""
+    """Estimated cost of this week's meal plan (Mon–Sun): what the week costs at the till
+    (1.9.0: whole packs, after the stock – the number the budget is compared with)."""
 
     _attr_icon = "mdi:cash-multiple"
     _attr_device_class = SensorDeviceClass.MONETARY
@@ -292,7 +293,7 @@ class WeekCostSensor(EssensplanerEntity, SensorEntity):
     @property
     def native_value(self) -> float:
         """Estimated cost in EUR."""
-        return self.manager.week_overview()["total"]
+        return self.manager.week_overview()["till"]
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -303,10 +304,11 @@ class WeekCostSensor(EssensplanerEntity, SensorEntity):
             "budget": week["budget"],
             "remaining": week["remaining"],
             "over_budget": week["over_budget"],
+            "meals_total": week["total"],  # what the meals use (without the rest of the packs)
             "savings_by_offers": week["savings"],
             "week_start": week["start"],
             "days": {d["date"]: d["total"] for d in week["days"]},
-            "next_week": next_week["total"],
+            "next_week": next_week["till"],
             "estimate": True,
         }
 

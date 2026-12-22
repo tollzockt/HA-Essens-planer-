@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+import copy
 from datetime import date, datetime, time, timedelta
 import difflib
 import json
@@ -19,13 +20,14 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
-from . import inventory, packs
+from . import inventory, packs, planner, proposals
 from .articles import ArticlesMixin, parse_pack_text
 from .const import (
     ALL_MEALS,
     CONF_AUTO_COOKED,
     CONF_DEFAULT_MEAL,
     CONF_DEFAULT_SERVINGS,
+    CONF_DOUBLE_MEALS,
     CONF_ENABLED_MEALS,
     CONF_EXCLUDED,
     CONF_MEAL_TIME_PREFIX,
@@ -222,6 +224,8 @@ REMEMBER_MODES = (REMEMBER_NONE, REMEMBER_PICK, REMEMBER_FAVORITE)
 # German messages for errors (used by intents / voice answers)
 ERROR_MESSAGES_DE = {
     "recipe_not_found": "Ich habe kein Rezept „{name}“ gefunden.",
+    "proposal_gone": "Der Vorschlag ist nicht mehr da. Lass dir einen neuen machen.",
+    "proposal_invalid": "Das passt nicht zu diesem Vorschlag.",
     "recipe_exists": "Es gibt bereits ein Rezept „{name}“.",
     "name_required": "Bitte gib einen Namen an.",
     "invalid_date": "Ich habe das Datum „{date}“ nicht verstanden.",
@@ -501,6 +505,10 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         self._cost_cache: dict[tuple, dict[str, Any]] = {}
         self._offer_name_cache: dict[tuple[str, str | None], list[dict[str, Any]]] = {}
         self._offer_day_cache: dict[date, Any] = {}
+        self._till_cache: dict[tuple[date, date], float] = {}
+        # 1.9.0: the previews of a week per user (only in memory, see proposals.py)
+        self.proposals: dict[str, proposals.Proposal] = {}
+        self.trial_recipes: dict[str, dict[str, Any]] = {}  # MERGE
         self._recipes_using_cache: dict[tuple[str, ...], list[str]] = {}
         # set when the config entry is unloaded: late results of long refreshes are dropped
         # instead of overwriting the data of the new manager (options change = reload)
@@ -806,6 +814,8 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
     def _changed(self, change: str) -> None:
         if self.unloaded:
             return  # a refresh finished after a reload: never overwrite the new data
+        if change != "shopping":
+            self._till_cache = {}  # what a week costs at the till (1.9.0)
         if change.startswith("recipe"):
             self._recipes_using_cache = {}  # which recipes use an offer
         if change in ("plan", "recipe_updated", "recipe_deleted"):
@@ -2151,121 +2161,259 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         strategy: str | None = None,
         order: list[str] | None = None,
         picks: dict[tuple[str, str], str] | None = None,
+        doubles: int | None = None,
+        motto: str | None = None,
+        rng: random.Random | None = None,
     ) -> list[dict[str, Any]]:
-        """Fill empty slots of the plan with suggestions (budget, offers, variety and season
-        aware). picks (1.5.1, the AI's plan, see season.async_auto_plan()): {(date, meal):
-        recipe id} – used when the recipe fits the meal and is not planned yet. order (1.5,
-        the AI's order of the rules' best candidates): each slot gets the first recipe of
-        the order that fits the meal and is not planned yet – one of another kind than the
-        day before when there is one –, else a suggestion.
-
-        1.5.1, the profile: lunch and dinner only on cooking days – a day without cooking
-        gets the leftovers of the cooking day before when it can (_auto_leftover()), else
-        stays free; the time limit of the day (picks and the order only within it, the
-        suggestions see suggest()); flexitarian: at most FLEXI_MEAT_PER_WEEK meat dishes a
-        week while there are other recipes."""
-        meals = meals or [self.default_meal]
-        profile = self.profile
-        flexi = profile.diet == DIET_FLEXI
-        meat_ids: set[str] = (
-            {rid for rid, r in self.recipes.items() if is_meat(r)} if flexi else set()
+        """Fill empty slots of the plan with the best week the planner finds (1.9.0,
+        planner.py): food that has to go first, then the shopping in whole packs, variety and
+        taste. In one go – Home Assistant uses season.async_auto_plan(), which searches in a
+        thread. order / picks: see plan_request(); doubles: how many dishes a week are cooked
+        for two meals (None: the option)."""
+        rng = rng or random.Random()
+        request = self.plan_request(
+            start,
+            days,
+            meals=meals,
+            tag=tag,
+            max_time=max_time,
+            overwrite=overwrite,
+            servings=servings,
+            strategy=strategy,
+            order=order,
+            picks=picks,
+            doubles=doubles,
+            motto=motto,
         )
-        meat_weeks: dict[date, int] = {}
+        problem = planner.build_problem(self, request, rng)
+        return self.apply_solution(request, problem, planner.solve(problem, rng))
 
-        def meat_count(day: date) -> int:
-            monday = day - timedelta(days=day.weekday())
-            if monday not in meat_weeks:
-                count = 0
-                for offset in range(7):
-                    for entry in self.plan.get(
-                        (monday + timedelta(days=offset)).isoformat(), {}
-                    ).values():
-                        if entry.get("recipe_id") in meat_ids and not isinstance(
-                            entry.get("leftover_of"), dict
-                        ):
-                            count += 1
-                meat_weeks[monday] = count
-            return meat_weeks[monday]
+    @property
+    def double_meals(self) -> int:
+        """How many dishes a week are cooked for two meals without a preview (option)."""
+        try:
+            value = int(self.options.get(CONF_DOUBLE_MEALS) or 0)
+        except (TypeError, ValueError):
+            return 0
+        return min(max(value, 0), planner.MAX_DOUBLES)
 
-        planned: list[dict[str, Any]] = []
-        used: set[str] = set()
-        # dishes already planned around these days are not planned a second time
-        nearby: set[str] = set()
-        for offset in range(-6, max(1, days) + 6):
-            day = start + timedelta(days=offset)
-            for meal, entry in self.plan.get(day.isoformat(), {}).items():
-                replaced = overwrite and 0 <= offset < max(1, days) and meal in meals
-                if entry.get("recipe_id") and not replaced:
-                    nearby.add(entry["recipe_id"])
+    def plan_request(
+        self,
+        start: date,
+        days: int,
+        meals: list[str] | None = None,
+        tag: str | None = None,
+        max_time: int | None = None,
+        overwrite: bool = False,
+        servings: int | None = None,
+        strategy: str | None = None,
+        order: list[str] | None = None,
+        picks: dict[tuple[str, str], str] | None = None,
+        doubles: int | None = None,
+        motto: str | None = None,
+        discover: str | None = None,
+    ) -> planner.Request:
+        """What the planner is asked for. picks (1.5.1, the AI's plan, see
+        season.async_auto_plan()): {(date, meal): recipe id} – kept when the recipe fits the
+        meal, the day's time limit and the profile and is not planned yet. order (1.5, the
+        AI's order of the rules' best candidates): each other slot gets the first recipe of
+        the order that fits the meal and is not planned yet – one of another kind than the
+        day before when there is one; what is left is up to the planner."""
+        meals = meals or [self.default_meal]
+        days = max(1, days)
+        request = planner.Request(
+            start,
+            days,
+            meals,
+            tag,
+            max_time,
+            servings,
+            strategy,
+            overwrite,
+            motto if motto in planner.MOTTOS else None,
+            discover if discover in planner.DISCOVER else planner.DISCOVER_BALANCED,
+            self.double_meals if doubles is None else doubles,
+        )
+        if not picks and not order:
+            return request
         from .occasions import occasion_meals
 
-        for offset in range(max(1, days)):
+        flexi = self.profile.diet == DIET_FLEXI
+        meat: dict[date, int] = {}
+        taken: set[str] = set()
+        for offset in range(-6, days + 6):
             day = start + timedelta(days=offset)
-            existing = self.plan.get(day.isoformat(), {})
-            # an occasion with dishes that day (a barbecue at 18:00) is the dinner (1.5)
-            covered = occasion_meals(self, day)
-            for meal in meals:
-                if (meal in existing and not overwrite) or meal in covered:
-                    continue
-                if not self.cooks_on(day, meal):
-                    # no cooking that day (1.5.1): the leftovers of the cooking day before
-                    leftover = self._auto_leftover(day, meal, servings)
-                    if leftover is not None:
-                        self.plan.setdefault(day.isoformat(), {})[meal] = leftover
-                        planned.append(self.entry_view(day, meal, leftover))
-                    continue
-                no_meat: set[str] = (
-                    meat_ids if flexi and meat_count(day) >= FLEXI_MEAT_PER_WEEK else set()
-                )
-                target = self.budget_target(day, len(meals)) if self.weekly_budget else None
-                options = {
-                    "tag": tag,
-                    "max_time": max_time,
-                    "meal": meal,
-                    "around": day,
-                    "strategy": strategy,
-                    "target_cost": target,
-                    "servings": servings or self.default_servings,
-                }
-                suggestion = []
-                picked = self.recipes.get((picks or {}).get((day.isoformat(), meal)) or "")
-                if (
-                    picked is not None
-                    and picked["id"] not in used | nearby | no_meat
-                    and self._fits_meal(picked, meal)
-                    and not self.is_excluded(picked)
-                    and self.fits_time(picked, day, meal)
+            for meal, entry in self.plan.get(day.isoformat(), {}).items():
+                if (overwrite and 0 <= offset < days and meal in meals) or not entry.get(
+                    "recipe_id"
                 ):
-                    suggestion = [picked]
-                if not suggestion and order:
-                    suggestion = self._ordered_pick(order, day, meal, used | nearby | no_meat)
-                if not suggestion:
-                    suggestion = self.suggest(1, exclude=used | nearby | no_meat, **options)
-                if not suggestion and no_meat:
-                    suggestion = self.suggest(1, exclude=used | nearby, **options)
-                if not suggestion and nearby:
-                    suggestion = self.suggest(1, exclude=used, **options)  # few recipes
-                if not suggestion:
                     continue
-                recipe = suggestion[0]
-                used.add(recipe["id"])
-                if recipe["id"] in meat_ids:
-                    meat_count(day)
+                taken.add(entry["recipe_id"])
+                recipe = self.recipes.get(entry["recipe_id"])
+                if recipe is not None and is_meat(recipe) and "leftover_of" not in entry:
                     monday = day - timedelta(days=day.weekday())
-                    meat_weeks[monday] += 1
+                    meat[monday] = meat.get(monday, 0) + 1
+        before: list[dict[str, Any]] = [
+            recipe
+            for entry in self.plan.get((start - timedelta(days=1)).isoformat(), {}).values()
+            if (recipe := self.recipes.get(entry.get("recipe_id") or "")) is not None
+        ]
+        for offset in range(days):
+            day = start + timedelta(days=offset)
+            iso = day.isoformat()
+            monday = day - timedelta(days=day.weekday())
+            covered = occasion_meals(self, day)
+            existing = self.plan.get(iso, {})
+            today: list[dict[str, Any]] = []
+            for meal in meals:
+                if meal in existing and not overwrite:
+                    if recipe := self.recipes.get(existing[meal].get("recipe_id") or ""):
+                        today.append(recipe)
+                    continue
+                if meal in covered or self.meal_over(day, meal) or not self.cooks_on(day, meal):
+                    continue
+                full = flexi and meat.get(monday, 0) >= FLEXI_MEAT_PER_WEEK
+                recipe = self.recipes.get((picks or {}).get((iso, meal)) or "")
+                if (
+                    recipe is None
+                    or recipe["id"] in taken
+                    or (full and is_meat(recipe))
+                    or not self._fits_meal(recipe, meal)
+                    or self.is_excluded(recipe)
+                    or not self.fits_time(recipe, day, meal)
+                ):
+                    skip = taken | (
+                        {rid for rid in order or () if is_meat(self.recipes.get(rid) or {})}
+                        if full
+                        else set()
+                    )
+                    found = self._ordered_pick(order or [], day, meal, skip, before)
+                    recipe = found[0] if found else None
+                if recipe is None:
+                    continue
+                taken.add(recipe["id"])
+                request.locked[(iso, meal)] = recipe["id"]
+                today.append(recipe)
+                if is_meat(recipe):
+                    meat[monday] = meat.get(monday, 0) + 1
+            before = today
+        return request
+
+    def apply_solution(
+        self, request: planner.Request, problem: planner.Problem, solution: planner.Solution
+    ) -> list[dict[str, Any]]:
+        """Store the week the planner found (one change event). Returns the stored entries
+        as views, in the order of the days."""
+        rows: list[dict[str, Any]] = []
+        for index, slot in enumerate(problem.slots):
+            source = solution.links.get(index)
+            dish = solution.dishes[index if source is None else source]
+            row: dict[str, Any] = {"date": slot.date.isoformat(), "meal": slot.meal}
+            if dish >= 0:
+                row["recipe_id"] = problem.dishes[dish].id
+                row["servings"] = problem.servings
+                if source is not None:
+                    cook = problem.slots[source]
+                    row["leftover_of"] = {"date": cook.date.isoformat(), "meal": cook.meal}
+            rows.append(row)
+        return self.apply_plan(rows, overwrite=request.overwrite, servings=request.servings)[
+            "saved"
+        ]
+
+    def apply_plan(
+        self,
+        rows: list[dict[str, Any]],
+        overwrite: bool = False,
+        servings: int | None = None,
+        drafts: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Store planned slots in one step (1.9.0): [{date, meal, recipe_id, servings,
+        leftover_of?}]; drafts: recipes of these rows that are not stored yet – they are
+        kept "auf Probe" when their meal is planned. Everything is checked again – the plan may have changed since it was
+        proposed: the slot is free (overwrite: its uncooked meal is replaced), not over and no
+        occasion, the recipe exists. A cooking day and its leftovers are stored together or
+        not at all. A row without a recipe on a day without cooking gets the leftovers of a
+        planned cooking day before when there are any. {saved: [entry views], skipped: [{date,
+        meal, title, reason: planned | over | occasion | gone | pair}]}."""
+        from .occasions import occasion_meals
+
+        def problem_of(row: dict[str, Any]) -> str | None:
+            day = date.fromisoformat(row["date"])
+            present = self.plan.get(row["date"], {}).get(row["meal"])
+            if present is not None and (not overwrite or present.get("cooked")):
+                return "planned"
+            if self.meal_over(day, row["meal"]):
+                return "over"
+            if row["meal"] in occasion_meals(self, day):
+                return "occasion"
+            if row["recipe_id"] not in new and self.recipe(row["recipe_id"]) is None:
+                return "gone"
+            return None
+
+        new = {draft["id"]: draft for draft in drafts or []}
+        wanted = [row for row in rows if row.get("recipe_id")]
+        reasons = {(row["date"], row["meal"]): problem_of(row) for row in wanted}
+        for row in wanted:
+            if not (link := row.get("leftover_of")):
+                continue
+            slot, source = (row["date"], row["meal"]), (link["date"], link["meal"])
+            if source not in reasons:
+                present = self.plan.get(link["date"], {}).get(link["meal"])
+                if present is None or present.get("recipe_id") != row["recipe_id"]:
+                    reasons[slot] = reasons[slot] or "pair"
+                continue
+            if reasons[source] and not reasons[slot]:
+                reasons[slot] = "pair"
+            elif reasons[slot] and not reasons[source]:
+                reasons[source] = "pair"
+        saved: list[tuple[date, str, dict[str, Any]]] = []
+        skipped: list[dict[str, Any]] = []
+        stamp = dt_util.utcnow().isoformat()
+        for row in rows:
+            day, meal = date.fromisoformat(row["date"]), row["meal"]
+            entry: dict[str, Any] | None
+            if not row.get("recipe_id"):
+                if (
+                    self.cooks_on(day, meal)
+                    or self.meal_over(day, meal)
+                    or meal in self.plan.get(row["date"], {})
+                    or meal in occasion_meals(self, day)
+                    or (entry := self._auto_leftover(day, meal, servings)) is None
+                ):
+                    continue
+            else:
+                recipe = new.get(row["recipe_id"]) or self.recipe(row["recipe_id"])
+                if reason := reasons[(row["date"], meal)]:
+                    skipped.append(
+                        {
+                            "date": row["date"],
+                            "meal": meal,
+                            "title": recipe["name"] if recipe else row.get("title") or "",
+                            "reason": reason,
+                        }
+                    )
+                    continue
+                assert recipe is not None
+                if recipe["id"] in new and self.recipe(recipe["id"]) is None:
+                    recipe = self.add_trial(recipe, notify=False)
                 entry = {
                     "recipe_id": recipe["id"],
                     "title": recipe["name"],
-                    "servings": servings or self.default_servings,
+                    "servings": row.get("servings") or servings or self.default_servings,
                     "note": "",
                     "cooked": False,
-                    "added": dt_util.utcnow().isoformat(),
+                    "added": stamp,
                 }
-                self.plan.setdefault(day.isoformat(), {})[meal] = entry
-                planned.append(self.entry_view(day, meal, entry))
-        if planned:
+                if row.get("leftover_of"):
+                    entry["leftover_of"] = dict(row["leftover_of"])
+            self.plan.setdefault(row["date"], {})[meal] = entry
+            saved.append((day, meal, entry))
+        if saved:
             self._changed("plan")
-        return planned
+        return {
+            "saved": [self.entry_view(day, meal, entry) for day, meal, entry in saved],
+            "skipped": skipped,
+        }
 
     def _auto_leftover(
         self, day: date, meal: str, servings: int | None = None
@@ -2367,7 +2515,12 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         return {"entry": entry, "previous": previous}
 
     def _ordered_pick(
-        self, order: list[str], day: date, meal: str, taken: set[str]
+        self,
+        order: list[str],
+        day: date,
+        meal: str,
+        taken: set[str],
+        yesterday: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
         """The first recipe of an order that fits the meal and is not taken (one of
         another kind than the dishes of the day before, when the order has one)."""
@@ -2383,9 +2536,8 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         if not fitting:
             return []
         before: set[str] = set()
-        for entry in self.plan.get((day - timedelta(days=1)).isoformat(), {}).values():
-            if recipe := self.recipes.get(entry.get("recipe_id") or ""):
-                before |= self._variety_signature(recipe)
+        for recipe in yesterday:
+            before |= self._variety_signature(recipe)
         for recipe in fitting:
             if not self._variety_signature(recipe) & before:
                 return [recipe]
@@ -2402,6 +2554,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         replace: bool = True,
         include_occasions: bool = True,
         occasion_id: str | None = None,
+        save: bool = True,
     ) -> dict[str, Any]:
         """Create shopping list items from the planned recipes.
 
@@ -2410,7 +2563,8 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         occasion is taken over, unless shopping for it has begun – an item is ticked off –
         or replace is False). occasion_id: a list only for this occasion (its own items,
         source "plan" with occasion_id; replaces only them, and takes its share out of the
-        week's items that included it).
+        week's items that included it). save False: only for purchase(), which puts
+        everything back.
         """
         if occasion_id:
             return self._occasion_shopping_list(occasion_id, replace)
@@ -2488,9 +2642,11 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
                 if id(i) not in drop and i.get("occasion_id") not in absorbed_ids
             ]
         new_items, total_price = self._new_plan_items(aggregated, previous, start, shares=shares)
-        leftovers = self._pack_leftovers(new_items, start)
+        # the ideas for the leftovers take most of the time: only for a list that is shown
+        leftovers = self._pack_leftovers(new_items, start) if save else []
         self.shopping.extend(new_items)
-        self._changed("shopping")
+        if save:
+            self._changed("shopping")
         result = {
             "start_date": start.isoformat(),
             "days": days,
@@ -2504,6 +2660,8 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             # 1.5.1: what the stock covers ("🏠 Im Vorrat vorhanden")
             "in_stock": in_stock,
         }
+        if not save:
+            result["keys"] = {i["key"] for i in new_items}
         if absorbed or separate:
             result["occasions"] = [
                 {"id": o["id"], "title": o["title"], "date": o["date"]} for o in absorbed
@@ -2512,6 +2670,43 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
                 {"id": o["id"], "title": o["title"], "date": o["date"]} for o in separate
             ]
         return result
+
+    def recipe(self, recipe_id):  # MERGE
+        return self.recipes.get(recipe_id or "") or self.trial_recipes.get(recipe_id or "")
+
+    def purchase(
+        self,
+        start: date,
+        days: int,
+        overlay: dict[tuple[str, str], dict[str, Any] | None] | None = None,
+        include_occasions: bool = True,
+        drafts: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """What the shopping for these days costs at the till (1.9.0): the calculation of
+        generate_shopping_list() – whole packs, after the stock, at the stores –, but nothing
+        is stored. overlay: {(ISO date, meal): plan entry | None (empty)} on top of the plan
+        (the preview of a week); drafts: recipes of it that are not stored yet. The result
+        of generate_shopping_list()."""
+        held = (self.plan, self.shopping, self.shopping_stock, self.inventory)
+        trials = self.trial_recipes
+        plan = {iso: dict(meals) for iso, meals in self.plan.items()}
+        for (iso, meal), entry in (overlay or {}).items():
+            if entry is None:
+                plan.get(iso, {}).pop(meal, None)
+            else:
+                plan.setdefault(iso, {})[meal] = entry
+        try:
+            self.plan = plan
+            if drafts:
+                self.trial_recipes = {**trials, **{draft["id"]: draft for draft in drafts}}
+            self.shopping = copy.deepcopy(self.shopping)
+            self.inventory = copy.deepcopy(self.inventory)
+            return self.generate_shopping_list(
+                start, days, include_occasions=include_occasions, save=False
+            )
+        finally:
+            self.plan, self.shopping, self.shopping_stock, self.inventory = held
+            self.trial_recipes = trials
 
     def _with_ticked_off(
         self,

@@ -285,6 +285,25 @@ auto_plan:
       default: false
       selector:
         boolean:
+    double_meals:
+      example: 1
+      selector:
+        number:
+          min: 0
+          max: 3
+          mode: box
+    motto:
+      example: asia
+      selector:
+        select:
+          translation_key: motto
+          options:
+            - asia
+            - mittelmeer
+            - ofen
+            - schnell
+            - vegetarisch
+            - reste
 
 replan_meal:
   fields:

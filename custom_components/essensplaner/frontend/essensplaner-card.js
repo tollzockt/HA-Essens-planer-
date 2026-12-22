@@ -207,11 +207,12 @@ class EssensplanerCard extends HTMLElement {
 
   _budgetLine() {
     const week = this._data?.economy?.week;
-    if (!week || !week.total) return "";
+    const till = week?.till ?? week?.total; // 1.9: what the week costs at the till
+    if (!till) return "";
     const budget = this._data.economy.budget;
-    if (!budget) return `<span>💶 Woche ≈ <b>${eur(week.total)}</b></span>`;
-    const over = week.total > budget;
-    return `<span>💶 Woche ≈ <b style="color:${over ? "#c62828" : "inherit"}">${eur(week.total)}</b> / ${eur(budget)}</span>`;
+    if (!budget) return `<span>💶 Woche ≈ <b>${eur(till)}</b></span>`;
+    const over = till > budget;
+    return `<span>💶 Woche ≈ <b style="color:${over ? "#c62828" : "inherit"}">${eur(till)}</b> / ${eur(budget)}</span>`;
   }
 
   _head(title, sub) {

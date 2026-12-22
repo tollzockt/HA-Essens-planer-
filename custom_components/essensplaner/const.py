@@ -253,6 +253,9 @@ SERVICE_INVENTORY_UPDATE: Final = "inventory_update"
 SERVICE_INVENTORY_REMOVE: Final = "inventory_remove"
 SERVICE_INVENTORY_CONSUME: Final = "inventory_consume"
 CONF_WHOLE_PACKS: Final = "whole_packs"
+# 1.9.0: dishes a week that are cooked for two meals when the auto plan runs without the
+# preview (button, voice, blueprint); 0 keeps the behaviour of 1.8 there
+CONF_DOUBLE_MEALS: Final = "double_meals"
 DEFAULT_WHOLE_PACKS: Final = True
 CONF_STOCK_FROM_SHOPPING: Final = "stock_from_shopping"
 DEFAULT_STOCK_FROM_SHOPPING: Final = True

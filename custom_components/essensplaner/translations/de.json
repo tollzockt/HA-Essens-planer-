@@ -160,6 +160,16 @@
         "recipes": "Rezepte",
         "all": "Artikel und Rezepte"
       }
+    },
+    "motto": {
+      "options": {
+        "asia": "Asia",
+        "mittelmeer": "Mittelmeer",
+        "ofen": "Ofen",
+        "schnell": "Schnell",
+        "vegetarisch": "Vegetarisch",
+        "reste": "Reste"
+      }
     }
   },
   "entity": {
@@ -487,6 +497,12 @@
     },
     "invalid_template": {
       "message": "Die Vorlage „{template}“ kenne ich nicht – z. B. Filmabend, Grillabend, Familienessen, Weihnachtsessen, Silvester, Geburtstag, Brunch, Raclette, Fondue, Party oder Osteressen."
+    },
+    "proposal_gone": {
+      "message": "Der Vorschlag ist nicht mehr da. Lass dir einen neuen machen."
+    },
+    "proposal_invalid": {
+      "message": "Das passt nicht zu diesem Vorschlag."
     }
   },
   "services": {
@@ -843,6 +859,14 @@
         "ai": {
           "name": "Mit KI",
           "description": "Die KI aus den Einstellungen (🤖 KI, Funktion „Saisonplan“) ordnet die passendsten Rezepte nach Saison, Angeboten und Abwechslung; ohne KI oder wenn sie nicht antwortet, wird nach Regeln geplant."
+        },
+        "double_meals": {
+          "name": "Doppelt kochen",
+          "description": "Wie viele Gerichte für zwei Mahlzeiten gekocht werden (0 bis 3; Standard: deine Einstellung)."
+        },
+        "motto": {
+          "name": "Motto",
+          "description": "Bevorzugt passende Gerichte, z. B. Asia oder schnelle Küche."
         }
       }
     },

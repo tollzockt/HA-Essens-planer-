@@ -35,6 +35,7 @@ from .const import (
     CONF_DEFAULT_MEAL,
     CONF_DEFAULT_SERVINGS,
     CONF_DIET,
+    CONF_DOUBLE_MEALS,
     CONF_DRINKS_ALCOHOL,
     CONF_EDEKA_OFFERS,
     CONF_ENABLED_MEALS,
@@ -256,6 +257,8 @@ FIELDS: tuple[Field, ...] = (
     Field(CONF_DRINKS_ALCOHOL, SECTION_PLANNING, BOOL, DEFAULT_DRINKS_ALCOHOL),
     # 1.5.1: whole packs of perishable food (packs.py)
     Field(CONF_WHOLE_PACKS, SECTION_PLANNING, BOOL, DEFAULT_WHOLE_PACKS),
+    # 1.9.0: "einmal kochen, zweimal essen" without the preview
+    Field(CONF_DOUBLE_MEALS, SECTION_PLANNING, INT, 0, 0, 3, 1),
     # Angebote & Preisquellen
     Field(CONF_OFFERS_SOURCE, SECTION_OFFERS, SELECT, OFFERS_OFF, choices=tuple(OFFERS_SOURCES)),
     Field(CONF_ZIP, SECTION_OFFERS, TEXT, ""),

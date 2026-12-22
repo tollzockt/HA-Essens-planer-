@@ -392,7 +392,7 @@ const SETTINGS_GROUPS = [
   ["Dein Geschmack", ["p_flavors", "p_cuisines", "p_dislikes", "p_favorites", "p_diet", "p_allergies", "table"]],
   ["Für alle", ["flavors", "cuisines", "dislikes", "diet", "allergies"]],
   ["Essen", ["kitchen", "pantry"]],
-  ["Dein Plan", ["household", "meals", "days", "time", "budget", "strategy", "season", "packs", "drinks", "cooked"]],
+  ["Dein Plan", ["household", "meals", "days", "time", "budget", "strategy", "season", "packs", "doubles", "drinks", "cooked"]],
   ["Einkauf", ["mainstore", "split", "branches", "stock", "todo"]],
   ["Angebote & Preise", ["sources", "zip", "chains", "watch"]],
   ["KI", ["ai", "receipts"]],
@@ -421,6 +421,7 @@ const SETTINGS_PAGES = {
   strategy: { emoji: "⚖️", title: "Planungsart", fields: ["plan_strategy"] },
   season: { emoji: "🍂", title: "Saison", fields: ["season_aware"] },
   packs: { emoji: "📦", title: "Ganze Packungen nutzen", fields: ["whole_packs"] },
+  doubles: { emoji: "🍲", title: "Einmal kochen, zweimal essen", fields: ["double_meals"] },
   drinks: { emoji: "🍷", title: "Getränke", fields: ["drinks_alcohol"] },
   cooked: { emoji: "✅", title: "Automatisch als gekocht", fields: ["auto_mark_cooked"] },
   mainstore: { emoji: "🛒", title: "Einkauf bei", fields: [] },
@@ -476,6 +477,7 @@ const SETTING_INFO = {
   auto_mark_cooked: ["Automatisch als gekocht markieren", "Nach Ablauf des Tages zählen geplante Rezepte als gekocht (bessere Vorschläge)."],
   shopping_sync_entity: ["Einkaufsliste kopieren nach", "Optional: eine weitere To-do-Liste (z. B. Bring!), die die Einträge ebenfalls bekommt."],
   whole_packs: ["Ganze Packungen nutzen", "Vorschläge und der Auto-Plan bevorzugen Rezepte, die angebrochene frische Packungen aufbrauchen (♻️ Sahne, Schmand, Hackfleisch …). Bleibt wenig übrig, kommt der Tipp „ganze Packung verwenden“, bei einem großen Rest ein Hinweis mit passenden Rezepten."],
+  double_meals: ["Gerichte pro Woche doppelt kochen", "Eintopf, Auflauf oder Curry reicht dann auch für den nächsten oder übernächsten Tag. Gilt für den Knopf „Auto-Plan“ in Home Assistant und für die Sprache; in der Vorschau kannst du es jedes Mal neu wählen. 0 = nie.", "Gerichte"],
   stock_from_shopping: ["Abgehakte Einkäufe in den Vorrat legen", "Was du auf der Einkaufsliste abhakst, liegt danach im 🏠 Vorrat (Einkauf → Vorrat). Haken wieder raus: Der Vorrat wird zurückgenommen."],
   stock_shopping_ask: ["Vor dem Einräumen auswählen", "Abgehakte Einkäufe kommen erst in den Vorrat, wenn du sie im Einkauf unter „🏠 Einräumen“ auswählst."],
   stock_from_cooking: ["Gekochte Gerichte vom Vorrat abziehen", "Ist ein Gericht gekocht, werden seine Zutaten vom Vorrat abgezogen. Vorratszutaten wie Salz und Öl bleiben unberührt."],
@@ -1571,6 +1573,33 @@ const STYLE = `
   .prow .pi { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .prow .pa { flex: none; display: flex; gap: 4px; align-items: center; }
   .prow.busy { opacity: 0.6; }
+  /* 1.9: the preview of a week */
+  .planwait { padding: 28px 8px; text-align: center; font-size: 15px; }
+  .planrange { font-size: 15px; }
+  .mottos { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -2px; padding: 2px; }
+  .mottos .chip { flex: none; font-size: 13.5px; padding: 8px 13px; min-height: 40px; }
+  .planmore .field { margin: 0 0 12px; }
+  .planmore .chips, .planmore .seg { margin-top: 5px; font-weight: 400; }
+  .planmore .seg { display: flex; width: fit-content; max-width: 100%; }
+  .planmore select { width: 100%; min-width: 0; }
+  .planmoney { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: 12px; background: color-mix(in srgb, #2e7d32 11%, transparent); }
+  .planmoney.over { background: color-mix(in srgb, #ef6c00 13%, transparent); }
+  .planmoney .big { font-size: 22px; font-weight: 700; }
+  .planmoney .row { margin: 4px 0 0; flex-wrap: wrap; }
+  .planfood { font-size: 13.5px; line-height: 1.45; }
+  .planfood.ok > span:first-child { font-weight: 500; }
+  .planfood.warn > div:first-child { font-weight: 500; }
+  .planleft { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; padding: 5px 0; }
+  .planleft > span { flex: 1 1 130px; }
+  .planrows.busy { pointer-events: none; }
+  .prow.planned .pi { color: var(--ep-secondary-text); }
+  .prow.locked { background: var(--ep-accent-bg); }
+  .planrows .pa .btn { min-width: 40px; min-height: 40px; justify-content: center; }
+  .planrows .pa .btn.on { background: var(--ep-primary); color: var(--ep-on-primary); }
+  .pbadge { display: inline-block; font-size: 12px; padding: 2px 9px; margin: 4px 5px 0 0; border-radius: 999px; background: var(--ep-accent-bg); }
+  .prow.locked .pbadge { background: var(--ep-card); }
+  .planagain { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .planskip { margin: 6px 0 0; padding-left: 20px; }
   label.switch.aiswitch { align-items: flex-start; padding: 8px 10px; border: 1px solid var(--ep-divider); border-radius: 10px; line-height: 1.4; }
   label.switch.aiswitch input { margin-top: 1px; flex: none; }
   /* season view */
@@ -1587,6 +1616,9 @@ const STYLE = `
     .ochead .oname { grid-column: 1 / -1; }
     .tplgrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .prow .pd { width: 70px; }
+    .planrows .prow { flex-wrap: wrap; }
+    .planrows .pi { flex: 1 1 calc(100% - 82px); }
+    .planrows .pa { flex: 1 1 100%; padding-left: 82px; }
   }
   @media (pointer: coarse) {
     .dchips .chip, .chip.ocplus { min-height: 40px; }
@@ -2498,6 +2530,7 @@ class EssensplanerPanel extends HTMLElement {
       for (const m of day.meals || []) map[day.date][m.meal] = m;
     }
     map.total = res.total;
+    map.till = res.till;
     map.savings = res.savings;
     return map;
   }
@@ -2506,10 +2539,14 @@ class EssensplanerPanel extends HTMLElement {
     const res = this._costs?.[toIso(start)];
     if (!res) return "";
     const budget = this._data.economy?.budget;
-    if (!budget) return res.total ? `<span class="budget" title="Geschätzte Kosten der geplanten Rezepte">💶 ≈ ${eur(res.total)}</span>` : "";
-    const ratio = res.total / budget;
+    // 1.9: what the week costs at the till (whole packs, after the stock) – the number of
+    // the preview, the sensor and the voice answer
+    const till = res.till ?? res.total;
+    const hint = `An der Kasse, mit ganzen Packungen und ohne das, was im Vorrat ist. Die Gerichte selbst verbrauchen ≈ ${eur(res.total)}.`;
+    if (!budget) return till ? `<span class="budget" title="${esc(hint)}">💶 ≈ ${eur(till)}</span>` : "";
+    const ratio = till / budget;
     const cls = ratio > 1 ? "over" : ratio > 0.85 ? "warn" : "";
-    return `<span class="budget ${cls}" title="Geschätzte Kosten / Wochenbudget">💶 ${eur(res.total)} / ${eur(budget)}</span>`;
+    return `<span class="budget ${cls}" title="${esc(hint)}">💶 ${eur(till)} / ${eur(budget)}</span>`;
   }
 
   _weekRemaining() {
@@ -4509,8 +4546,7 @@ class EssensplanerPanel extends HTMLElement {
         break;
       }
       case "auto-plan-next": {
-        const res = await this._service("auto_plan", { start_date: this._today(), days: 7, meals: [this._data.default_meal] }, true);
-        this._toast(res?.planned?.length ? `✨ ${res.planned.length} Mahlzeiten eingeplant` : "Keine passenden Rezepte gefunden");
+        this._openAutoPlan(null, 7);
         break;
       }
       case "copy-week": {
@@ -5075,8 +5111,9 @@ class EssensplanerPanel extends HTMLElement {
     return this._data.all_meals.map((m) => `<option value="${m.id}" ${m.id === selected ? "selected" : ""}>${esc(m.label)}</option>`).join("");
   }
 
-  /** Plan a slot. opts (1.5.1, from the auto plan's result): back() instead of closing,
-   *  saved(entry) after planning (the caller shows its dialog again). */
+  /** Plan a slot. opts: back() instead of closing, saved(entry) after planning (the caller
+   *  shows its dialog again); choose(recipe id, servings) (1.9, the preview of a week): only
+   *  pick a recipe – nothing is planned. */
   _openPicker(date, meal, current, autoSuggest = false, opts = {}) {
     const servings = current?.servings || this._data.default_servings;
     let selected = current?.recipe_id || null;
@@ -5093,7 +5130,7 @@ class EssensplanerPanel extends HTMLElement {
         .filter((r) => (SLOT_KINDS.has(recipeKind(r)) || r.id === selected) && matches(r, q))
         .sort((a, b) => (recipeKind(a) === wanted ? 0 : 1) - (recipeKind(b) === wanted ? 0 : 1) || byFav(a, b))
         .slice(0, 80);
-      if (!items.length) return `<div class="pick" style="cursor:default">Kein Rezept gefunden – wird als Freitext eingetragen.</div>`;
+      if (!items.length) return `<div class="pick" style="cursor:default">Kein Rezept gefunden${only ? "." : " – wird als Freitext eingetragen."}</div>`;
       return items
         .map((r) => {
           const season = this._seasonOf(r.id);
@@ -5118,7 +5155,8 @@ class EssensplanerPanel extends HTMLElement {
     };
     const dazuInfo = () => (extras.length ? `Dazu: ${extras.map((x) => esc(x.title)).join(", ")}` : "Bestandteile wie Saucen, Dips oder Getränke werden zu der Mahlzeit dazugeplant – nie als eigene Mahlzeit.");
     // leftovers of the last days for an empty slot ("🍲 Reste von Dienstag (Lasagne)")
-    const sources = current ? [] : this._leftoverSources(date, meal);
+    const only = Boolean(opts.choose);
+    const sources = current || only ? [] : this._leftoverSources(date, meal);
     const leftHtml = sources.length
       ? `<div class="section"><h4>🍲 Reste essen</h4><div class="suglist leftlist">${sources
           .slice(0, 6)
@@ -5128,18 +5166,19 @@ class EssensplanerPanel extends HTMLElement {
     const body = `
       <div class="hint" style="display:flex;align-items:center;gap:6px"><i style="width:9px;height:9px;border-radius:50%;background:${this._mealColor(meal)};display:inline-block"></i>${esc(this._dateLabel(date))} · ${esc(this._mealLabel(meal))}</div>
       ${leftHtml}
-      <input type="search" placeholder="Rezept suchen oder Freitext („Pizza bestellen“) …" class="q" value="${esc(current && !current.recipe_id ? current.title : "")}">
+      <input type="search" placeholder="${only ? "Rezept suchen …" : "Rezept suchen oder Freitext („Pizza bestellen“) …"}" class="q" value="${esc(current && !current.recipe_id ? current.title : "")}">
       <div class="row" style="margin:0"><button class="btn small psuggest">💡 Vorschläge</button><span class="hint">nach Favoriten, Saison, Angeboten und Abwechslung</span></div>
       <div class="suggestions suglist"></div>
       <div class="picklist main">${listHtml()}</div>
+      <div class="dazubox" ${only ? "hidden" : ""}>
       <h4 style="margin:4px 0 0">➕ Dazu <span class="hint" style="font-weight:normal">Beilagen, Saucen & Dips, Getränke, Desserts</span></h4>
       <div class="hint dazuinfo">${dazuInfo()}</div>
-      <div class="picklist dazu">${dazuHtml()}</div>
+      <div class="picklist dazu">${dazuHtml()}</div></div>
       <div class="grid2">
         <label class="field">Portionen<input type="number" min="1" max="50" class="servings" value="${servings}"></label>
-        <label class="field">Notiz<input class="note" value="${esc(current?.note || "")}" placeholder="optional"></label>
+        <label class="field" ${only ? "hidden" : ""}>Notiz<input class="note" value="${esc(current?.note || "")}" placeholder="optional"></label>
       </div>`;
-    const footer = `${opts.back ? '<button class="btn" data-close>← Zurück</button>' : '<button class="btn" data-close>Abbrechen</button>'}<button class="btn primary save">📅 Einplanen</button>`;
+    const footer = `${opts.back ? '<button class="btn" data-close>← Zurück</button>' : '<button class="btn" data-close>Abbrechen</button>'}<button class="btn primary save">${only ? "✓ Nehmen" : "📅 Einplanen"}</button>`;
     const modalOpts = opts.back
       ? {
           guard: () => {
@@ -5148,7 +5187,7 @@ class EssensplanerPanel extends HTMLElement {
           },
         }
       : {};
-    this._showModal(current ? "Mahlzeit ändern" : "Mahlzeit planen", body, footer, (root) => {
+    this._showModal(only ? "Gericht aussuchen" : current ? "Mahlzeit ändern" : "Mahlzeit planen", body, footer, (root) => {
       const q = root.querySelector(".q");
       const list = root.querySelector(".picklist.main");
       const dazu = root.querySelector(".picklist.dazu");
@@ -5223,6 +5262,10 @@ class EssensplanerPanel extends HTMLElement {
         list.querySelector(".sel")?.scrollIntoView({ block: "nearest" });
       });
       root.querySelector(".save").addEventListener("click", async () => {
+        if (only) {
+          if (!selected) return this._toast("Bitte ein Rezept auswählen.");
+          return opts.choose(selected, Number(root.querySelector(".servings").value) || null);
+        }
         const data = { date, meal, servings: Number(root.querySelector(".servings").value) || undefined };
         const note = root.querySelector(".note").value.trim();
         if (note) data.note = note;
@@ -5698,14 +5741,15 @@ class EssensplanerPanel extends HTMLElement {
     const bars = (week.days || [])
       .map((d) => `<div style="height:${Math.round(((d.total || 0) / maxDay) * 100)}%" title="${shortDate(d.date)}: ${eur(d.total)}"><span>${shortDate(d.date).split(" ")[0]}</span></div>`)
       .join("");
-    const ratio = budget ? (week.total || 0) / budget : 0;
+    const till = week.till ?? week.total ?? 0;
+    const ratio = budget ? till / budget : 0;
     const budgetHtml = `<div class="card budgetcard">
-        <div><div class="meta">Diese Woche (geschätzt)</div><div class="big">${eur(week.total || 0)}</div></div>
+        <div><div class="meta">Diese Woche an der Kasse</div><div class="big">≈ ${eur(till)}</div></div>
         <div>
           ${budget ? `<div class="meta">Budget ${eur(budget)} · ${week.remaining >= 0 ? `noch <b>${eur(week.remaining)}</b> frei` : `<b style="color:var(--ep-red)">${eur(-week.remaining)} drüber</b>`}</div>
           <div class="progress" style="height:10px;max-width:none;margin-top:6px"><div style="width:${Math.min(100, Math.round(ratio * 100))}%;background:${ratio > 1 ? "#c62828" : ratio > 0.85 ? "#ef6c00" : "#2e7d32"}"></div></div>` : `<div class="hint">Kein Wochenbudget festgelegt – einstellen unter ${this._settingsLink("planning", "⚙️ Wochenbudget")}.</div>`}
         </div>
-        <div class="meta bsave">${week.savings ? `🏷️ ${eur(week.savings)} durch Angebote gespart · ` : ""}Nächste Woche bisher ≈ ${eur(next.total || 0)}</div>
+        <div class="meta bsave">${week.savings ? `🏷️ ${eur(week.savings)} durch Angebote gespart · ` : ""}Nächste Woche bisher ≈ ${eur(next.till ?? next.total ?? 0)}</div>
         ${anyDay ? `<div class="bars">${bars}</div>` : ""}
       </div>`;
     const targets = this._data.offer_targets || [];
@@ -5821,142 +5865,287 @@ class EssensplanerPanel extends HTMLElement {
     return this._priceList;
   }
 
+  /** "✨ Automatisch planen" (1.9): a proposal first – nothing is in the plan before
+   *  "übernehmen". The proposal lives on the server (plan_propose / plan_draft / plan_apply);
+   *  start null: today, or tomorrow when today's meals are over. */
   _openAutoPlan(start, days) {
-    const strategy = this._data.economy?.strategy || "balanced";
-    const budget = this._data.economy?.budget;
-    // 1.5: "🤖 mit KI" – the AI plans from the rules' best candidates (feature "season")
-    const ai = this._aiOn("season");
-    // 1.5.1: the result stays open – each row "🔄 Neu vorschlagen" / "✏️ Ändern"
-    const st = { busy: false, res: null, usedAi: false, strategy, shown: {}, rowBusy: null };
-    const key = (p) => `${p.date}|${p.meal}`;
-    const body = `
-      <div class="hint">${esc(this._dateLabel(start))} + ${days - 1} Tage · nur freie Plätze werden gefüllt.${budget ? ` Wochenbudget: ${eur(budget)}.` : ""}</div>
-      ${this._profileHint()}
-      <div class="strategy">${Object.entries(STRATEGY_LABELS).map(([k, [label, desc]]) => `<label><input type="radio" name="strategy" value="${k}" ${k === strategy ? "checked" : ""}><span><b>${label}</b><br><span class="meta">${desc}</span></span></label>`).join("")}</div>
-      <div><h4>Mahlzeiten</h4><div class="chips">${this._data.meals.map((m) => `<label class="chip"><input type="checkbox" class="pm" value="${m.id}" ${m.id === this._data.default_meal ? "checked" : ""}> ${esc(m.label)}</label>`).join("")}</div></div>
-      ${ai ? `<label class="switch aiswitch"><input type="checkbox" class="pai"><span>🤖 <b>mit KI</b> (${esc(this._aiName())}) – plant die Tage aus den besten Vorschlägen der Regeln nach Saison, Angeboten, Kosten und Abwechslung. Dauert ${AI_WAIT}.${this._aiOffline("season") ? `<br><span class="meta">⚠️ ${esc(this._aiName())} ist gerade nicht erreichbar – dann wird nach Regeln geplant.</span>` : ""}</span></label>` : ""}
-      <div class="ferr" hidden></div>`;
-    const footer = `<button class="btn" data-close>Abbrechen</button><button class="btn primary go">✨ Planen</button>`;
-    const rowHtml = (p) => {
-      const k = key(p);
-      const busy = st.rowBusy === k;
-      const why = (p.reasons || []).length ? p.reasons.join(" · ") : p.manual ? "✏️ selbst gewählt" : "";
-      return `<div class="prow ${busy ? "busy" : ""}" data-k="${esc(k)}"><span class="pd">${esc(shortDate(p.date))}<br><span class="meta">${esc(this._mealLabel(p.meal))}</span></span><span class="pi"><b>${esc(p.title)}</b>${p.cost != null ? ` <span class="meta">≈ ${eur(p.cost)}</span>` : ""}${why ? `<div class="why">${esc(why)}</div>` : ""}</span><span class="pa"><button class="btn small" data-replan="${esc(k)}" ${st.rowBusy ? "disabled" : ""} title="Neu vorschlagen – ein anderes passendes Rezept" aria-label="${esc(p.title)}: neu vorschlagen">${busy ? '<span class="spin">⏳</span>' : "🔄"}<span class="wide-only"> Neu vorschlagen</span></button><button class="btn small" data-change="${esc(k)}" ${st.rowBusy ? "disabled" : ""} title="Selbst aussuchen" aria-label="${esc(p.title)}: ändern">✏️<span class="wide-only"> Ändern</span></button></span></div>`;
-    };
-    const result = () => {
-      const res = st.res;
-      const planned = res?.planned || [];
-      const total = res?.week?.total;
-      const aiNote = st.usedAi && res?.ai
-        ? res.ai.ok
-          ? `<div class="notice">🤖 ${esc(this._aiName())} hat die Woche aus deinen Rezepten geplant – geprüft gegen Mahlzeiten, Abwechslung und Ausschlüsse.${res.ai.notes ? `<br><span class="meta">„${esc(res.ai.notes)}“</span>` : ""}</div>`
-          : `<div class="notice warn">🤖 ${esc(res.ai.error || "Die KI hat nicht geantwortet.")} Es wurde nach Regeln geplant.</div>`
-        : "";
-      return `<div class="costbox"><span class="big">✨ ${planned.length} ${planned.length === 1 ? "Mahlzeit" : "Mahlzeiten"} eingeplant</span>${total != null ? `<span class="meta weektotal">Woche ≈ ${eur(total)}</span>` : ""}</div>
-        ${aiNote}
-        ${planned.length ? `<div class="plist">${planned.map(rowHtml).join("")}</div><div class="hint">🔄 schlägt für den Tag ein anderes Rezept vor (Saison, Angebote, Budget, Abwechslung), ✏️ zum Selbst-Aussuchen.</div>` : '<div class="hint">Keine freien Plätze oder passenden Rezepte.</div>'}`;
-    };
-    const find = (k) => (st.res?.planned || []).findIndex((p) => key(p) === k);
-    const showResult = () => {
-      this._showModal("Woche automatisch planen", result(), `<button class="btn primary" data-close>✓ Fertig</button>`, (root) => mountResult(root), {
-        sticky: () => Boolean(st.rowBusy),
-      });
-    };
-    const rerender = (root) => {
-      if (this._modal?.root !== root) return;
-      root.querySelector(".mbody").innerHTML = result();
-    };
-    const replan = async (root, k) => {
-      const n = find(k);
-      if (n < 0 || st.rowBusy) return;
-      const p = st.res.planned[n];
-      const shown = (st.shown[k] = st.shown[k] || new Set());
-      if (p.recipe_id) shown.add(p.recipe_id);
-      st.rowBusy = k;
-      rerender(root);
-      try {
-        const res = await this._service("replan_meal", { date: p.date, meal: p.meal, strategy: st.strategy, exclude: [...shown] }, true);
-        if (res?.found && res.entry) {
-          st.res.planned[n] = res.entry;
-          if (res.entry.recipe_id) shown.add(res.entry.recipe_id);
-          if (res.week) st.res.week = res.week;
-        } else this._toast("Kein anderes passendes Rezept gefunden – ✏️ zum Selbst-Aussuchen.");
-      } catch (e) {
-        /* toast shown by _service */
-      } finally {
-        st.rowBusy = null;
-        rerender(root);
+    let saved = {};
+    try {
+      saved = JSON.parse(this._pref("plan-options", "{}")) || {};
+    } catch (e) {
+      /* the defaults of the server */
+    }
+    const known = new Set(this._data.meals.map((m) => m.id));
+    const meals = (saved.meals || []).filter((m) => known.has(m));
+    const first = { ...(meals.length ? { meals } : {}), ...(saved.discover ? { discover: saved.discover } : {}) };
+    const st = { start, days, first, view: null, busy: "Ich stelle die Woche zusammen …", more: false, error: "" };
+    this._planShow(st);
+    this._planAsk(st, "plan_propose", { ...(start ? { start } : {}), days, options: first });
+  }
+
+  _planShow(st) {
+    this._showModal("✨ Vorschlag", this._planHtml(st), this._planFoot(st), (root) => {
+      st.root = root;
+      root.addEventListener("click", (ev) => this._planClick(st, ev));
+      root.addEventListener("change", (ev) => this._planChange(st, ev));
+      root.addEventListener("toggle", (ev) => {
+        if (ev.target.classList?.contains("planmore")) st.more = ev.target.open;
+      }, true);
+    }, { sticky: true, cls: "planmodal" });
+  }
+
+  _planRender(st) {
+    if (this._modal?.root !== st.root || !st.root) return;
+    const body = st.root.querySelector(".mbody");
+    const top = body.scrollTop;
+    const mottos = body.querySelector(".mottos")?.scrollLeft || 0;
+    body.innerHTML = this._planHtml(st);
+    body.scrollTop = top;
+    if (mottos) body.querySelector(".mottos").scrollLeft = mottos;
+    st.root.querySelector(".mfoot").innerHTML = this._planFoot(st);
+  }
+
+  /** One question to the server; its answer is the new proposal. */
+  async _planAsk(st, type, msg, busy = null, row = null) {
+    if (busy) st.busy = busy;
+    st.row = row;
+    st.error = "";
+    this._planRender(st);
+    try {
+      const view = await this._hass.callWS({ type: `${DOMAIN}/${type}`, ...msg });
+      if (st.closed) return null;
+      st.view = view;
+      if (view.message) this._toast(view.message);
+      return view;
+    } catch (err) {
+      if (err?.code === "proposal_gone" && type !== "plan_propose" && !st.closed) {
+        // an hour passed or Home Assistant was restarted: a new one with the same options
+        this._toast("Der Vorschlag war abgelaufen – hier ist ein neuer.");
+        st.busy = null;
+        return this._planAsk(st, "plan_propose", { ...(st.start ? { start: st.start } : {}), days: st.days, options: st.view?.options || st.first }, "Ich stelle die Woche neu zusammen …");
       }
-    };
-    const change = (k) => {
-      const n = find(k);
-      if (n < 0) return;
-      const p = st.res.planned[n];
-      const current = (this._data.plan[p.date] || {})[p.meal] || p;
-      this._openPicker(p.date, p.meal, current, false, {
-        back: () => showResult(),
-        saved: async (entry) => {
-          if (entry) st.res.planned[n] = { ...entry, reasons: [], manual: true, cost: null };
-          // the week's total and the new dish's cost (the plan's costs of that week)
-          try {
-            const day = fromIso(p.date);
-            const monday = toIso(addDays(day, -weekdayIndex(day)));
-            const costs = await this._service("get_costs", { start_date: monday, days: 7 }, true);
-            if (costs?.total != null && st.res.week) st.res.week = { ...st.res.week, total: costs.total };
-            const meal = (costs?.days || []).find((d) => d.date === p.date)?.meals?.find((m) => m.meal === p.meal);
-            if (meal && st.res.planned[n]) st.res.planned[n].cost = meal.cost;
-          } catch (e) {
-            /* the total stays */
-          }
-          showResult();
+      st.error = errText(err);
+      return null;
+    } finally {
+      st.busy = null;
+      st.row = null;
+      this._planRender(st);
+    }
+  }
+
+  _planDraft(st, action, msg = {}, busy = null, row = null) {
+    return this._planAsk(st, "plan_draft", { proposal_id: st.view.id, action, ...msg }, busy || "Einen Moment …", row);
+  }
+
+  _planHtml(st) {
+    const v = st.view;
+    const err = st.error ? `<div class="notice err">${esc(st.error)}</div>` : "";
+    if (!v) {
+      return st.busy ? `<div class="planwait"><span class="spin">⏳</span> ${esc(st.busy)}</div>` : `${err}<div><button class="btn" data-p="again">↻ Noch einmal</button></div>`;
+    }
+    const o = v.options;
+    const dis = st.busy ? "disabled" : "";
+    const range = v.days === 1 ? shortDate(v.start) : `${shortDate(v.start)} – ${shortDate(v.end)}`;
+    const head = `<div class="planrange"><b>${esc(range)}</b>${v.starts_tomorrow ? ' <span class="meta">Heute ist schon vorbei, deshalb ab morgen.</span>' : ""}</div>`;
+    const mottos = `<div class="mottos" role="group" aria-label="Motto">${[{ id: null, emoji: "", label: "Kein Motto" }, ...v.mottos]
+      .map((m) => `<button class="chip ${o.motto === m.id ? "active" : ""}" data-p="motto" data-v="${esc(m.id || "")}" aria-pressed="${o.motto === m.id}" ${dis}>${m.emoji ? `${m.emoji} ` : ""}${esc(m.label)}</button>`)
+      .join("")}</div>`;
+    const ai = v.ai && !v.ai.ok ? `<div class="notice warn">🤖 ${esc(v.ai.error || "Die KI hat nicht geantwortet.")} Geplant wurde ohne sie.</div>` : v.ai?.notes ? `<div class="notice">🤖 „${esc(v.ai.notes)}“</div>` : "";
+    const empty = {
+      all_planned: "Hier ist schon alles geplant. Freie Tage kannst du oben im Plan über ◀ ▶ aussuchen.",
+      no_recipes: "Du hast noch keine Rezepte. Leg zuerst ein paar an oder importiere sie.",
+      no_match: "Kein Rezept passt zu diesen Einstellungen. Ändere sie unter „Anders planen“ oder in deinem Profil.",
+      no_cooking: "An diesen Tagen kochst du laut Einstellung nicht, und es gibt keine Reste dafür.",
+    }[v.reason];
+    const rows = v.rows.map((r) => this._planRowHtml(st, r, dis)).join("");
+    return `${err}${head}${mottos}${this._planOptionsHtml(st, dis)}${ai}
+      ${v.count ? this._planMoneyHtml(st, dis) : ""}
+      ${v.count ? this._planFoodHtml(st, dis) : ""}
+      ${empty ? `<div class="notice">${esc(empty)}</div>` : ""}
+      <div class="plist planrows ${st.busy ? "busy" : ""}">${rows}</div>
+      ${v.relaxed.length && v.count ? `<div class="hint">Damit kein Tag leer bleibt: ${esc(v.relaxed.join(", "))}.</div>` : ""}
+      ${v.count ? `<div class="planagain"><button class="btn" data-p="all" ${dis}>🎲 Neu würfeln</button>${this._aiOn("invent") ? `<button class="btn" data-p="invent" ${dis}>🤖 Neues Gericht erfinden</button>` : ""}<span class="hint">📌 bleibt beim Würfeln stehen.</span></div>` : ""}`;
+  }
+
+  _planOptionsHtml(st, dis) {
+    const o = st.view.options;
+    const seg = (name, value, list) => `<div class="seg" role="group">${list.map(([id, label]) => `<button type="button" class="${String(value) === String(id) ? "on" : ""}" data-p="${name}" data-v="${id}" aria-pressed="${String(value) === String(id)}" ${dis}>${label}</button>`).join("")}</div>`;
+    return `<details class="prefbox planmore" ${st.more ? "open" : ""}><summary>Anders planen <span class="meta">${esc((STRATEGY_LABELS[o.strategy] || [""])[0])}${o.double_meals ? ` · ${o.double_meals}× doppelt kochen` : ""}</span></summary>
+      <div class="field">Mahlzeiten<div class="chips pchips">${this._data.meals.map((m) => `<label class="chip pick2"><input type="checkbox" class="planmeal" value="${m.id}" ${o.meals.includes(m.id) ? "checked" : ""} ${dis}>${esc(m.label)}</label>`).join("")}</div></div>
+      <label class="field">Planungsart<select class="planstrategy" ${dis}>${Object.entries(STRATEGY_LABELS).map(([k, [label, desc]]) => `<option value="${k}" ${k === o.strategy ? "selected" : ""}>${label} – ${desc}</option>`).join("")}</select></label>
+      <div class="field">Gerichte${seg("discover", o.discover, [["familiar", "Vertraut"], ["balanced", "Gemischt"], ["curious", "Neugierig"]])}</div>
+      <div class="field">Einmal kochen, zweimal essen${seg("double", o.double_meals, [[0, "Nie"], [1, "1×"], [2, "2×"], [3, "3×"]])}</div>
+      ${this._aiOn("season") ? `<label class="switch"><input type="checkbox" class="planai" ${o.ai ? "checked" : ""} ${dis}><span>🤖 ${esc(this._aiName())} sucht mit aus <span class="meta">dauert ${AI_WAIT}${this._aiOffline("season") ? ", gerade nicht erreichbar" : ""}</span></span></label>` : ""}
+    </details>`;
+  }
+
+  _planMoneyHtml(st, dis) {
+    const v = st.view;
+    const o = v.options;
+    const cheaper = [
+      o.strategy === "cheap" ? "" : `<button class="btn small" data-p="cheap" ${dis}>💶 Günstig planen</button>`,
+      o.double_meals >= 3 ? "" : `<button class="btn small" data-p="double" data-v="${o.double_meals + 1}" ${dis}>🍲 Öfter doppelt kochen</button>`,
+    ].join("");
+    return `<div class="planmoney ${v.over_budget ? "over" : ""}">
+      <div><span class="big">≈ ${eur(v.till)}</span> <span>an der Kasse</span>${v.kept >= 1 ? ` <span class="meta">davon bleiben ≈ ${eur(v.kept)} im Schrank</span>` : ""}</div>
+      ${v.occasions_total ? `<div class="meta">dazu Anlässe ≈ ${eur(v.occasions_total)}</div>` : ""}
+      ${v.allowance != null && !v.budget_note ? `<div class="meta">Budget für diese Tage: ${eur(v.allowance)}</div>` : ""}
+      ${v.budget_note ? `<div>⚠️ ${esc(v.budget_note)}</div><div class="row">${cheaper}</div>` : ""}
+    </div>`;
+  }
+
+  _planFoodHtml(st, dis) {
+    const v = st.view;
+    const name = (x) => `${esc(x.name)}${x.label ? ` <span class="meta">${esc(x.label)}</span>` : ""}`;
+    const saved = v.rescued.length ? `<div class="planfood ok"><span>⏳ Wird rechtzeitig verbraucht:</span> ${v.rescued.map(name).join(", ")}</div>` : "";
+    const left = v.left.length
+      ? `<div class="planfood warn"><div>⚠️ Bleibt übrig:</div>${v.left
+          .map((x, n) => `<div class="planleft"><span>${name(x)}</span><button class="btn small" data-p="use" data-v="${n}" ${dis}>🍳 Gericht dafür</button>${x.item_id ? `<button class="btn small" data-p="freeze" data-v="${esc(x.item_id)}" ${dis}>❄️ Einfrieren</button>` : ""}</div>`)
+          .join("")}</div>`
+      : "";
+    return saved + left;
+  }
+
+  _planRowHtml(st, r, dis) {
+    const k = `${r.date}|${r.meal}`;
+    const several = st.view.options.meals.length > 1;
+    const day = `<span class="pd">${esc(shortDate(r.date))}${several ? `<br><span class="meta">${esc(r.meal_label)}</span>` : ""}</span>`;
+    const busy = st.row === k;
+    if (r.state !== "new") {
+      const text = {
+        fixed: esc(r.title),
+        occasion: `🎉 ${esc(r.title || "Anlass")}`,
+        over: "schon vorbei",
+        nocook: "kein Kochtag",
+        free: "bleibt frei",
+        none: "nichts Passendes gefunden",
+      }[r.state];
+      const add = r.state === "free" || r.state === "none" ? `<span class="pa"><button class="btn small" data-p="reroll" data-k="${esc(k)}" ${dis}>✨ Vorschlagen</button><button class="btn small" data-p="pick" data-k="${esc(k)}" ${dis}>✏️ Aussuchen</button></span>` : "";
+      return `<div class="prow planned" data-k="${esc(k)}">${day}<span class="pi">${text}${r.state === "fixed" ? ' <span class="meta">schon geplant</span>' : ""}</span>${add}</div>`;
+    }
+    const left = r.leftover_of;
+    const title = left ? (r.auto ? esc(r.title) : `🍲 Reste von ${esc(left.weekday)} <span class="meta">${esc(r.title)}</span>`) : `<b>${esc(r.title)}</b>`;
+    const badges = [
+      r.cooks_for?.length ? `<span class="pbadge">🍲 reicht auch für ${esc(r.cooks_for.join(" und "))}</span>` : "",
+      r.invented ? '<span class="pbadge">🤖 neu erfunden</span>' : r.trial ? '<span class="pbadge">🔁 abgewandelt</span>' : "",
+    ].join("");
+    const facts = left ? "" : [r.extra != null ? (r.extra >= 0.05 ? `≈ ${eur(r.extra)} extra` : "kostet nichts extra") : "", r.minutes ? `${r.minutes} min` : "", r.servings && r.servings !== this._data.default_servings ? `${r.servings} Portionen` : ""].filter(Boolean).join(" · ");
+    const why = (r.reasons || []).join(" · ");
+    const buttons = r.auto
+      ? ""
+      : `<span class="pa">
+        <button class="btn small ${r.locked ? "on" : ""}" data-p="lock" data-k="${esc(k)}" aria-pressed="${Boolean(r.locked)}" title="${r.locked ? "Bleibt beim Würfeln stehen – antippen zum Lösen" : "Festhalten: bleibt beim Würfeln stehen"}" aria-label="${esc(r.title)} festhalten" ${dis}>📌</button>
+        <button class="btn small" data-p="reroll" data-k="${esc(k)}" title="${left ? "Stattdessen ein eigenes Gericht" : "Ein anderes Gericht vorschlagen"}" aria-label="${esc(r.title)}: anderes Gericht" ${dis}>${busy ? '<span class="spin">⏳</span>' : "🔄"}</button>
+        <button class="btn small" data-p="pick" data-k="${esc(k)}" title="Selbst aussuchen" aria-label="${esc(r.title)}: selbst aussuchen" ${dis}>✏️</button>
+        <button class="btn small" data-p="clear" data-k="${esc(k)}" title="Diesen Tag frei lassen" aria-label="${esc(r.title)} weglassen" ${dis}>✕</button></span>`;
+    return `<div class="prow ${busy ? "busy" : ""} ${r.locked ? "locked" : ""}" data-k="${esc(k)}">${day}<span class="pi">${title}${facts ? ` <span class="meta">${facts}</span>` : ""}${badges ? `<div>${badges}</div>` : ""}${why ? `<div class="why">${esc(why)}</div>` : ""}</span>${buttons}</div>`;
+  }
+
+  _planFoot(st) {
+    const n = st.view?.count || 0;
+    if (!n) return `<button class="btn" data-p="discard">Schließen</button>`;
+    return `<button class="btn" data-p="discard">Verwerfen</button><button class="btn primary" data-p="apply" ${st.busy ? "disabled" : ""}>${st.busy && !st.row ? '<span class="spin">⏳</span> ' : "✓ "}${n} ${n === 1 ? "Mahlzeit" : "Mahlzeiten"} übernehmen</button>`;
+  }
+
+  _planChange(st, ev) {
+    const t = ev.target;
+    if (st.busy || !st.view) return;
+    if (t.classList.contains("planmeal")) {
+      const meals = [...st.root.querySelectorAll(".planmeal:checked")].map((x) => x.value);
+      if (!meals.length) {
+        t.checked = true;
+        return this._toast("Mindestens eine Mahlzeit muss bleiben.");
+      }
+      return this._planOption(st, { meals });
+    }
+    if (t.classList.contains("planstrategy")) return this._planOption(st, { strategy: t.value });
+    if (t.classList.contains("planai")) return this._planOption(st, { ai: t.checked });
+  }
+
+  async _planOption(st, options) {
+    const ai = options.ai ?? st.view.options.ai;
+    const view = await this._planDraft(st, "options", { options }, ai ? `🤖 ${this._aiName()} sucht mit aus … (${AI_WAIT})` : "Ich plane neu …");
+    if (view && (options.meals || options.discover)) this._setPref("plan-options", JSON.stringify({ meals: view.options.meals, discover: view.options.discover }));
+  }
+
+  async _planClick(st, ev) {
+    const btn = ev.target.closest("[data-p]");
+    if (!btn || btn.disabled) return;
+    const { p, k, v } = btn.dataset;
+    if (p === "discard" || (p === "again" && !st.view)) {
+      if (p === "again") return this._planAsk(st, "plan_propose", { ...(st.start ? { start: st.start } : {}), days: st.days, options: st.first }, "Ich stelle die Woche zusammen …");
+      return this._requestCloseModal();
+    }
+    if (st.busy || !st.view) return;
+    const slot = k ? [k.split("|")] : [];
+    const row = k ? st.view.rows.find((r) => `${r.date}|${r.meal}` === k) : null;
+    if (p === "motto") return this._planOption(st, { motto: v || null });
+    if (p === "discover") return this._planOption(st, { discover: v });
+    if (p === "double") return this._planOption(st, { double_meals: Number(v) });
+    if (p === "cheap") return this._planOption(st, { strategy: "cheap" });
+    if (p === "all") return this._planDraft(st, "reroll_all", {}, st.view.options.ai ? `🤖 ${this._aiName()} sucht mit aus … (${AI_WAIT})` : "Ich würfle neu …");
+    if (p === "invent") return this._planDraft(st, "invent", {}, `🤖 ${this._aiName()} erfindet ein Gericht … (${AI_WAIT})`);
+    if (p === "lock") return this._planDraft(st, row?.locked ? "unlock" : "lock", { slots: slot }, null, k);
+    if (p === "reroll") return this._planDraft(st, "reroll", { slots: slot }, null, k);
+    if (p === "clear") return this._planDraft(st, "clear", { slots: slot }, null, k);
+    if (p === "use") return this._planDraft(st, "use", { food: st.view.left[Number(v)]?.name }, "Ich suche ein Gericht dafür …");
+    if (p === "freeze") {
+      const freezer = (this._data.inventory?.locations || []).find((l) => l.freezer) || { id: "freezer" };
+      try {
+        await this._stockWs("inventory_update", { item_id: v, location: freezer.id });
+      } catch (e) {
+        return;
+      }
+      this._toast("❄️ Liegt jetzt im Gefrierschrank");
+      return this._planDraft(st, "refresh");
+    }
+    if (p === "pick" && row) {
+      const current = row.recipe_id ? { recipe_id: row.recipe_id, title: row.title, servings: row.servings } : null;
+      const back = () => {
+        this._planShow(st);
+      };
+      return this._openPicker(row.date, row.meal, current, false, {
+        back,
+        choose: async (recipe, servings) => {
+          back();
+          await this._planDraft(st, "set", { slots: slot, recipe_id: recipe, servings }, null, k);
         },
       });
-    };
-    const mountResult = (root) => {
-      root.querySelector(".mbody").addEventListener("click", (ev) => {
-        const re = ev.target.closest("[data-replan]");
-        if (re) return replan(root, re.dataset.replan);
-        const ch = ev.target.closest("[data-change]");
-        if (ch && !st.rowBusy) change(ch.dataset.change);
+    }
+    if (p === "apply") return this._planApply(st);
+  }
+
+  async _planApply(st) {
+    const v = st.view;
+    st.busy = "Ich trage es ein …";
+    this._planRender(st);
+    let res;
+    try {
+      res = await this._hass.callWS({ type: `${DOMAIN}/plan_apply`, proposal_id: v.id });
+    } catch (err) {
+      st.busy = null;
+      st.error = errText(err);
+      this._planRender(st);
+      return;
+    }
+    st.closed = true;
+    const n = res.saved.length;
+    const why = { planned: "dort ist inzwischen schon etwas geplant", over: "die Mahlzeit ist schon vorbei", occasion: "dort ist ein Anlass", gone: "das Rezept gibt es nicht mehr", pair: "Kochtag und Resteessen gehören zusammen" };
+    const skipped = res.skipped.length
+      ? `<div class="notice warn">Nicht übernommen:<ul class="planskip">${res.skipped.map((x) => `<li>${esc(shortDate(x.date))}: ${esc(x.title)} – ${esc(why[x.reason] || "ging nicht")}</li>`).join("")}</ul></div>`
+      : "";
+    const body = `<div class="costbox"><span class="big">✓ ${n} ${n === 1 ? "Mahlzeit" : "Mahlzeiten"} geplant</span></div>${skipped}
+      ${n ? `<div>Soll ich gleich die Einkaufsliste für ${esc(shortDate(v.start))} bis ${esc(shortDate(v.end))} machen?${res.skipped.length ? "" : ` Sie kostet etwa ${eur(v.till + (v.occasions_total || 0))}.`}</div>` : ""}`;
+    this._showModal("✨ Vorschlag", body, `<button class="btn" data-close>Fertig</button>${n ? '<button class="btn primary mklist">🛒 Einkaufsliste erstellen</button>' : ""}`, (root) => {
+      root.querySelector(".mklist")?.addEventListener("click", async (ev) => {
+        ev.currentTarget.disabled = true;
+        const list = await this._service("generate_shopping_list", { start_date: res.start, days: res.days }, true);
+        this._closeModal();
+        this._toast(`🛒 ${list?.items?.length || 0} Artikel für ${list?.meals || 0} Mahlzeiten`);
+        this._tab = "shopping";
+        this._setPref("tab", "shopping");
+        this._renderContent();
       });
-    };
-    this._showModal("Woche automatisch planen", body, footer, (root) => {
-      const go = root.querySelector(".go");
-      go.addEventListener("click", async () => {
-        if (st.busy) return;
-        const meals = [...root.querySelectorAll(".pm:checked")].map((x) => x.value);
-        const chosen = root.querySelector('input[name="strategy"]:checked')?.value;
-        const withAi = Boolean(root.querySelector(".pai")?.checked);
-        st.busy = withAi ? "ai" : "rules";
-        go.disabled = true;
-        go.innerHTML = withAi ? `<span class="spin">⏳</span> ${esc(this._aiName())} plant … (${AI_WAIT})` : "⏳ Plane …";
-        root.querySelectorAll(".mbody input").forEach((x) => (x.disabled = true));
-        let res;
-        try {
-          res = await this._service("auto_plan", { start_date: start, days, meals: meals.length ? meals : [this._data.default_meal], strategy: chosen, ...(withAi ? { ai: true } : {}) }, true);
-        } catch (e) {
-          st.busy = false;
-          if (this._modal?.root !== root) return;
-          go.disabled = false;
-          go.textContent = "✨ Planen";
-          root.querySelectorAll(".mbody input").forEach((x) => (x.disabled = false));
-          return;
-        }
-        st.busy = false;
-        const n = res?.planned?.length || 0;
-        if (this._modal?.root !== root) {
-          // closed meanwhile: the result as a toast
-          this._toast(n ? `✨ ${n} Mahlzeiten eingeplant` : "Keine freien Plätze oder passenden Rezepte");
-          return;
-        }
-        Object.assign(st, { res, usedAi: withAi, strategy: chosen || strategy });
-        root.querySelector(".mbody").innerHTML = result();
-        root.querySelector(".mfoot").innerHTML = `<button class="btn primary" data-close>✓ Fertig</button>`;
-        mountResult(root);
-      });
-    }, {
-      sticky: () => Boolean(st.busy || st.rowBusy),
-      guard: () => st.busy !== "ai" || confirm(`${this._aiName()} plant noch. Trotzdem schließen? (Die Planung läuft weiter.)`),
     });
   }
 
@@ -9732,6 +9921,11 @@ class EssensplanerPanel extends HTMLElement {
       case "packs":
         text = onOff({ season: "season_aware", cooked: "auto_mark_cooked", voice: "register_intents", sidebar: "show_panel", packs: "whole_packs" }[id]);
         break;
+      case "doubles": {
+        const n = parseNum(v.double_meals) || 0;
+        text = n ? `${num(n)}× pro Woche` : "Aus";
+        break;
+      }
       case "stock":
         // 1.8: "mit Auswahl" – ticked-off shopping waits for "🏠 Einräumen"
         text = v.stock_from_shopping && v.stock_from_cooking ? "An" : v.stock_from_shopping ? "Nur Einkäufe" : v.stock_from_cooking ? "Nur Gekochtes" : "Aus";

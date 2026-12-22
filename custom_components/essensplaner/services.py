@@ -20,7 +20,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 import voluptuous as vol
 
-from . import inventory
+from . import inventory, planner
 from .aldi import SOURCE_ALDI, async_find_aldi_stores, async_refresh_aldi_prices
 from .branches import RADIUS_KM_RANGE, ROUTE_RADIUS_RANGE, async_find_branches
 from .catalog import catalog_plan, leaflets_view, marktguru_paused, pause_marktguru, paused_message
@@ -256,6 +256,9 @@ AUTO_PLAN_SCHEMA = vol.Schema(
         vol.Optional("strategy"): cv.string,
         # 1.5: the AI orders the rules' best candidates (feature "season")
         vol.Optional("ai", default=False): cv.boolean,
+        # 1.9.0: dishes that are cooked for two meals, and what the week is about
+        vol.Optional("double_meals"): vol.All(vol.Coerce(int), vol.Range(min=0, max=3)),
+        vol.Optional("motto"): vol.In(tuple(planner.MOTTOS)),
     }
 )
 SHOPPING_SCHEMA = vol.Schema(
@@ -975,6 +978,8 @@ def async_setup_services(hass: HomeAssistant) -> None:
             servings=call.data.get(ATTR_SERVINGS),
             strategy=resolve_strategy(call.data.get("strategy")),
             ai=call.data["ai"],
+            doubles=call.data.get("double_meals"),
+            motto=call.data.get("motto"),
         )
         return {
             "planned": result["planned"],
@@ -1533,8 +1538,14 @@ def async_setup_services(hass: HomeAssistant) -> None:
         manager = get_manager(hass)
         if call.data.get(ATTR_START_DATE) or call.data.get(ATTR_DAYS):
             start, _ = resolve_day(manager, call.data.get(ATTR_START_DATE))
-            result = manager.plan_costs(start, call.data.get(ATTR_DAYS) or 7)
+            days = call.data.get(ATTR_DAYS) or 7
+            result = manager.plan_costs(start, days)
             result["budget"] = manager.weekly_budget
+            # 1.9.0: what these days cost at the till (whole packs, after the stock)
+            if days == 7 and start.weekday() == 0:
+                result["till"] = manager.week_till(start)
+            else:
+                result["till"] = manager.purchase(start, days)["total_price"]
             return result
         return manager.week_overview()
 

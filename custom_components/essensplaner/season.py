@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 import functools
 import logging
+import random
 from typing import TYPE_CHECKING, Any
 
 from .const import AI_FEATURE_SEASON, CONF_SEASON_AWARE, DEFAULT_SEASON_AWARE, STRATEGY_SEASONAL
@@ -706,6 +707,26 @@ def suggest_reasons(
     """Why a recipe is suggested: ["⭐ Favorit", "🍂 Saison: Kürbis", "🏷️ Angebot: Hack"];
     1.5.1: a liked cuisine ("😋 Italienisch") and a recipe over the day's time limit ("⏱️
     45 min – länger als deine 30 min")."""
+    reasons = taste_reasons(manager, recipe, day, servings, season)
+    # 1.5.1: it uses up an opened pack of fresh food / what is in stock
+    from . import inventory, packs
+
+    reasons.extend(packs.reasons(manager, recipe, day, servings, meal))
+    reasons.extend(inventory.reasons(manager, recipe, day, servings, meal))
+    if slow := manager.time_reason(recipe, day, meal):
+        reasons.append(slow)
+    return reasons
+
+
+def taste_reasons(
+    manager: EssensplanerManager,
+    recipe: dict[str, Any],
+    day: date,
+    servings: int | None = None,
+    season: bool = True,
+) -> list[str]:
+    """The reasons that lie in the dish itself: favourite, liked, season, offers (the
+    planner tells what it does with the stock itself)."""
     from .profile import profile_likes
 
     reasons: list[str] = []
@@ -719,13 +740,6 @@ def suggest_reasons(
     if cost["on_offer"]:
         offers = ", ".join(o["ingredient"] for o in cost["on_offer"][:2])
         reasons.append(f"🏷️ Angebot: {offers}")
-    # 1.5.1: it uses up an opened pack of fresh food / what is in stock
-    from . import inventory, packs
-
-    reasons.extend(packs.reasons(manager, recipe, day, servings, meal))
-    reasons.extend(inventory.reasons(manager, recipe, day, servings, meal))
-    if slow := manager.time_reason(recipe, day, meal):
-        reasons.append(slow)
     return reasons
 
 
@@ -1136,11 +1150,14 @@ async def async_auto_plan(
     servings: int | None = None,
     strategy: str | None = None,
     ai: bool = False,
+    doubles: int | None = None,
+    motto: str | None = None,
 ) -> dict[str, Any]:
-    """Fill the free slots (manager.auto_plan()); with ai the AI plans the days from the
-    rules' best candidates (its picks per slot, then its order) – a failing AI plans with
-    the rules alone (ai {ok: false, code, error}). {planned [plan entries + reasons and
-    cost], ai: None | {ok, code?, error?, notes?}}."""
+    """Fill the free slots with the best week the planner finds (1.9.0: the way of the
+    button, voice, the service and the blueprint; the search runs in a thread); with ai the
+    AI plans the days from the rules' best candidates (its picks per slot, then its order) –
+    a failing AI plans with the rules alone (ai {ok: false, code, error}). {planned [plan
+    entries + reasons and cost], ai: None | {ok, code?, error?, notes?}}."""
     from homeassistant.exceptions import HomeAssistantError
 
     meals = meals or [manager.default_meal]
@@ -1160,7 +1177,10 @@ async def async_auto_plan(
             from .occasions import _ai_failure
 
             ai_result = _ai_failure(err)
-    planned = manager.auto_plan(
+    from . import planner
+
+    rng = random.Random()
+    request = manager.plan_request(
         start,
         days,
         meals=meals,
@@ -1171,7 +1191,12 @@ async def async_auto_plan(
         strategy=strategy,
         order=order,
         picks={slot: pick["id"] for slot, pick in picks.items()} or None,
+        doubles=doubles,
+        motto=motto,
     )
+    problem = planner.build_problem(manager, request, rng)
+    solution = await hass.async_add_executor_job(planner.solve, problem, rng)
+    planned = manager.apply_solution(request, problem, solution)
     for entry in planned:
         add_reasons(manager, entry, servings, strategy)
         pick = picks.get((entry["date"], entry["meal"]))
@@ -1193,7 +1218,11 @@ def add_reasons(
     entry["reasons"] = []
     if isinstance(entry.get("leftover_of"), dict):
         # 1.5.1: a day without cooking gets the leftovers of the cooking day before
-        entry["reasons"] = ["🍲 Kein Kochtag – Reste mitkochen"]
+        entry["reasons"] = [
+            "🍲 Kein Kochtag – Reste mitkochen"
+            if not manager.cooks_on(day, entry.get("meal") or manager.default_meal)
+            else "🍲 Einmal kochen, zweimal essen"
+        ]
     elif recipe is not None:
         entry["reasons"] = suggest_reasons(
             manager,

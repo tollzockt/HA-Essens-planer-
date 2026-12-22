@@ -9,6 +9,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .entity import EssensplanerEntity
 from .manager import EssensplanerManager
+from .season import async_auto_plan
 from .services import async_sync_shopping
 
 
@@ -49,4 +50,4 @@ class AutoPlanButton(EssensplanerEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         """Plan the week."""
-        self.manager.auto_plan(self.manager.today(), 7)
+        await async_auto_plan(self.hass, self.manager, self.manager.today(), 7)

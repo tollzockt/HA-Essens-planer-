@@ -1955,6 +1955,156 @@ async def ws_drinks_suggest(
     connection.send_result(msg["id"], result)
 
 
+# ----------------------------------------------------------------------
+# The preview of a week (1.9.0, proposals.py)
+# ----------------------------------------------------------------------
+
+_SLOTS = vol.All([vol.All([str], vol.Length(min=2, max=2))], vol.Length(max=70))
+_PLAN_OPTIONS = vol.Schema(
+    {
+        vol.Optional("meals"): [str],
+        vol.Optional("strategy"): str,
+        vol.Optional("discover"): str,
+        vol.Optional("motto"): vol.Any(str, None),
+        vol.Optional("double_meals"): vol.All(int, vol.Range(min=0, max=3)),
+        vol.Optional("servings"): vol.Any(vol.All(int, vol.Range(min=1, max=50)), None),
+        vol.Optional("tag"): vol.Any(str, None),
+        vol.Optional("max_time"): vol.Any(vol.All(int, vol.Range(min=1, max=1440)), None),
+        vol.Optional("ai"): bool,
+    }
+)
+
+
+def _slot_keys(slots: list[list[str]] | None) -> list[tuple[str, str]] | None:
+    return None if slots is None else [(day, meal) for day, meal in slots]
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/plan_propose",
+        vol.Optional("start"): vol.Any(str, None),
+        vol.Optional("days", default=7): vol.All(int, vol.Range(min=1, max=14)),
+        vol.Optional("options"): _PLAN_OPTIONS,
+    }
+)
+@websocket_api.async_response
+async def ws_plan_propose(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Propose a week without storing it (all users): {start?, days, options?} -> the view
+    of proposals.view()."""
+    from . import proposals
+    from .dates import DateParseError, parse_date
+
+    if (manager := _loaded_manager(hass, connection, msg)) is None:
+        return
+    try:
+        start = parse_date(msg["start"], manager.today()) if msg.get("start") else None
+    except DateParseError:
+        connection.send_error(msg["id"], "invalid_date", "Das Datum wurde nicht verstanden.")
+        return
+    try:
+        result = await proposals.async_propose(
+            hass, manager, connection.user.id, start, msg["days"], msg.get("options")
+        )
+    except HomeAssistantError as err:
+        _occasion_error(connection, msg, err)
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/plan_draft",
+        vol.Required("proposal_id"): str,
+        vol.Required("action"): vol.In(
+            (
+                "reroll",
+                "reroll_all",
+                "set",
+                "clear",
+                "lock",
+                "unlock",
+                "options",
+                "use",
+                "refresh",
+                "invent",
+            )
+        ),
+        vol.Optional("slots"): _SLOTS,
+        vol.Optional("recipe_id"): vol.Any(str, None),
+        vol.Optional("servings"): vol.Any(vol.All(int, vol.Range(min=1, max=50)), None),
+        vol.Optional("options"): _PLAN_OPTIONS,
+        vol.Optional("food"): vol.Any(str, None),
+        vol.Optional("count", default=1): vol.All(int, vol.Range(min=1, max=2)),
+    }
+)
+@websocket_api.async_response
+async def ws_plan_draft(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Change the own proposal (all users); the plan stays as it is. -> the new view."""
+    from . import proposals
+
+    if (manager := _loaded_manager(hass, connection, msg)) is None:
+        return
+    user = connection.user.id
+    try:
+        if msg["action"] == "invent":
+            result = await proposals.async_invent(
+                hass, manager, user, msg["proposal_id"], msg["count"]
+            )
+        else:
+            result = await proposals.async_change(
+                hass,
+                manager,
+                user,
+                msg["proposal_id"],
+                msg["action"],
+                _slot_keys(msg.get("slots")),
+                msg.get("recipe_id"),
+                msg.get("servings"),
+                msg.get("options"),
+                msg.get("food"),
+            )
+    except HomeAssistantError as err:
+        _occasion_error(connection, msg, err)
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/plan_apply",
+        vol.Required("proposal_id"): str,
+        vol.Optional("slots"): _SLOTS,
+        vol.Optional("discard", default=False): bool,
+    }
+)
+@callback
+def ws_plan_apply(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Store the own proposal, or some slots of it (all users): {saved, skipped, start,
+    days}; discard: forget it."""
+    from . import proposals
+
+    if (manager := _loaded_manager(hass, connection, msg)) is None:
+        return
+    if msg["discard"]:
+        proposals.discard(manager, connection.user.id)
+        connection.send_result(msg["id"], {"discarded": True})
+        return
+    try:
+        result = proposals.apply(
+            manager, connection.user.id, msg["proposal_id"], _slot_keys(msg.get("slots"))
+        )
+    except HomeAssistantError as err:
+        _occasion_error(connection, msg, err)
+        return
+    connection.send_result(msg["id"], result)
+
+
 @callback
 def async_setup_websocket(hass: HomeAssistant) -> None:
     """Register websocket commands."""
@@ -2003,3 +2153,6 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_occasion_delete)
     websocket_api.async_register_command(hass, ws_occasion_suggest)
     websocket_api.async_register_command(hass, ws_drinks_suggest)
+    websocket_api.async_register_command(hass, ws_plan_propose)
+    websocket_api.async_register_command(hass, ws_plan_draft)
+    websocket_api.async_register_command(hass, ws_plan_apply)

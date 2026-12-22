@@ -30,6 +30,7 @@ from .pricing import format_eur, pack_text
 from .quantity import text as quantity_text
 from .recipe_import import async_fetch_recipe
 from .retailers import retailer_name
+from .season import async_auto_plan
 from .services import (
     async_sync_shopping,
     parse_price,
@@ -571,13 +572,16 @@ class AutoPlanIntent(_EssensplanerIntent):
 
     async def _async_handle(self, hass, manager, values):
         start, _ = resolve_day(manager, values.get("start_date"))
-        planned = manager.auto_plan(
+        result = await async_auto_plan(
+            hass,
+            manager,
             start,
             int(values.get("days", 7)),
             meals=resolve_meals(manager, values.get("meal")),
             tag=values.get("tag"),
             strategy=resolve_strategy(values.get("strategy")),
         )
+        planned = result["planned"]
         if not planned:
             return (
                 "Ich habe nichts eingeplant – entweder ist schon alles geplant oder es "
@@ -590,8 +594,8 @@ class AutoPlanIntent(_EssensplanerIntent):
             f"eingeplant: {_join(parts)}."
         )
         week = manager.week_overview(start)
-        if week["total"]:
-            speech += f" Die Woche kostet etwa {format_eur(week['total'])}"
+        if week["budget_total"]:
+            speech += f" An der Kasse kostet die Woche etwa {format_eur(week['budget_total'])}"
             if week.get("budget"):
                 speech += f" bei {format_eur(week['budget'])} Budget"
             speech += "."
@@ -1250,7 +1254,10 @@ class GetCostsIntent(_EssensplanerIntent):
         meals = sum(1 for d in week["days"] for m in d["meals"] if m.get("cost") is not None)
         label = "nächste Woche" if day != manager.today() else "diese Woche"
         occasions = [o for d in week["days"] for o in d.get("occasions") or []]
-        meals_total = round(week["total"] - week.get("occasions_total", 0.0), 2)
+        # at the till (1.9.0): whole packs, after the stock
+        meals_total = week["till"]
+        if week.get("occasions_in_budget", True):
+            meals_total = round(max(0.0, meals_total - week.get("occasions_total", 0.0)), 2)
         if not meals:
             speech = f"Für {label} sind noch keine Rezepte geplant."
         else:

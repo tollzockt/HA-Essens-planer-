@@ -216,18 +216,20 @@ async def test_auto_plan_never_repeats_a_planned_dish(
     """A dish planned in the same week is not planned again (even if it is the favourite)."""
     manager = setup_integration.runtime_data
     lasagne = manager.get_recipe_by_name("Lasagne")
-    weight = manager.economy_weight
+    taste = manager._taste_weight
     monkeypatch.setattr(
         manager,
-        "economy_weight",
-        lambda recipe, *a, **kw: 1e9 if recipe["id"] == lasagne["id"] else weight(recipe, *a, **kw),
+        "_taste_weight",
+        lambda recipe, *a: 1e9 if recipe["id"] == lasagne["id"] else taste(recipe, *a),
     )
     tomorrow = manager.today() + timedelta(days=1)
     manager.plan_meal(tomorrow, "abendessen", recipe=lasagne)
     planned = manager.auto_plan(manager.today(), 7)
     assert len(planned) == 6
     assert "Lasagne" not in [p["title"] for p in planned]
-    # overwrite: tomorrow's Lasagne is replaced, so it may be planned again
+    # overwrite: tomorrow's Lasagne is replaced, so it may be planned again (1.9.0: here
+    # the only dish that is allowed; the planner no longer draws by weight)
+    monkeypatch.setattr(manager, "is_excluded", lambda recipe: recipe["id"] != lasagne["id"])
     planned = await hass.services.async_call(
         DOMAIN,
         "auto_plan",
