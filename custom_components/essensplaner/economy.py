@@ -42,7 +42,7 @@ from .ingredients import (
     scale_ingredient,
     to_base,
 )
-from .inventory import bought_days
+from .inventory import bought_days, waiting
 from .offers import leaflet_week_end, manual_offer, offer_matches, store_allowed
 from .pricing import (
     LayeredPriceBook,
@@ -142,7 +142,8 @@ NEED_DAYS = 28
 
 
 def load_spent(data: Any) -> dict[str, dict[str, dict[str, Any]]]:
-    """The stored week_spent {Monday: {id: {key, price}}}; anything else is left out."""
+    """The stored week_spent {Monday: {id: {key, price, waiting?}}}; anything else is left
+    out."""
     weeks: dict[str, dict[str, dict[str, Any]]] = {}
     for week, records in data.items() if isinstance(data, dict) else ():
         for rid, record in records.items() if isinstance(records, dict) else ():
@@ -152,7 +153,11 @@ def load_spent(data: Any) -> dict[str, dict[str, dict[str, Any]]]:
             except (KeyError, TypeError, ValueError):
                 continue
             if math.isfinite(price):
-                weeks.setdefault(monday, {})[str(rid)] = {"key": key, "price": price}
+                weeks.setdefault(monday, {})[str(rid)] = {
+                    "key": key,
+                    "price": price,
+                    **({"waiting": True} if record.get("waiting") is True else {}),
+                }
     return weeks
 
 
@@ -601,21 +606,25 @@ class EconomyMixin:
             "occasions_total": round(occasions_total, 2),
         }
 
-    def _note_spent(self: EssensplanerManager) -> None:
-        """Remember what the ticked-off shopping of the plan cost once it is in the stock
-        (1.9.0): the next list does not buy it again, and its item may be cleared – the
-        money of the week is spent all the same. The item keeps the id of its record
-        ("spent"): ticked off again, or on a new list, it counts once; unticked it is
-        forgotten. What does not go into the stock is still on the next list."""
+    def _note_spent(self: EssensplanerManager, updated: bool = False) -> None:
+        """Remember what the ticked-off shopping of the plan cost once it is in the stock or
+        waits for its review (1.9.0): the next list does not buy it again, and its item may
+        be cleared – the money of the week is spent all the same. The item keeps the id of
+        its record ("spent"): put away later, ticked off again, or on a new list, it counts
+        once; unticked it is forgotten, and so is what was cleared before its review. What
+        does not go into the stock is still on the next list. updated: the first start with
+        1.9.0, see _weeks_for()."""
+        waits = {id(item) for item in waiting(self, self.shopping)}
         for item in self.shopping:
             rid = item.get("spent")
             known = [records[rid] for records in self.week_spent.values() if rid in records]
+            stocked = isinstance(item.get("stocked"), dict)
             price = 0.0
             if (
                 item.get("status") == "completed"
                 and item.get("source") == "plan"
                 and not item.get("occasion_id")
-                and isinstance(item.get("stocked"), dict)
+                and (stocked or id(item) in waits)
             ):
                 price = float(item.get("price") or 0.0) * _plan_share(item)
             if price < 0.005:
@@ -623,53 +632,88 @@ class EconomyMixin:
                     del item["spent"]
                     for records in self.week_spent.values():
                         records.pop(rid, None)
-            elif not rid:
+                continue
+            if not rid:
                 item["spent"] = rid = uuid.uuid4().hex[:12]
-                for week, share in self._weeks_for(item).items():
-                    self.week_spent.setdefault(week, {})[rid] = {
-                        "key": item["key"],
-                        "price": round(price * share, 4),
-                    }
-            elif known and (before := sum(record["price"] for record in known)):
+                for week, share in self._weeks_for(item, updated).items():
+                    record = {"key": item["key"], "price": round(price * share, 4)}
+                    self.week_spent.setdefault(week, {})[rid] = record
+                    known.append(record)
+            elif before := sum(record["price"] for record in known):
                 for record in known:  # another count of a ticked-off item
                     record["price"] = round(record["price"] * price / before, 4)
+            for record in known:
+                record.pop("waiting", None)
+                if not stocked:
+                    record["waiting"] = True
+        listed = {item.get("spent") for item in self.shopping}
         today = self.today()
         first = today - timedelta(days=today.weekday() + 7 * SPENT_WEEKS)
-        self.week_spent = {
-            week: records
-            for week, records in self.week_spent.items()
-            if records and week >= first.isoformat()
-        }
+        weeks: dict[str, dict[str, dict[str, Any]]] = {}
+        for week, records in self.week_spent.items():
+            kept = {r: v for r, v in records.items() if r in listed or not v.get("waiting")}
+            if kept and week >= first.isoformat():
+                weeks[week] = kept
+        self.week_spent = weeks
 
-    def _weeks_for(self: EssensplanerManager, item: dict[str, Any]) -> dict[str, float]:
+    def _weeks_for(
+        self: EssensplanerManager, item: dict[str, Any], updated: bool = False
+    ) -> dict[str, float]:
         """The calendar weeks (their Monday) a shopping item is for, with the share of each:
-        by what the coming meals need of it – this week when none does."""
+        by the coming meals it was bought for, else the week in which they were cooked (it
+        was ticked off late), else – the plan is another one by now – by what the coming
+        meals need of it, else this week. updated: ticked off some time before 1.9.0, only
+        the meals it was bought for tell the week ({} when there are none)."""
         today = self.today()
         units = item.get("amounts") or {}
-        needs: dict[str, float] = {}
-        for offset in range(NEED_DAYS):
+        names = set(item.get("recipes") or [])
+        own: dict[str, float] = {}
+        others: dict[str, float] = {}
+        cooked = ""
+        for offset in range(-7 - today.weekday(), NEED_DAYS):
             day = today + timedelta(days=offset)
             week = (day - timedelta(days=day.weekday())).isoformat()
             for meal, entry in self.plan.get(day.isoformat(), {}).items():
-                if entry.get("cooked"):
-                    continue
-                for ingredient, _recipe in self.entry_ingredients(day, meal, entry)[0]:
+                for ingredient, recipe in self.entry_ingredients(day, meal, entry)[0]:
                     if ingredient_key(str(ingredient.get("name") or "")) != item["key"]:
                         continue
+                    if day < today or entry.get("cooked"):
+                        if recipe in names:
+                            cooked = week
+                        continue
                     amount, unit = to_base(ingredient.get("amount"), ingredient.get("unit") or "")
-                    need = amount if amount and unit in units else 1.0
-                    needs[week] = needs.get(week, 0.0) + need
-        if not needs:
+                    needs = own if recipe in names else others
+                    needs[week] = needs.get(week, 0.0) + (
+                        amount if amount and unit in units else 1.0
+                    )
+        needs = own or ({cooked: 1.0} if cooked else {}) or ({} if updated else others)
+        if not needs and not updated:
             return {(today - timedelta(days=today.weekday())).isoformat(): 1.0}
         total = sum(needs.values())
         return {week: need / total for week, need in needs.items()}
 
+    def booked(self: EssensplanerManager, item: dict[str, Any]) -> dict[str, float]:
+        """What of the price of a ticked-off item is remembered as spent already
+        (_note_spent()), per calendar week: {} when nothing is."""
+        rid = item.get("spent")
+        if item.get("status") != "completed" or not rid:
+            return {}
+        found = {
+            week: records[rid]["price"]
+            for week, records in self.week_spent.items()
+            if rid in records and records[rid]["price"] > 0
+        }
+        price = float(item.get("price") or 0.0) * _plan_share(item)
+        total = sum(found.values())
+        return {week: price * part / total for week, part in found.items()}
+
     def week_till(self: EssensplanerManager, start: date) -> float:
         """What a calendar week (from Monday) costs at the till (1.9.0): the coming meals as
         the shopping list buys them – whole packs, after the stock (purchase()) –, what was
-        bought for the week and is in the stock now (_note_spent()), and the meals that are
-        over by what they used of anything else. The number the preview of a week shows, so
-        that both stay the same. Kept until something changes."""
+        bought for the week already (_note_spent()), and the meals that are over by what they
+        used of anything else. The number the preview of a week shows, so that both stay the
+        same. What is ticked off counts once, in the week it was bought for. Kept until
+        something changes."""
         from .occasions import occasion_cost, occasions_on
 
         today = self.today()
@@ -695,23 +739,10 @@ class EconomyMixin:
             first = max(start, today)
             list_ = self.purchase(first, (end - first).days + 1, include_occasions=with_occasions)
             for item in list_["list"]:
-                if item.get("occasion_amounts"):
+                paid = sum(self.booked(item).values())
+                if item.get("occasion_amounts") and not paid:
                     again.add(item["key"])  # an occasion's shopping is bought anyway
-                elif item["status"] == "completed" and item.get("spent") in records:
-                    continue
-                total += item.get("price") or 0.0
-            # ticked off and waiting for the review of the stock: handed out already
-            covered = {item["key"] for item in list_["in_stock"]}
-            covered -= {item["key"] for item in list_["list"]}
-            total += sum(
-                item.get("price") or 0.0
-                for item in self.shopping
-                if item.get("source") == "plan"
-                and not item.get("occasion_id")
-                and item.get("status") == "completed"
-                and item.get("key") in covered
-                and not item.get("spent")
-            )
+                total += (item.get("price") or 0.0) - paid
             for occasion in list_.get("occasions_separate") or []:
                 total += occasion_cost(self, self.occasions[occasion["id"]])["total"]
         total += _beyond(records.values(), used, again)
@@ -734,19 +765,31 @@ class EconomyMixin:
             used[key] = used.get(key, 0.0) + item["cost"]
         return float(cost["total"])
 
-    def spent_before(self: EssensplanerManager, day: date) -> float:
-        """What the calendar week of a day has cost before that day: its meals by what they
-        used, and what else was bought for the week and has left the shopping list."""
-        monday = day - timedelta(days=day.weekday())
+    def spent_before(self: EssensplanerManager, day: date, exact: bool = False) -> float:
+        """What the calendar week of a day costs apart from the shopping for its meals from
+        that day on: the meals that are over by what they used, what else was bought for the
+        week, and the coming meals before the day. exact: these by what the shopping gets
+        dearer with them (week_till() without the list from the day on), else – faster, for
+        the search – by what they use, and without what waits for its review: it is not in
+        the stock yet."""
+        monday, today = day - timedelta(days=day.weekday()), self.today()
         used: dict[str, float] = {}
         total = 0.0
-        for offset in range(day.weekday()):
+        for offset in range(day.weekday() + 1):
             before = monday + timedelta(days=offset)
             for meal, entry in self.plan.get(before.isoformat(), {}).items():
-                total += self._used_cost(before, meal, entry, used)
-        listed = {item.get("spent") for item in self.shopping}
-        records = self.week_spent.get(monday.isoformat(), {})
-        return total + _beyond((r for rid, r in records.items() if rid not in listed), used)
+                if entry.get("cooked") or (before < day and (before < today or not exact)):
+                    total += self._used_cost(before, meal, entry, used)
+        first = max(monday, today)
+        if exact and first < day:
+            total += self._to_buy(first) - self._to_buy(day)
+        records = self.week_spent.get(monday.isoformat(), {}).values()
+        return total + _beyond((r for r in records if exact or not r.get("waiting")), used)
+
+    def _to_buy(self: EssensplanerManager, day: date) -> float:
+        """What the meals from a day to the end of its week still cost at the till."""
+        items = self.purchase(day, 7 - day.weekday(), include_occasions=False)["list"]
+        return sum((i.get("price") or 0.0) - sum(self.booked(i).values()) for i in items)
 
     def week_overview(
         self: EssensplanerManager, day: date | None = None, till: bool = True

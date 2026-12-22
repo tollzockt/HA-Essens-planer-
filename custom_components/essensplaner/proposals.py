@@ -554,7 +554,7 @@ async def _async_set(
     else:
         if old is None or old.recipe_id != recipe["id"] or old.source is not None:
             kept[key] = Pick(recipe["id"], True, servings=servings, own=True)
-            if not planner.keeps(recipe):
+            if not planner.keeps(recipe) or manager.is_excluded(recipe, devices=False):
                 for other in [k for k, p in kept.items() if p.source == key]:
                     del kept[other]
         else:
@@ -699,7 +699,7 @@ def _entries(manager: EssensplanerManager, proposal: Proposal) -> list[dict[str,
                 continue
             manager.plan.setdefault(row["date"], {})[meal] = rest
             row |= {k: rest[k] for k in ("recipe_id", "title", "servings", "leftover_of")}
-            row |= {"auto": True, "own": True}
+            row["auto"] = True
     return [row for row in rows if "servings" in row]
 
 
@@ -944,13 +944,30 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
         drafts=list(proposal.drafts.values()),
     )
     till = bill["total_price"]
-    cheapest = None if proposal.cheapest is None else min(proposal.cheapest, till)
-    allowance = problem.allowance
+    end = proposal.start + timedelta(days=proposal.days - 1)
+    with manager.plan_with(overlay, list(proposal.drafts.values())):
+        allowance = planner.allowance(manager, proposal.start, end, bill["list"])
+    # what is ticked off already: part of the list, but the money of another week (it is
+    # still there from the last shopping) is not part of this budget
+    ticked = [i for i in bill["list"] if i["status"] == "completed" and i.get("price")]
+    first = proposal.start - timedelta(days=proposal.start.weekday())
+    elsewhere = sum(
+        money
+        for item in ticked
+        for week, money in manager.booked(item).items()
+        if not first.isoformat() <= week <= end.isoformat()
+    )
+    cost = till - elsewhere
+    cheapest = proposal.cheapest
+    if cheapest is not None:
+        # (the search takes what is in the stock from there, the list still shows it)
+        cheapest += sum(i["price"] for i in ticked if i.get("stocked")) - elsewhere
+        cheapest = round(min(cheapest, cost), 2)
     new = [r for r in rows if r["state"] == NEW]
     result: dict[str, Any] = {
         "id": proposal.id,
         "start": proposal.start.isoformat(),
-        "end": (proposal.start + timedelta(days=proposal.days - 1)).isoformat(),
+        "end": end.isoformat(),
         "days": proposal.days,
         "starts_tomorrow": proposal.moved,
         "options": dict(proposal.options),
@@ -960,14 +977,15 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
         ],
         "rows": rows,
         "count": len(new),
-        # what the shopping for these days costs (the sum of the list made from it), and
-        # what of it stays on the shelf
+        # what the shopping for these days costs (the sum of the list made from it), what
+        # of it is ticked off already, and what of it stays on the shelf
         "till": till,
+        "ticked": round(sum(i["price"] for i in ticked), 2),
         "kept": round(min(report.kept, till), 2),
         "occasions_total": round(occasions_total, 2),
         "allowance": allowance,
-        "over_budget": bool(allowance is not None and till > allowance + 0.005),
-        "budget_note": _budget_note(cheapest, till, allowance, len(new)),
+        "over_budget": bool(allowance is not None and cost > allowance + 0.005),
+        "budget_note": _budget_note(cheapest, cost, allowance, len(new)),
         "cheapest": cheapest,
         **_food(manager, proposal, today),
         "relaxed": [

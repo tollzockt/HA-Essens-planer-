@@ -6254,6 +6254,7 @@ class EssensplanerPanel extends HTMLElement {
     return `<div class="planmoney ${v.over_budget ? "over" : ""}">
       <div><span class="big">≈ ${eur(v.till)}</span> an der Kasse</div>
       <div class="meta">${[
+        v.ticked >= 1 ? `≈ ${eur(v.ticked)} davon sind schon eingekauft` : "",
         v.kept >= 1 ? `≈ ${eur(v.kept)} davon bleiben im Schrank` : "",
         v.allowance != null && !v.budget_note ? `Budget für diese Tage ${eur(v.allowance)}` : "",
         v.occasions_total ? `Anlässe kosten extra ≈ ${eur(v.occasions_total)}` : "",

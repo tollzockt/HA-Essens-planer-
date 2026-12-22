@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import json
 import random
 from typing import Any
@@ -10,7 +10,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 import pytest
 
-from custom_components.essensplaner import economy, leftovers, planner, proposals
+from custom_components.essensplaner import economy, inventory, leftovers, planner, proposals
 from custom_components.essensplaner.const import (
     CONF_ALLERGIES,
     CONF_BUDGET,
@@ -22,6 +22,7 @@ from custom_components.essensplaner.const import (
 from custom_components.essensplaner.profile import WEEKDAYS, is_meat
 
 TODAY = date(2026, 11, 4)  # Wednesday
+MONDAY = date(2026, 11, 9)  # … and the week after it
 DINNER = "abendessen"
 USER = "alex"
 
@@ -260,6 +261,215 @@ def test_another_count_changes_the_week(manager: Any) -> None:
     assert total > before
 
 
+def _at(freezer: Any, day: date, hour: int = 9) -> None:
+    freezer.move_to(datetime.fromisoformat(f"{day.isoformat()}T{hour:02d}:00:00+01:00"))
+
+
+def _shop(manager: Any, start: date, days: int, seed: int = 3) -> float:
+    """Dinners for these days, their list, everything ticked off. Returns what it cost."""
+    manager.auto_plan(start, days, rng=random.Random(seed), doubles=0)
+    paid = manager.generate_shopping_list(start, days)["total_price"]
+    for item in list(manager.shopping):
+        manager.shopping_update(item["uid"], status="completed")
+    return paid
+
+
+def _cook(manager: Any, freezer: Any, start: date, days: int) -> None:
+    for offset in range(days):
+        _at(freezer, start + timedelta(days=offset), 21)
+        manager.mark_cooked(None, start + timedelta(days=offset), DINNER)
+
+
+def _money(monkeypatch: pytest.MonkeyPatch, manager: Any, budget: int, ask: bool = False) -> None:
+    _options(
+        monkeypatch,
+        manager,
+        **{CONF_BUDGET: budget, CONF_STOCK_FROM_SHOPPING: True, CONF_STOCK_SHOPPING_ASK: ask},
+    )
+
+
+@pytest.mark.parametrize("then", ["stays", "cleared", "waits", "later"])
+async def test_the_budget_of_the_preview_is_the_one_of_the_week(
+    hass: HomeAssistant,
+    manager: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    freezer: Any,
+    then: str,
+) -> None:
+    """Shopping for Monday to Wednesday, ticked off (still on the list, cleared, or waiting
+    for the review): on Thursday the preview knows of that money like the week does, also
+    when it starts later and Thursday is planned already."""
+    _money(monkeypatch, manager, 60, ask=then == "waits")
+    _at(freezer, MONDAY)
+    paid = _shop(manager, MONDAY, 3)
+    if then == "cleared":
+        manager.shopping_clear("completed")
+    _cook(manager, freezer, MONDAY, 3)
+    thursday = MONDAY + timedelta(days=3)
+    _at(freezer, thursday)
+    assert manager.week_overview(thursday)["till"] == pytest.approx(paid, abs=0.5)
+    later = int(then == "later")
+    if later:
+        manager.auto_plan(thursday, 1, rng=random.Random(1))
+    view = await proposals.async_propose(
+        hass,
+        manager,
+        USER,
+        start=thursday + timedelta(days=later),
+        days=4 - later,
+        options={"double_meals": 0},
+    )
+    assert view["count"] == 4 - later
+    proposals.apply(manager, USER, view["id"])
+    for _ in range(2):  # applied, and with its list
+        week = manager.week_overview(thursday)
+        assert view["allowance"] - view["till"] == pytest.approx(week["remaining"], abs=0.03)
+        assert view["over_budget"] is week["over_budget"]
+        manager.generate_shopping_list(thursday, 4)
+    assert view["over_budget"] is bool(view["budget_note"])
+
+
+async def test_what_is_left_of_last_week_is_not_in_the_budget(
+    hass: HomeAssistant,
+    manager: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    freezer: Any,
+) -> None:
+    """Ticked off on Friday for Tuesday, too: the list still shows it, the new week does
+    not pay again – and its budget is the budget."""
+    _money(monkeypatch, manager, 60)
+    _at(freezer, MONDAY)
+    _plan(manager, MONDAY + timedelta(days=1), "Spaghetti Bolognese")
+    manager.generate_shopping_list(MONDAY, 2)
+    for item in list(manager.shopping):
+        manager.shopping_update(item["uid"], status="completed")
+    (records,) = manager.week_spent.values()
+    manager.week_spent = {"2026-11-02": records}  # (paid last week)
+    assert _till_of(manager, MONDAY) == 0
+    view = await proposals.async_propose(
+        hass, manager, USER, start=MONDAY, days=7, options={"double_meals": 0}
+    )
+    assert view["allowance"] == 60 and view["ticked"] > 0
+    proposals.apply(manager, USER, view["id"])
+    week = manager.week_overview(MONDAY)
+    assert week["till"] == pytest.approx(view["till"] - view["ticked"], abs=0.03)
+    assert view["over_budget"] is week["over_budget"]
+
+
+def _till_of(manager: Any, monday: date) -> float:
+    manager._till_cache = {}
+    return manager.week_overview(monday)["till"]
+
+
+async def test_the_update_leaves_last_week_alone(
+    manager: Any, monkeypatch: pytest.MonkeyPatch, freezer: Any
+) -> None:
+    """The first start with 1.9.0 finds last week's list, all ticked off: it was last
+    week's money, not this week's – also after it is cleared."""
+    _money(monkeypatch, manager, 80)
+    _at(freezer, MONDAY)
+    paid = _shop(manager, MONDAY, 7)
+    _cook(manager, freezer, MONDAY, 7)
+    data = json.loads(json.dumps(manager._data_to_store()))
+    del data["week_spent"]
+    for item in data["shopping"]:
+        item.pop("spent", None)
+    for day, week in ((MONDAY + timedelta(days=2), paid), (MONDAY + timedelta(days=8), 0.0)):
+        _at(freezer, day)
+        await manager._store.async_save(json.loads(json.dumps(data)))
+        await manager.async_load()
+        for _ in range(2):
+            assert _till_of(manager, MONDAY) == pytest.approx(paid, abs=0.5)
+            assert manager.week_overview()["till"] == pytest.approx(week, abs=0.5)
+            manager.shopping_clear("completed")
+
+
+@pytest.mark.parametrize("review", [True, False])
+def test_put_away_in_the_next_week(
+    manager: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    freezer: Any,
+    review: bool,
+) -> None:
+    """ "Vor dem Einräumen auswählen": the money is spent when it is ticked off – not when
+    it is put away on the next Monday, or by the next list."""
+    _money(monkeypatch, manager, 80, ask=True)
+    _at(freezer, MONDAY)
+    paid = _shop(manager, MONDAY, 7)
+    assert _till_of(manager, MONDAY) == pytest.approx(paid, abs=0.05)
+    _cook(manager, freezer, MONDAY, 7)
+    monday = MONDAY + timedelta(days=7)
+    _at(freezer, monday)
+    if review:
+        rows = inventory.shopping_review(manager)
+        inventory.shopping_apply(manager, [{"uid": row["uid"]} for row in rows])
+        assert _till_of(manager, monday) == 0
+    manager.auto_plan(monday, 7, rng=random.Random(5), doubles=0)
+    manager.generate_shopping_list(monday, 7)
+    to_buy = sum(item["price"] or 0.0 for item in manager.shopping if item["status"] != "completed")
+    assert _till_of(manager, monday) == pytest.approx(to_buy, abs=0.05)
+    assert _till_of(manager, MONDAY) == pytest.approx(paid, abs=1.5)
+
+
+@pytest.mark.parametrize("ask", [True, False])
+def test_the_next_list_puts_everything_away(
+    manager: Any, monkeypatch: pytest.MonkeyPatch, freezer: Any, ask: bool
+) -> None:
+    """The red onion of the last list is free now and covers one of three onions: the three
+    that were bought, too, are still there, nothing is bought again."""
+    _money(monkeypatch, manager, 80, ask=ask)
+    _at(freezer, MONDAY)
+    recipe = _dinners(manager, 1)[0]
+    _plan(manager, MONDAY, recipe["name"])
+    recipe["servings"] = 2
+    recipe["ingredients"] = [
+        {"name": "rote Zwiebel", "amount": 1, "unit": ""},
+        {"name": "Zwiebeln", "amount": 3, "unit": ""},
+    ]
+    manager.generate_shopping_list(MONDAY, 1)
+    for item in list(manager.shopping):
+        manager.shopping_update(item["uid"], status="completed")
+    paid = _till_of(manager, MONDAY)
+    recipe["ingredients"] = recipe["ingredients"][1:]
+    manager.generate_shopping_list(MONDAY, 1)
+    assert not [item for item in manager.shopping if item["status"] != "completed"]
+    names = [item["name"] for item in manager.inventory]
+    assert len(names) == 2, names
+    assert _till_of(manager, MONDAY) == pytest.approx(paid, abs=0.02)
+
+
+def test_cleared_before_the_review(
+    manager: Any, monkeypatch: pytest.MonkeyPatch, freezer: Any
+) -> None:
+    """What never got into the stock is on the next list again: it is not counted twice."""
+    _money(monkeypatch, manager, 80, ask=True)
+    _at(freezer, MONDAY)
+    paid = _shop(manager, MONDAY, 5)
+    (records,) = manager.week_spent.values()
+    assert all(record["waiting"] for record in records.values())
+    assert economy.load_spent(json.loads(json.dumps(manager.week_spent))) == manager.week_spent
+    manager.shopping_clear("completed")
+    assert manager.week_spent == {} and _till_of(manager, MONDAY) == pytest.approx(paid)
+
+
+def test_meals_swapped_between_two_weeks(
+    manager: Any, monkeypatch: pytest.MonkeyPatch, freezer: Any
+) -> None:
+    """Bought on Friday for seven days, then Sunday and Tuesday change places: what is on
+    the list, ticked off, is paid once."""
+    _money(monkeypatch, manager, 80)
+    friday, monday = MONDAY + timedelta(days=4), MONDAY + timedelta(days=7)
+    _at(freezer, friday)
+    paid = _shop(manager, friday, 7, seed=4)
+    weeks = [_till_of(manager, MONDAY), _till_of(manager, monday)]
+    assert min(weeks) > 10 and sum(weeks) == pytest.approx(paid, abs=2)
+    sunday, tuesday = friday + timedelta(days=2), monday + timedelta(days=1)
+    manager.move_meal(tuesday, DINNER, sunday, DINNER)
+    for _ in range(2):  # on the list, and cleared
+        assert _till_of(manager, MONDAY) + _till_of(manager, monday) == pytest.approx(paid, abs=2)
+        manager.shopping_clear("completed")
+
+
 # ----------------------------------------------------------------------
 # 5. and 6. Leftovers of meals that were planned before
 # ----------------------------------------------------------------------
@@ -297,6 +507,39 @@ async def test_no_leftovers_of_a_meal_that_is_over(
     view = await proposals.async_propose(hass, manager, USER, days=1)
     assert view["count"] == 0 and view["rows"][0]["state"] == proposals.NO_COOKING
     assert manager.auto_plan(TODAY, 1) == []
+
+
+async def test_no_leftovers_the_household_does_not_eat(
+    hass: HomeAssistant, manager: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Prawns for guests on Wednesday: nobody gets their leftovers on Thursday by itself –
+    neither when they were planned before nor when they are chosen in the preview."""
+    name = "Garnelen-Knoblauch-Pfanne mit Baguette"
+    _cook_days(monkeypatch, manager, 3)
+    _plan(manager, TODAY, name)
+    old = await proposals.async_propose(hass, manager, USER, days=2)
+    assert [row["auto"] for row in _new(old)] == [True]
+    _options(monkeypatch, manager, **{CONF_ALLERGIES: ["krebstiere"]})
+    # allergic by now: the old proposal says so
+    result = proposals.apply(manager, USER, old["id"])
+    assert result["saved"] == [] and [s["reason"] for s in result["skipped"]] == ["excluded"]
+    view = await proposals.async_propose(hass, manager, USER, days=2)
+    assert view["count"] == 0 and view["rows"][1]["state"] == proposals.NO_COOKING
+    assert manager.auto_plan(TODAY, 2) == []
+    # by hand it can be planned all the same
+    tomorrow = TODAY + timedelta(days=1)
+    assert manager._leaves_rest(TODAY, DINNER, manager.plan[TODAY.isoformat()][DINNER]) is False
+    manager.plan = {}
+    view = await proposals.async_propose(hass, manager, USER, days=2)
+    assert view["rows"][1]["leftover_of"]  # (a dish that fits is warmed up)
+    slot = (TODAY.isoformat(), DINNER)
+    chosen = _named(manager, name)["id"]
+    view = await proposals.async_change(
+        hass, manager, USER, view["id"], "set", [slot], recipe_id=chosen
+    )
+    assert [row["recipe_id"] for row in _new(view)] == [chosen]
+    assert view["rows"][1]["date"] == tomorrow.isoformat()
+    assert view["rows"][1]["state"] == proposals.NO_COOKING
 
 
 # ----------------------------------------------------------------------

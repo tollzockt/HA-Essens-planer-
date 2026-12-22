@@ -486,6 +486,7 @@ class Dish:
     gives: frozenset[str] = frozenset()
     wants: frozenset[str] = frozenset()
     family: str = ""  # family_id(): one dish of a family per plan
+    guests: bool = False  # chosen by hand although it does not fit the profile
 
 
 @dataclass(slots=True)
@@ -790,9 +791,10 @@ class _Rater:
 
 
 def _warms_up(dish: Dish, resting: bool = False) -> bool:
-    """Can a dish be cooked for two meals: no ready meal, no portions, and it keeps – only
-    a day without cooking (resting) also eats what does not really keep."""
-    fresh = dish.is_meal and not dish.ready and dish.portion is None
+    """Can a dish be cooked for two meals: no ready meal, no portions, nothing the household
+    does not eat, and it keeps – only a day without cooking (resting) also eats what does
+    not really keep."""
+    fresh = dish.is_meal and not dish.ready and dish.portion is None and not dish.guests
     return fresh and (resting or dish.features.keeps)
 
 
@@ -1441,14 +1443,23 @@ def new_dishes_count(manager: EssensplanerManager) -> bool:
     return False
 
 
-def _allowance(manager: EssensplanerManager, start: date, end: date) -> float | None:
+def allowance(
+    manager: EssensplanerManager,
+    start: date,
+    end: date,
+    bought: list[dict[str, Any]] | None = None,
+) -> float | None:
     """What the budget leaves for these days: the rest of a calendar week that is planned
-    to its end, a share of one that is planned in part."""
+    to its end, a share of one that is planned in part. bought: the shopping list of these
+    days (purchase()): what is ticked off there is part of its sum, so it is no other
+    spending of the week. Without it (the search) only what is still to buy counts – and
+    what waits for its review is still to buy, it is not in the stock yet."""
     budget = manager.weekly_budget
     if not budget:
         return None
     from .occasions import occasion_cost, occasions_on
 
+    listed = [manager.booked(item) for item in bought or ()]
     total = 0.0
     day = start
     while day <= end:
@@ -1456,7 +1467,9 @@ def _allowance(manager: EssensplanerManager, start: date, end: date) -> float | 
         last = min(sunday, end)
         covered = (last - day).days + 1
         if last == sunday:
-            spent = manager.spent_before(day)
+            monday = (sunday - timedelta(days=6)).isoformat()
+            spent = manager.spent_before(day, exact=bought is not None)
+            spent -= sum(paid.get(monday, 0.0) for paid in listed)
             if manager.occasions_in_budget:
                 for offset in range(day.weekday()):
                     before = day - timedelta(days=day.weekday() - offset)
@@ -1638,7 +1651,10 @@ def build_problem(
         points -= 0.8 * history.get(family_id(recipe), 0)
         points += rng.gauss(0.0, weights.noise) + request.bonus.get(rid, 0.0)
         index_of[rid] = len(dishes)
-        dishes.append(builder.dish(recipe, servings, points))
+        dish = builder.dish(recipe, servings, points)
+        if rid in chosen_by_hand:
+            dish.guests = manager.is_excluded(recipe, devices=False)
+        dishes.append(dish)
     for dish in builder.portions(servings, replaced) if request.portions else ():
         index_of[dish.id] = len(dishes)
         dishes.append(replace(dish, points=dish.points + request.bonus.get(dish.id, 0.0)))
@@ -1681,7 +1697,7 @@ def build_problem(
         builder.lots,
         planned,
         weights,
-        _allowance(manager, start, start + timedelta(days=days - 1)),
+        allowance(manager, start, start + timedelta(days=days - 1)),
         fit,
         rank=ranks,
         doubles=min(MAX_DOUBLES, max(0, request.doubles)) * max(1, math.ceil(days / 7)),
@@ -1825,11 +1841,7 @@ def _rest_days(
                 or source in problem.links.values()
                 or (
                     source in problem.locked
-                    and (
-                        problem.dishes[problem.locked[source]].ready
-                        or not problem.dishes[problem.locked[source]].is_meal
-                        or problem.dishes[problem.locked[source]].portion is not None
-                    )
+                    and not _warms_up(problem.dishes[problem.locked[source]], True)
                 )
             ):
                 continue
