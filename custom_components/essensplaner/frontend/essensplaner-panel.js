@@ -727,7 +727,7 @@ const STYLE = `
   .item { display: flex; align-items: center; gap: 12px; padding: 9px 12px 9px 16px; border-top: 1px solid var(--ep-divider); }
   .item input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--ep-primary); flex: none; cursor: pointer; }
   .item .txt { flex: 1; min-width: 0; }
-  .item .sum { font-size: 15px; }
+  .item .sum { font-size: 15px; overflow-wrap: anywhere; hyphens: auto; }
   .item .desc { font-size: 12px; color: var(--ep-secondary-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .item.done .sum { text-decoration: line-through; opacity: .55; }
   .item .icon { opacity: .5; }
