@@ -6254,6 +6254,7 @@ class EssensplanerPanel extends HTMLElement {
     return `<div class="planmoney ${v.over_budget ? "over" : ""}">
       <div><span class="big">≈ ${eur(v.till)}</span> an der Kasse</div>
       <div class="meta">${[
+        v.ticked >= 1 ? `≈ ${eur(v.ticked)} davon sind schon eingekauft` : "",
         v.kept >= 1 ? `≈ ${eur(v.kept)} davon bleiben im Schrank` : "",
         v.allowance != null && !v.budget_note ? `Budget für diese Tage ${eur(v.allowance)}` : "",
         v.occasions_total ? `Anlässe kosten extra ≈ ${eur(v.occasions_total)}` : "",
@@ -6405,7 +6406,7 @@ class EssensplanerPanel extends HTMLElement {
     }
     st.closed = true;
     const n = res.saved.length;
-    const why = { planned: "dort ist inzwischen schon etwas geplant", over: "die Mahlzeit ist schon vorbei", occasion: "dort ist ein Anlass", gone: "das Rezept gibt es nicht mehr", pair: "Kochtag und Resteessen gehören zusammen" };
+    const why = { planned: "dort ist inzwischen schon etwas geplant", over: "die Mahlzeit ist schon vorbei", occasion: "dort ist ein Anlass", gone: "das Rezept gibt es nicht mehr", excluded: "passt nicht mehr zu eurem Profil", pair: "Kochtag und Resteessen gehören zusammen" };
     const skipped = res.skipped.length
       ? `<div class="notice warn">Nicht übernommen:<ul class="planskip">${res.skipped.map((x) => `<li>${esc(shortDate(x.date))}: ${esc(x.title)} – ${esc(why[x.reason] || "ging nicht")}</li>`).join("")}</ul></div>`
       : "";

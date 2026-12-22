@@ -64,6 +64,7 @@ class Pick:
     source: SlotKey | None = None  # leftovers: the slot that cooks
     servings: int | None = None
     ai: str | None = None  # the AI's reason ("" without one)
+    own: bool = False  # chosen by hand
 
 
 @dataclass
@@ -85,6 +86,8 @@ class Proposal:
     problem: planner.Problem | None = None
     solution: planner.Solution | None = None
     report: planner.Report | None = None
+    # what the preview shows and apply() stores: rows for manager.apply_plan()
+    rows: list[dict[str, Any]] = field(default_factory=list)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -177,6 +180,7 @@ async def async_propose(
     moved = False
     if start is None:
         start, moved = _first_day(manager, chosen["meals"])
+    planner.check_start(manager, start)
     now = dt_util.utcnow()
     for key, old in list(manager.proposals.items()):
         if now - old.touched > KEEP:
@@ -283,11 +287,7 @@ def apply(
     """Take the proposal over (or only some slots): {saved: [entry views], skipped: [{date,
     meal, title, reason}], start, days}. The proposal is gone afterwards."""
     proposal = _find(manager, user, proposal_id)
-    rows = [
-        row
-        for row in _entries(manager, proposal)
-        if slots is None or (row["date"], row["meal"]) in slots
-    ]
+    rows = [row for row in proposal.rows if slots is None or (row["date"], row["meal"]) in slots]
     if slots is not None:
         # a cooking day without its leftovers cooks for one meal; leftovers without their
         # cooking day are nothing
@@ -377,23 +377,26 @@ async def _async_fill(
     if options["ai"]:
         await _async_ask_ai(hass, manager, proposal, kept)
     _variants(manager, proposal, kept)
-    proposal.cheapest = None
     await _async_solve(hass, manager, proposal, kept)
-    problem = proposal.problem
-    if (
-        problem is not None
-        and problem.allowance is not None
-        and proposal.report is not None
-        and proposal.report.till > problem.allowance * 1.02
-    ):
-        # is the budget enough at all? (the cheapest week, only as a number)
-        request = _request(proposal, _locked(proposal))
-        request.strategy, request.motto = STRATEGY_CHEAP, None
-        request.discover = planner.DISCOVER_BALANCED
-        cheap = planner.build_problem(manager, request, random.Random())
-        cheap.weights = planner.CHEAPEST
-        found = await hass.async_add_executor_job(_search, cheap, random.Random())
-        proposal.cheapest = min(found[1].till, proposal.report.till)
+
+
+async def _async_cheapest(
+    hass: HomeAssistant, manager: EssensplanerManager, proposal: Proposal
+) -> float | None:
+    """Is the budget enough at all? What the cheapest week with the same meals costs, only
+    as a number (None: the proposal is within the budget)."""
+    problem, report = proposal.problem, proposal.report
+    assert problem is not None and report is not None
+    if problem.allowance is None or report.till <= problem.allowance * 1.02:
+        return None
+    request = _request(proposal, _locked(proposal))
+    request.strategy, request.motto = STRATEGY_CHEAP, None
+    request.discover, request.avoid = planner.DISCOVER_BALANCED, {}
+    # (the same number as long as the meals are the same)
+    cheap = planner.build_problem(manager, request, random.Random(0))
+    cheap.weights = planner.CHEAPEST
+    found = await hass.async_add_executor_job(_search, cheap, random.Random(0))
+    return min(found[1].till, report.till)
 
 
 async def _async_ask_ai(
@@ -550,12 +553,12 @@ async def _async_set(
         old.locked = True
     else:
         if old is None or old.recipe_id != recipe["id"] or old.source is not None:
-            kept[key] = Pick(recipe["id"], True, servings=servings)
-            if not planner.keeps(recipe):
+            kept[key] = Pick(recipe["id"], True, servings=servings, own=True)
+            if not planner.keeps(recipe) or manager.is_excluded(recipe, devices=False):
                 for other in [k for k, p in kept.items() if p.source == key]:
                     del kept[other]
         else:
-            old.locked, old.servings = True, servings
+            old.locked, old.servings, old.own = True, servings, True
     proposal.empty.discard(key)
     for one in kept.values():
         if one.source is not None and one.source in kept:
@@ -592,7 +595,7 @@ def _request(
         options["double_meals"],
         locked={k: p.recipe_id for k, p in kept.items() if p.source is None},
         links={k: p.source for k, p in kept.items() if p.source is not None},
-        avoid={k: set(seen) for k, seen in proposal.seen.items() if k not in kept},
+        avoid={k: seen for k, seen in proposal.seen.items() if k not in kept},
         empty=set(proposal.empty),
         drafts=list(proposal.drafts.values()),
         bonus=bonus or {},
@@ -616,9 +619,12 @@ async def _async_solve(
 ) -> None:
     """Fill what is not kept and note the result."""
     rng = random.Random()
-    request = _request(proposal, kept, bonus)
-    problem = planner.build_problem(manager, request, rng)
+    problem = planner.build_problem(manager, _request(proposal, kept, bonus), rng)
     solution, report = await hass.async_add_executor_job(_search, problem, rng)
+    for index, stay in problem.forgot.items():
+        # everything was shown there: from the beginning
+        slot = problem.slots[index]
+        proposal.seen[(slot.date.isoformat(), slot.meal)] = stay
     picks: dict[SlotKey, Pick] = {}
     for index, slot in enumerate(problem.slots):
         source = solution.links.get(index)
@@ -634,9 +640,11 @@ async def _async_solve(
         old = kept.get(key)
         if old is not None and old.recipe_id == pick.recipe_id and old.source == link:
             pick.locked, pick.servings, pick.ai = old.locked, old.servings, old.ai
+            pick.own = old.own
         picks[key] = pick
     proposal.picks = picks
     proposal.problem, proposal.solution, proposal.report = problem, solution, report
+    proposal.cheapest = await _async_cheapest(hass, manager, proposal)
 
 
 # ----------------------------------------------------------------------
@@ -645,8 +653,13 @@ async def _async_solve(
 
 
 def _entries(manager: EssensplanerManager, proposal: Proposal) -> list[dict[str, Any]]:
-    """The proposal as rows for manager.apply_plan(), in the order of the days."""
+    """The proposal as rows for manager.apply_plan(), in the order of the days. A day
+    without cooking that got nothing eats the leftovers of a cooking day before that is
+    planned already ("auto")."""
+    from .occasions import occasion_meals
+
     rows: list[dict[str, Any]] = []
+    free: list[dict[str, Any]] = []
     servings = proposal.options["servings"] or manager.default_servings
     for offset in range(proposal.days):
         iso = (proposal.start + timedelta(days=offset)).isoformat()
@@ -654,10 +667,9 @@ def _entries(manager: EssensplanerManager, proposal: Proposal) -> list[dict[str,
             pick = proposal.picks.get((iso, meal))
             row: dict[str, Any] = {"date": iso, "meal": meal}
             if pick is None:
-                if (iso, meal) in proposal.empty:
-                    continue
-                # a day without cooking: the leftovers of a planned cooking day before
-                rows.append(row)
+                if (iso, meal) not in proposal.empty:
+                    rows.append(row)
+                    free.append(row)
                 continue
             row["servings"] = pick.servings or servings
             if (portion := _portion(proposal, pick)) is not None:
@@ -667,10 +679,33 @@ def _entries(manager: EssensplanerManager, proposal: Proposal) -> list[dict[str,
             recipe = _recipe(manager, proposal, pick.recipe_id)
             row["recipe_id"] = pick.recipe_id
             row["title"] = recipe["name"] if recipe else ""
+            if pick.own or (pick.source in proposal.picks and proposal.picks[pick.source].own):
+                row["own"] = True
             if pick.source is not None:
                 row["leftover_of"] = {"date": pick.source[0], "meal": pick.source[1]}
             rows.append(row)
-    return rows
+    planned = {(row["date"], row["meal"]): _meal(row) for row in rows if "servings" in row}
+    with manager.plan_with(planned, list(proposal.drafts.values())):
+        for row in free:
+            # one after the other: a meal is warmed up once
+            day, meal = date.fromisoformat(row["date"]), row["meal"]
+            if (
+                manager.cooks_on(day, meal)
+                or manager.meal_over(day, meal)
+                or meal in manager.plan.get(row["date"], {})
+                or meal in occasion_meals(manager, day)
+                or (rest := manager._auto_leftover(day, meal, proposal.options["servings"])) is None
+            ):
+                continue
+            manager.plan.setdefault(row["date"], {})[meal] = rest
+            row |= {k: rest[k] for k in ("recipe_id", "title", "servings", "leftover_of")}
+            row["auto"] = True
+    return [row for row in rows if "servings" in row]
+
+
+def _meal(row: dict[str, Any]) -> dict[str, Any]:
+    """A row of _entries() as a plan entry (for manager.purchase())."""
+    return {k: v for k, v in row.items() if k not in ("date", "meal", "own", "auto")}
 
 
 def _portion(proposal: Proposal, pick: Pick) -> planner.Dish | None:
@@ -785,9 +820,6 @@ def _row(
         row["state"] = FREE
     elif not manager.cooks_on(day, meal):
         row["state"] = NO_COOKING
-        if (rest := manager._auto_leftover(day, meal, proposal.options["servings"])) is not None:
-            view_ = manager.entry_view(day, meal, rest)
-            row.update(state=NEW, title=view_["title"], leftover_of=rest["leftover_of"], auto=True)
     return row
 
 
@@ -815,6 +847,7 @@ def _pair_hints(
 
 def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
     """The proposal for the panel."""
+    from .manager import leftover_title
     from .occasions import occasion_cost, occasion_meals, occasions_on
 
     problem, report = proposal.problem, proposal.report
@@ -831,7 +864,8 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
             cooks_for.setdefault(pick.source, []).append(_weekday(date.fromisoformat(key[0])))
     rows: list[dict[str, Any]] = []
     overlay: dict[SlotKey, dict[str, Any] | None] = {}
-    entries = {(r["date"], r["meal"]): r for r in _entries(manager, proposal)}
+    proposal.rows = _entries(manager, proposal)
+    entries = {(r["date"], r["meal"]): r for r in proposal.rows}
     occasions_total = 0.0
     for offset in range(proposal.days):
         day = proposal.start + timedelta(days=offset)
@@ -845,11 +879,21 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
             if row["state"] == OCCASION and occasions:
                 row["title"] = occasions[0]["title"]
             pick = proposal.picks.get(key)
-            if pick is not None and row["state"] in (NONE, NO_COOKING, NEW):
+            entry = entries.get(key)
+            if entry is not None and entry.get("auto") and row["state"] == NO_COOKING:
+                overlay[key] = _meal(entry)
+                link = entry["leftover_of"]
+                source = date.fromisoformat(link["date"])
+                row.update(
+                    state=NEW,
+                    title=leftover_title(day, source, link["meal"], entry["title"]),
+                    leftover_of={**link, "weekday": _weekday(source)},
+                    auto=True,
+                )
+            elif pick is not None and entry is not None and row["state"] in (NONE, NO_COOKING):
                 recipe = _recipe(manager, proposal, pick.recipe_id) or {}
                 number = numbers.get(key)
-                entry = entries[key]
-                overlay[key] = {k: v for k, v in entry.items() if k not in ("date", "meal")}
+                overlay[key] = _meal(entry)
                 row.update(
                     state=NEW,
                     title=recipe.get("name") or "",
@@ -866,7 +910,6 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
                     extra=number.extra if number else None,
                     new=know and not recipe.get("last_cooked"),
                 )
-                row.pop("auto", None)
                 if (portion := _portion(proposal, pick)) is not None:
                     shown = leftovers.stock_view(manager, day, entry) or {}
                     row.update(
@@ -901,12 +944,30 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
         drafts=list(proposal.drafts.values()),
     )
     till = bill["total_price"]
-    allowance = problem.allowance
+    end = proposal.start + timedelta(days=proposal.days - 1)
+    with manager.plan_with(overlay, list(proposal.drafts.values())):
+        allowance = planner.allowance(manager, proposal.start, end, bill["list"])
+    # what is ticked off already: part of the list, but the money of another week (it is
+    # still there from the last shopping) is not part of this budget
+    ticked = [i for i in bill["list"] if i["status"] == "completed" and i.get("price")]
+    first = proposal.start - timedelta(days=proposal.start.weekday())
+    elsewhere = sum(
+        money
+        for item in ticked
+        for week, money in manager.booked(item).items()
+        if not first.isoformat() <= week <= end.isoformat()
+    )
+    cost = till - elsewhere
+    cheapest = proposal.cheapest
+    if cheapest is not None:
+        # (the search takes what is in the stock from there, the list still shows it)
+        cheapest += sum(i["price"] for i in ticked if i.get("stocked")) - elsewhere
+        cheapest = round(min(cheapest, cost), 2)
     new = [r for r in rows if r["state"] == NEW]
     result: dict[str, Any] = {
         "id": proposal.id,
         "start": proposal.start.isoformat(),
-        "end": (proposal.start + timedelta(days=proposal.days - 1)).isoformat(),
+        "end": end.isoformat(),
         "days": proposal.days,
         "starts_tomorrow": proposal.moved,
         "options": dict(proposal.options),
@@ -916,15 +977,16 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
         ],
         "rows": rows,
         "count": len(new),
-        # what the shopping for these days costs (the sum of the list made from it), and
-        # what of it stays on the shelf
+        # what the shopping for these days costs (the sum of the list made from it), what
+        # of it is ticked off already, and what of it stays on the shelf
         "till": till,
+        "ticked": round(sum(i["price"] for i in ticked), 2),
         "kept": round(min(report.kept, till), 2),
         "occasions_total": round(occasions_total, 2),
         "allowance": allowance,
-        "over_budget": bool(allowance is not None and till > allowance + 0.005),
-        "budget_note": _budget_note(proposal, till, allowance, len(new)),
-        "cheapest": proposal.cheapest,
+        "over_budget": bool(allowance is not None and cost > allowance + 0.005),
+        "budget_note": _budget_note(cheapest, cost, allowance, len(new)),
+        "cheapest": cheapest,
         **_food(manager, proposal, today),
         "relaxed": [
             _RELAXED[name][min(count, 2) - 1].format(n=count)
@@ -947,7 +1009,7 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
 
 
 def _budget_note(
-    proposal: Proposal, till: float, allowance: float | None, count: int
+    cheapest: float | None, till: float, allowance: float | None, count: int
 ) -> str | None:
     """Does the budget last – and if not, could it?"""
     from .pricing import format_eur
@@ -955,7 +1017,6 @@ def _budget_note(
     if allowance is None or till <= allowance + 0.005 or not count:
         return None
     meals = "Mahlzeit" if count == 1 else "Mahlzeiten"
-    cheapest = proposal.cheapest
     if cheapest is None:
         return f"{format_eur(till - allowance)} über dem Budget für diese Tage."
     if cheapest > allowance:

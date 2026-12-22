@@ -33,8 +33,10 @@ import random
 import time as clock
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.exceptions import ServiceValidationError
+
 from . import leftovers
-from .const import ALL_MEALS, STRATEGY_BALANCED, STRATEGY_CHEAP, STRATEGY_SEASONAL
+from .const import ALL_MEALS, DOMAIN, STRATEGY_BALANCED, STRATEGY_CHEAP, STRATEGY_SEASONAL
 from .ingredients import aggregate, fold, guess_category
 
 if TYPE_CHECKING:
@@ -71,6 +73,8 @@ SWEET_PER_WEEK = 1
 REPEAT_DAYS = 6
 # leftovers are eaten one or two days after cooking
 DOUBLE_DAYS = 2
+# how far from today a plan can start (days)
+START_MAX = 366
 
 # ----------------------------------------------------------------------
 # Points
@@ -128,9 +132,30 @@ def weights_of(strategy: str | None) -> Weights:
     return _WEIGHTS.get(strategy or STRATEGY_BALANCED, _WEIGHTS[STRATEGY_BALANCED])
 
 
+def check_start(manager: EssensplanerManager, start: date) -> None:
+    """Raises date_too_far for a first day nobody plans for (31.12.9999)."""
+    if abs((start - manager.today()).days) > START_MAX:
+        raise ServiceValidationError(
+            f"date too far: {start}",
+            translation_domain=DOMAIN,
+            translation_key="date_too_far",
+            translation_placeholders={
+                "date": f"{start.day:02d}.{start.month:02d}.{start.year:04d}"
+            },
+        )
+
+
 # ----------------------------------------------------------------------
 # What a dish is
 # ----------------------------------------------------------------------
+
+
+def family_id(recipe: dict[str, Any]) -> str:
+    """Which dish it is for "not again so soon": a variant (on trial or kept) counts as the
+    dish it was made of."""
+    base = (recipe.get("trial") or {}).get("base_id") or recipe.get("variant_of")
+    return str(base or recipe["id"])
+
 
 _SIDES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
@@ -460,6 +485,8 @@ class Dish:
     until: int | None = None  # … and the last day they are good
     gives: frozenset[str] = frozenset()
     wants: frozenset[str] = frozenset()
+    family: str = ""  # family_id(): one dish of a family per plan
+    guests: bool = False  # chosen by hand although it does not fit the profile
 
 
 @dataclass(slots=True)
@@ -480,7 +507,7 @@ class Planned:
 
     day: int
     rank: int
-    id: str | None
+    family: str | None
     needs: tuple[Need, ...]
     features: Features | None
     week: int = 0
@@ -508,6 +535,10 @@ class Problem:
     locked: dict[int, int] = field(default_factory=dict)
     # leftovers: slot -> the slot that cooks for it (days without cooking, chosen pairs)
     links: dict[int, int] = field(default_factory=dict)
+    # slots of days without cooking: warmed up or free, never cooked
+    resting: set[int] = field(default_factory=set)
+    # slots that ran out of dishes that were not shown there: the ones that still stay away
+    forgot: dict[int, list[str]] = field(default_factory=dict)
     # leftovers of a meal that is planned already: they need no dish
     doubles: int = 0
     meat_limit: int | None = None
@@ -705,6 +736,8 @@ class _Rater:
         doubled = set(links.values())
         for index, dish in enumerate(chosen):
             if index in links:
+                if chosen[links[index]] < 0:
+                    score -= EMPTY  # leftovers of nothing
                 continue
             if dish < 0:
                 score -= EMPTY
@@ -757,10 +790,26 @@ class _Rater:
 # ----------------------------------------------------------------------
 
 
+def _warms_up(dish: Dish, resting: bool = False) -> bool:
+    """Can a dish be cooked for two meals: no ready meal, no portions, nothing the household
+    does not eat, and it keeps – only a day without cooking (resting) also eats what does
+    not really keep."""
+    fresh = dish.is_meal and not dish.ready and dish.portion is None and not dish.guests
+    return fresh and (resting or dish.features.keeps)
+
+
+def _cooks_for_two(problem: Problem, index: int, dish: int, links: dict[int, int]) -> bool:
+    """Can this dish be cooked in this slot for the meals that eat its leftovers?"""
+    resting = all(later in problem.resting for later, cook in links.items() if cook == index)
+    return _warms_up(problem.dishes[dish], resting)
+
+
 def _pairs(problem: Problem) -> list[tuple[int, int]]:
     """(cooking slot, slot of its leftovers) that can become "einmal kochen, zweimal
-    essen": main meals, one or two days apart, neither locked nor linked."""
+    essen": main meals, one or two days apart, neither locked nor linked – and the cooking
+    slot has a dish for it."""
     linked = set(problem.links) | set(problem.links.values())
+    good = [_warms_up(dish) for dish in problem.dishes]
     free = [
         index
         for index, slot in enumerate(problem.slots)
@@ -768,6 +817,8 @@ def _pairs(problem: Problem) -> list[tuple[int, int]]:
     ]
     found = []
     for cook in free:
+        if not any(ok and fit is not None for ok, fit in zip(good, problem.fit[cook], strict=True)):
+            continue
         for later in free:
             days = problem.slots[later].day - problem.slots[cook].day
             if 1 <= days <= DOUBLE_DAYS:
@@ -781,9 +832,32 @@ def solve(
     steps: int | None = None,
     limit: float = 4.0,
 ) -> Solution:
-    """The best week found (simulated annealing: swap a dish, swap two days, move the
-    leftovers). limit: seconds, for slow machines."""
+    """The best week found (_anneal()). Cooking twice never costs a day its dish: when a
+    day stays empty with it, the week without it counts if that fills more days."""
     rng = rng or random.Random()
+    found = _anneal(problem, rng, steps, limit)
+    if problem.doubles and (holes := _holes(problem, found)):
+        plain = _anneal(replace(problem, doubles=0), rng, steps, limit)
+        if _holes(problem, plain) < holes:
+            return plain
+    return found
+
+
+def _holes(problem: Problem, solution: Solution) -> int:
+    """How many main meals stay empty although there are dishes for them."""
+    return sum(
+        1
+        for index, dish in enumerate(solution.dishes)
+        if dish < 0
+        and problem.slots[index].main
+        and index not in solution.links
+        and any(points is not None for points in problem.fit[index])
+    )
+
+
+def _anneal(problem: Problem, rng: random.Random, steps: int | None, limit: float) -> Solution:
+    """Simulated annealing: swap a dish, swap two days, move the leftovers. limit: seconds,
+    for slow machines."""
     count = len(problem.slots)
     if not count:
         return Solution([], {})
@@ -792,8 +866,18 @@ def solve(
     fixed = set(problem.locked)
     links = dict(problem.links)
     chosen = [problem.locked.get(index, -1) for index in range(count)]
-    taken = {d for d in chosen if d >= 0}
     pairs = _pairs(problem)
+    # variants of one dish: only one of them a plan
+    families: dict[str, set[int]] = {}
+    for number, dish in enumerate(problem.dishes):
+        families.setdefault(dish.family or dish.id, set()).add(number)
+    kin = {d: found - {d} for found in families.values() if len(found) > 1 for d in found}
+
+    def with_kin(found: Iterable[int]) -> set[int]:
+        used = {d for d in found if d >= 0}
+        return used.union(*(kin[d] for d in used if d in kin))
+
+    taken = with_kin(chosen)
     extra: list[tuple[int, int]] = []
 
     def can_link(cook: int, later: int) -> bool:
@@ -811,24 +895,25 @@ def solve(
 
     def good(index: int, dish: int, linked: dict[int, int]) -> bool:
         """Can this dish be cooked for two meals, when it has to be?"""
-        if index not in linked.values():
-            return True
-        found = problem.dishes[dish]
-        if found.portion is not None or found.ready or not found.is_meal:
-            return False
-        return index in problem.links.values() or found.features.keeps
+        return index not in linked.values() or _cooks_for_two(problem, index, dish, linked)
 
-    # a start: the best of a few dishes per slot
-    for index in open_slots:
-        if index in links:
+    # a start: the best of a few dishes per slot, first where it has to keep
+    cooks = [index for index in open_slots if index in links.values()]
+    for index in [*cooks, *open_slots]:
+        if index in links or chosen[index] >= 0:
             continue
         options = [d for d in possible[index] if d not in taken and good(index, d, links)]
+        if not options and index in links.values():
+            # nothing left that can be cooked for two meals: each day for itself
+            links = {later: cook for later, cook in links.items() if cook != index}
+            extra = [pair for pair in extra if pair[0] != index]
+            options = [d for d in possible[index] if d not in taken]
         if not options:
             continue
         sample = options if len(options) <= 14 else rng.sample(options, 14)
         best = max(sample, key=lambda d, i=index: problem.fit[i][d] or 0.0)
         chosen[index] = best
-        taken.add(best)
+        taken |= with_kin([best])
     score = rater.rate(chosen, links)
     best_state = (score, chosen[:], dict(links))
     if not open_slots:
@@ -869,24 +954,23 @@ def solve(
             new_links[later] = cook
             new_extra = [(cook, later) if pair == old else pair for pair in extra]
             new[later] = -1
-            used = {d for i, d in enumerate(new) if d >= 0 and i not in new_links}
             for needs_dish in {cook, old[0], old[1]} - {later}:
                 if needs_dish in new_links:
                     continue
                 current = new[needs_dish]
                 if current >= 0 and good(needs_dish, current, new_links):
                     continue
-                used.discard(current)
+                new[needs_dish] = -1
+                used = with_kin(d for i, d in enumerate(new) if i not in new_links)
                 options = [
                     d
                     for d in possible[needs_dish]
                     if d not in used and good(needs_dish, d, new_links)
                 ]
-                if not options:
-                    new[needs_dish] = -1
-                    continue
-                new[needs_dish] = options[rng.randrange(len(options))]
-                used.add(new[needs_dish])
+                if options:
+                    new[needs_dish] = options[rng.randrange(len(options))]
+            if new[cook] < 0:
+                continue  # nothing to cook for both days
         elif kind < 0.34 and len(open_slots) > 1:
             # two days swap their dishes
             other = open_slots[rng.randrange(len(open_slots))]
@@ -911,6 +995,8 @@ def solve(
             else:
                 continue
             if dish in new or not good(index, dish, links):
+                continue
+            if dish in kin and any(d in kin[dish] for i, d in enumerate(new) if i != index):
                 continue
             new[index] = dish
         new_score = rater.rate(new, new_links)
@@ -1040,11 +1126,11 @@ def _ends_soon(problem: Problem, lot: int) -> bool:
 
 
 def _relaxed(problem: Problem, rater: _Rater, solution: Solution) -> dict[str, int]:
-    """Which soft rules did not hold (how often)."""
+    """Which soft rules did not hold (how often) – only what this week adds."""
     counts = dict(rater.base)
-    meat = dict(rater.base_meat)
+    meat: dict[int, int] = {}
     found: dict[str, int] = {}
-    near = {m.id: m.day for m in problem.planned if m.id}
+    near = _near(problem.planned)
     for index, dish in enumerate(solution.dishes):
         if dish < 0 or index in solution.links or index in problem.locked:
             continue
@@ -1056,16 +1142,28 @@ def _relaxed(problem: Problem, rater: _Rater, solution: Solution) -> dict[str, i
             counts["sweet"] += candidate.features.sweet
         if candidate.meat:
             meat[slot.week] = meat.get(slot.week, 0) + 1
-        if candidate.id in near and abs(near[candidate.id] - slot.day) <= REPEAT_DAYS:
+        if any(abs(day - slot.day) <= REPEAT_DAYS for day in near.get(candidate.family, ())):
             found["repeat"] = found.get("repeat", 0) + 1
     for name, limit in rater.limits.items():
         if counts[name] > max(limit, rater.base[name]):
             found[name] = counts[name] - max(limit, rater.base[name])
     if problem.meat_limit is not None:
-        over = sum(max(0, c - problem.meat_limit) for c in meat.values())
+        over = sum(
+            min(count, max(0, rater.base_meat.get(week, 0) + count - problem.meat_limit))
+            for week, count in meat.items()
+        )
         if over:
             found["meat"] = over
     return found
+
+
+def _near(planned: list[Planned]) -> dict[str, list[int]]:
+    """The days a dish (or a variant of it) is planned already."""
+    days: dict[str, list[int]] = {}
+    for meal in planned:
+        if meal.family:
+            days.setdefault(meal.family, []).append(meal.day)
+    return days
 
 
 # ----------------------------------------------------------------------
@@ -1092,8 +1190,9 @@ class Request:
     locked: dict[tuple[str, str], str] = field(default_factory=dict)
     # {(ISO date, meal): (ISO date, meal)} leftovers chosen by hand
     links: dict[tuple[str, str], tuple[str, str]] = field(default_factory=dict)
-    # {(ISO date, meal): recipe ids not to suggest there}
-    avoid: dict[tuple[str, str], set[str]] = field(default_factory=dict)
+    # {(ISO date, meal): recipe ids that were shown there, the last one last}: another one,
+    # as long as there is one (_stay_away())
+    avoid: dict[tuple[str, str], list[str]] = field(default_factory=dict)
     # slots left free by hand
     empty: set[tuple[str, str]] = field(default_factory=set)
     # recipes that are not in the book (drafts of the AI, variants)
@@ -1296,21 +1395,26 @@ class _Builder:
             points,
             gives=leftovers.gives(recipe),
             wants=leftovers.wants(recipe),
+            family=family_id(recipe),
         )
 
     def portions(self, servings: int, skip: set[tuple[str, str]]) -> list[Dish]:
-        """Cooked portions of the stock that are a meal for everybody."""
+        """Cooked portions of the stock that are a meal for everybody – nothing the
+        household does not eat (what kitchen it needed does not matter any more)."""
         weeks = math.ceil(max(1, self.r.days) / 7)
         frozen = 0
         result: list[Dish] = []
         for row in leftovers.plannable(self.m, self.r.start, skip):
             if float(row["portions"]) + 1e-6 < servings:
                 continue
+            known = self.m.recipe(row["recipe_id"])
+            if known is not None and self.m.is_excluded(known, devices=False):
+                continue
             if row["frozen"]:
                 frozen += 1
                 if frozen > PORTION_FROZEN_WEEK * weeks:
                     continue
-            recipe = self.m.recipe(row["recipe_id"]) or {"name": row["title"], "ingredients": []}
+            recipe = known or {"name": row["title"], "ingredients": []}
             until = row["until"]
             result.append(
                 Dish(
@@ -1321,6 +1425,7 @@ class _Builder:
                     frozenset(m for m in self.r.meals if m in MAIN_MEALS),
                     points=PORTION_FROZEN if row["frozen"] else PORTION_FRIDGE,
                     portion=row["item_id"],
+                    family=f"{PORTION_ID}{row['item_id']}",
                     until=(date.fromisoformat(until) - self.r.start).days if until else None,
                 )
             )
@@ -1338,14 +1443,23 @@ def new_dishes_count(manager: EssensplanerManager) -> bool:
     return False
 
 
-def _allowance(manager: EssensplanerManager, start: date, end: date) -> float | None:
+def allowance(
+    manager: EssensplanerManager,
+    start: date,
+    end: date,
+    bought: list[dict[str, Any]] | None = None,
+) -> float | None:
     """What the budget leaves for these days: the rest of a calendar week that is planned
-    to its end, a share of one that is planned in part."""
+    to its end, a share of one that is planned in part. bought: the shopping list of these
+    days (purchase()): what is ticked off there is part of its sum, so it is no other
+    spending of the week. Without it (the search) only what is still to buy counts – and
+    what waits for its review is still to buy, it is not in the stock yet."""
     budget = manager.weekly_budget
     if not budget:
         return None
     from .occasions import occasion_cost, occasions_on
 
+    listed = [manager.booked(item) for item in bought or ()]
     total = 0.0
     day = start
     while day <= end:
@@ -1353,13 +1467,12 @@ def _allowance(manager: EssensplanerManager, start: date, end: date) -> float | 
         last = min(sunday, end)
         covered = (last - day).days + 1
         if last == sunday:
-            spent = 0.0
-            for offset in range(day.weekday()):
-                before = day - timedelta(days=day.weekday() - offset)
-                for meal, entry in manager.plan.get(before.isoformat(), {}).items():
-                    cost = manager.entry_cost(before, meal, entry)
-                    spent += cost["total"] if cost else 0.0
-                if manager.occasions_in_budget:
+            monday = (sunday - timedelta(days=6)).isoformat()
+            spent = manager.spent_before(day, exact=bought is not None)
+            spent -= sum(paid.get(monday, 0.0) for paid in listed)
+            if manager.occasions_in_budget:
+                for offset in range(day.weekday()):
+                    before = day - timedelta(days=day.weekday() - offset)
                     spent += sum(
                         occasion_cost(manager, o)["total"] for o in occasions_on(manager, before)
                     )
@@ -1455,7 +1568,7 @@ def build_problem(
                 if not request.overwrite or existing[meal].get("cooked"):
                     continue
                 replaced.add((iso, meal))
-            if not manager.cooks_on(day, meal) and (iso, meal) not in request.locked:
+            if not manager.cooks_on(day, meal):
                 resting.append(len(slots))
             slots.append(
                 Slot(
@@ -1482,7 +1595,7 @@ def build_problem(
             number = (day - start).days
             if recipe is not None:
                 if number < -REPEAT_DAYS:
-                    history[recipe["id"]] = history.get(recipe["id"], 0) + 1
+                    history[family_id(recipe)] = history.get(family_id(recipe), 0) + 1
                     continue
             elif number < -REPEAT_DAYS:
                 continue
@@ -1498,7 +1611,7 @@ def build_problem(
                 Planned(
                     number,
                     ranks.get(meal, 9),
-                    recipe["id"] if recipe else None,
+                    family_id(recipe) if recipe else None,
                     needs,
                     features_of(recipe) if recipe is not None and not leftover else None,
                     week_of(day),
@@ -1520,6 +1633,8 @@ def build_problem(
         ):
             recipes[recipe["id"]] = recipe
     for recipe in request.drafts:
+        if request.max_time and (recipe.get("total_time") or 0) > request.max_time:
+            continue
         if not manager.is_excluded(recipe):
             recipes[recipe["id"]] = recipe
     drafts = {r["id"]: r for r in request.drafts}
@@ -1533,25 +1648,27 @@ def build_problem(
     index_of: dict[str, int] = {}
     for rid, recipe in recipes.items():
         points = _points(manager, recipe, middle, request, weights, season, know, servings)
-        points -= 0.8 * history.get(rid, 0)
+        points -= 0.8 * history.get(family_id(recipe), 0)
         points += rng.gauss(0.0, weights.noise) + request.bonus.get(rid, 0.0)
         index_of[rid] = len(dishes)
-        dishes.append(builder.dish(recipe, servings, points))
+        dish = builder.dish(recipe, servings, points)
+        if rid in chosen_by_hand:
+            dish.guests = manager.is_excluded(recipe, devices=False)
+        dishes.append(dish)
     for dish in builder.portions(servings, replaced) if request.portions else ():
         index_of[dish.id] = len(dishes)
         dishes.append(replace(dish, points=dish.points + request.bonus.get(dish.id, 0.0)))
 
-    near: dict[str, list[int]] = {}
-    for meal in planned:
-        if meal.id:
-            near.setdefault(meal.id, []).append(meal.day)
+    near = _near(planned)
     minutes = {rid: recipe_minutes(recipe) for rid, recipe in recipes.items()}
     fit: list[list[float | None]] = []
+    shown: list[list[int]] = []
     for slot in slots:
-        avoid = request.avoid.get((slot.date.isoformat(), slot.meal), set())
+        avoid = request.avoid.get((slot.date.isoformat(), slot.meal), ())
+        shown.append([index_of[rid] for rid in avoid if rid in index_of])
         row: list[float | None] = []
         for dish in dishes:
-            if slot.meal not in dish.meals or dish.id in avoid or dish.id in chosen_by_hand:
+            if slot.meal not in dish.meals or dish.id in chosen_by_hand:
                 row.append(None)
                 continue
             if dish.portion is not None:
@@ -1565,7 +1682,7 @@ def build_problem(
                 over = minutes[dish.id] - slot.minutes
                 if over > 0:
                     points -= SLOW + over / 10
-            if any(abs(day - slot.day) <= REPEAT_DAYS for day in near.get(dish.id, ())):
+            if any(abs(day - slot.day) <= REPEAT_DAYS for day in near.get(dish.family, ())):
                 points -= NEARBY
             row.append(points)
         fit.append(row)
@@ -1580,7 +1697,7 @@ def build_problem(
         builder.lots,
         planned,
         weights,
-        _allowance(manager, start, start + timedelta(days=days - 1)),
+        allowance(manager, start, start + timedelta(days=days - 1)),
         fit,
         rank=ranks,
         doubles=min(MAX_DOUBLES, max(0, request.doubles)) * max(1, math.ceil(days / 7)),
@@ -1596,15 +1713,103 @@ def build_problem(
         if key in position and source in position:
             problem.links[position[key]] = position[source]
             problem.locked.pop(position[key], None)
-    _rest_days(manager, problem, resting, position)
+    # (a dish chosen for a day without cooking is cooked)
+    resting = [index for index in resting if index not in problem.locked]
+    for index in resting:
+        for dish_index in shown[index]:
+            fit[index][dish_index] = None
+    _rest_days(problem, resting, position)
+    _keep_pairs(problem)
+    _stay_away(problem, shown)
     # cooking twice needs days to do it: at most every third meal is leftovers
     main = sum(1 for i, s in enumerate(slots) if s.main and i not in problem.locked)
     problem.doubles = max(0, min(problem.doubles, main // 3) - len(problem.links))
     return problem
 
 
+def _keep_pairs(problem: Problem) -> None:
+    """A day that cooks for two meals already gets a dish for that – as long as there is
+    one (else solve() drops the pair)."""
+    taken = {problem.dishes[dish].family for dish in problem.locked.values()}
+    for index in set(problem.links.values()) - set(problem.locked):
+        row = problem.fit[index]
+        good = {
+            number
+            for number, points in enumerate(row)
+            if points is not None
+            and problem.dishes[number].family not in taken
+            and _cooks_for_two(problem, index, number, problem.links)
+        }
+        if good:
+            problem.fit[index] = [p if n in good else None for n, p in enumerate(row)]
+
+
+# when dishes that were shown before leave a slot empty: which slots forget them (only the
+# empty ones or every slot), and how many of the last ones still stay away
+_FORGET = ((False, 1), (True, 1), (False, 0), (True, 0))
+
+
+def _stay_away(problem: Problem, shown: list[list[int]]) -> None:
+    """Dishes that were shown in a slot are not proposed there again – but no slot stays
+    empty for that: it forgets them (problem.forgot), first all but the last one."""
+    slots = [
+        index
+        for index in range(len(problem.slots))
+        if index not in problem.locked
+        and index not in problem.links
+        and index not in problem.resting
+    ]
+    if not any(shown[index] for index in slots):
+        return
+    taken = {problem.dishes[dish].family for dish in problem.locked.values()}
+
+    def filled(away: dict[int, list[int]]) -> set[int]:
+        return _fill(
+            {
+                index: [
+                    problem.dishes[dish].family
+                    for dish, points in enumerate(problem.fit[index])
+                    if points is not None
+                    and dish not in away[index]
+                    and problem.dishes[dish].family not in taken
+                ]
+                for index in slots
+            }
+        )
+
+    most = len(filled({index: [] for index in slots}))
+    away = {index: shown[index] for index in slots}
+    for every, stay in _FORGET:
+        full = filled(away)
+        if len(full) >= most:
+            break
+        for index in slots:
+            if (every or index not in full) and len(away[index]) > stay:
+                away[index] = away[index][len(away[index]) - stay :]
+                problem.forgot[index] = [problem.dishes[dish].id for dish in away[index]]
+    for index in slots:
+        for dish in away[index]:
+            problem.fit[index][dish] = None
+
+
+def _fill(options: dict[int, list[str]]) -> set[int]:
+    """The slots that get something when each option is given once, as many as possible."""
+    owner: dict[str, int] = {}
+
+    def place(slot: int, tried: set[str]) -> bool:
+        for option in options[slot]:
+            if option in tried:
+                continue
+            tried.add(option)
+            if option not in owner or place(owner[option], tried):
+                owner[option] = slot
+                return True
+        return False
+
+    return {slot for slot in options if place(slot, set())}
+
+
 def _rest_days(
-    manager: EssensplanerManager,
     problem: Problem,
     resting: list[int],
     position: dict[tuple[str, str], int],
@@ -1613,7 +1818,7 @@ def _rest_days(
     day before (the same meal, at most two days earlier, one meal per cooking day) – else
     they stay free."""
     portions = [n for n, dish in enumerate(problem.dishes) if dish.portion is not None]
-    drop: list[int] = []
+    problem.resting = set(resting)
     for index in resting:
         if index in problem.links:
             continue
@@ -1636,19 +1841,14 @@ def _rest_days(
                 or source in problem.links.values()
                 or (
                     source in problem.locked
-                    and (
-                        problem.dishes[problem.locked[source]].ready
-                        or not problem.dishes[problem.locked[source]].is_meal
-                    )
+                    and not _warms_up(problem.dishes[problem.locked[source]], True)
                 )
             ):
                 continue
             problem.links[index] = source
             break
-        else:
-            drop.append(index)
-    for index in drop:
-        # nobody cooks and there is nothing to warm up: free (saved meals before the first
-        # day are looked at when the plan is stored)
-        problem.fit[index] = [None] * len(problem.dishes)
-        problem.locked.pop(index, None)
+    for index in resting:
+        # nobody cooks: with nothing to warm up the day is free (saved meals before the
+        # first day are looked at when the plan is stored)
+        if index not in problem.locked:
+            problem.fit[index] = [None] * len(problem.dishes)

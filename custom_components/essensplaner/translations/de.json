@@ -530,6 +530,9 @@
     },
     "proposal_invalid": {
       "message": "Das passt nicht zu diesem Vorschlag."
+    },
+    "date_too_far": {
+      "message": "Der {date} ist zu weit weg. Planen geht höchstens ein Jahr im Voraus."
     }
   },
   "services": {
