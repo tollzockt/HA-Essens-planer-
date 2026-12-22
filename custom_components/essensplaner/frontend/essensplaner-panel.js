@@ -3545,7 +3545,7 @@ class EssensplanerPanel extends HTMLElement {
       <div class="lfield"><span class="lhead"></span><div class="lotgrid"></div><button type="button" class="btn small sadd"></button></div>
       <div class="lfield"><span>Wo liegt es?</span><div class="locs" role="group" aria-label="Wo liegt es?">${locChips()}</div></div>
       <label class="field"><span>Notiz (optional)</span><input class="snote" value="${esc(g?.note || "")}" maxlength="120" autocomplete="off"></label>
-      <div class="lfield"><label for="smin">📌 Mindestbestand (optional)</label><div class="minrow"><input id="smin" class="smin" inputmode="decimal" value="${esc(minimum0)}" placeholder="–" autocomplete="off"><span class="munit"></span></div><div class="hint">Fällt der Vorrat darunter, kommt es automatisch auf die Einkaufsliste.</div></div>
+      <div class="lfield"${g?.dish ? " hidden" : ""}><label for="smin">📌 Mindestbestand (optional)</label><div class="minrow"><input id="smin" class="smin" inputmode="decimal" value="${esc(minimum0)}" placeholder="–" autocomplete="off"><span class="munit"></span></div><div class="hint">Fällt der Vorrat darunter, kommt es automatisch auf die Einkaufsliste.</div></div>
       <div class="ferr" hidden></div>
     </div>`;
     const footer = `${g ? '<button class="btn danger sdel">🗑 Entfernen</button>' : ""}<span class="spacer"></span><button class="btn" data-close>Abbrechen</button><button class="btn primary ssave">${g ? "Speichern" : "＋ In den Vorrat"}</button>`;

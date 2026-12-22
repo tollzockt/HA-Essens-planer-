@@ -102,13 +102,27 @@ def relocated(manager: EssensplanerManager, item: dict[str, Any]) -> None:
         item["best_before"] = best_before(manager.today(), item["location"])
 
 
+def check_servings(
+    manager: EssensplanerManager, day: date, meal: str, entry: Mapping[str, Any]
+) -> None:
+    """A meal from the stock gets other servings: raises portions_not_enough when there are
+    not that many (what other meals need does not count)."""
+    row = _row(manager, from_stock(entry))
+    if row is None or entry.get("cooked"):
+        return
+    free = _hand_out(manager, {(day.isoformat(), meal)})[0].get(row["id"], 0.0)
+    if _servings(manager, entry) > math.ceil(free - _EPS):
+        text = format_amount(_tidy(free), UNIT) if free > _EPS else "keine Portion"
+        raise _error("portions_not_enough", title=row["dish"]["title"], left=text)
+
+
 def slot_of(
     manager: EssensplanerManager, recipe: dict[str, Any] | None, day: date, meal: str | None
 ) -> str | None:
     """The planned slot manager.mark_cooked() means (None: nothing planned)."""
     meals = manager.plan.get(day.isoformat(), {})
     if meal and meal in meals:
-        return meal
+        return meal if recipe is None or manager.is_planned_dish(meals[meal], recipe) else None
     if recipe is None:
         return next(iter(meals), None)
     return next((m for m, e in meals.items() if e.get("recipe_id") == recipe["id"]), None)

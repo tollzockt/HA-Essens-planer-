@@ -158,6 +158,7 @@ COVER_SHARE = 0.5
 REASON_NAMES = 3
 RESERVE_DAYS = 7
 _EPS = 1e-6
+_PORTION = "Portion"  # leftovers.UNIT: cooked portions (1.9.0)
 # a need covered up to this share is covered ("298 g" of 300 g)
 _COVERED = 0.03
 # words of a key that make it another thing ("gehackte Tomaten" are no tomatoes)
@@ -420,15 +421,57 @@ def find(manager: EssensplanerManager, query: Any) -> dict[str, Any] | None:
 
 
 def find_all(manager: EssensplanerManager, name: str) -> list[dict[str, Any]]:
-    """The stock items a name means ("Reis": every rice), the one to use first first."""
+    """The stock items a name means ("Reis": every rice), the one to use first first. Cooked
+    portions only by the name of their dish ("Tacos" – never "Hackfleisch" – for "Tacos mit
+    Hackfleisch")."""
     name = parse_text(name)[0] or name
     key = ingredient_key(name)
     folded = fold(name)
     exact = [i for i in manager.inventory if i["key"] == key or fold(i["name"]) == folded]
-    found = exact or [i for i in manager.inventory if same_thing(i["key"], key)]
+    food = [i for i in manager.inventory if not i.get("dish")]
+    found = exact or [i for i in food if same_thing(i["key"], key)]
     if not found and len(folded) >= 3:
-        found = [i for i in manager.inventory if folded in fold(i["name"])]
+        found = [i for i in food if folded in fold(i["name"])]
+    if not found and not _is_ingredient(manager, key):
+        found = [i for i in manager.inventory if i.get("dish") and dish_head(i["name"]) == folded]
     return sorted(found, key=_use_first)
+
+
+_DISH_JOIN = re.compile(r" (?:mit|und|in|im|auf|an|aus|nach|von|vom|zu) ")
+
+
+def dish_head(title: str) -> str:
+    """What a dish is without its company ("Tacos mit Hackfleisch" -> "tacos", folded)."""
+    return _DISH_JOIN.split(fold(title), maxsplit=1)[0]
+
+
+def _is_ingredient(manager: EssensplanerManager, key: str) -> bool:
+    """Does a recipe of the book need this ("Spaghetti")?"""
+    return any(
+        ingredient_key(str(i.get("name") or "")) == key
+        for recipe in manager.recipes.values()
+        for i in recipe.get("ingredients") or []
+    )
+
+
+# dishes by their name, for portions nobody has a recipe of
+_DISH_WORDS = re.compile(
+    r"suppe|eintopf|auflauf|gulasch|curry|lasagne|pfanne|ragout|gratin|bolognese|chili|"
+    r"geschnetzelt|roulade|frikassee|risotto|paella|stew|topf\b|braten\b|nudelsalat|"
+    r"kartoffelsalat|essen\b|moussaka|quiche|pizza"
+)
+
+
+def _portions_of(manager: EssensplanerManager, name: str) -> dict[str, Any] | None:
+    """The cooked dish "2 Portionen Gulasch" is: {recipe_id | None, title} – None for plain
+    food ("2 Portionen Reis"): that is no meal."""
+    folded = fold(name)
+    book = list(manager.recipes.values())
+    found = [r for r in book if fold(r["name"]) == folded]
+    found = found or [r for r in book if dish_head(r["name"]) == folded]
+    if not found and not _DISH_WORDS.search(folded):
+        return None
+    return {"recipe_id": found[0]["id"] if len(found) == 1 else None, "title": name}
 
 
 def _use_first(item: dict[str, Any]) -> tuple[str, str]:
@@ -612,6 +655,14 @@ def _prepare(
         until = _day(best_before)
         if until is None:
             raise _error("inventory_date_invalid", date=str(best_before))
+    dish = _portions_of(manager, text) if base == _PORTION and product is None else None
+    if dish is not None:
+        # "Wir haben noch 2 Portionen Gulasch": cooked portions that can be planned
+        from .leftovers import CATEGORY as COOKED, best_before as portions_until
+
+        category = COOKED
+        place = place if location not in (None, "") else LOCATION_FRIDGE
+        until = until or portions_until(manager.today(), place)
     return {
         "name": text,
         "key": key,
@@ -623,6 +674,7 @@ def _prepare(
         "location": place,
         "best_before": until,
         "note": str(note or "")[:NOTE_MAX],
+        **({"dish": dish} if dish is not None else {}),
     }
 
 
@@ -649,11 +701,18 @@ def _same_row(item: dict[str, Any], spec: dict[str, Any]) -> bool:
     )
 
 
+def _same_portions(item: dict[str, Any], spec: dict[str, Any]) -> bool:
+    """Do prepared portions add up with the same dish at the same place and date?"""
+    return bool(spec.get("dish")) and all(
+        item.get(field) == spec[field] for field in ("dish", "unit", "location", "best_before")
+    )
+
+
 def _place(manager: EssensplanerManager, spec: dict[str, Any]) -> dict[str, Any]:
     """Store a prepared row: added to the same row, else a new one (error inventory_full)."""
     now = dt_util.utcnow().isoformat()
     for item in manager.inventory:
-        if _same_row(item, spec):
+        if _same_row(item, spec) or _same_portions(item, spec):
             item["amount"] = _amount(item["amount"] + spec["amount"])
             item["updated"] = now
             if spec["pack"] is not None and not item.get("pack"):
@@ -672,6 +731,7 @@ def _place(manager: EssensplanerManager, spec: dict[str, Any]) -> dict[str, Any]
         "updated": now,
         "note": spec["note"],
         "pack": spec["pack"],
+        **({"dish": dict(spec["dish"])} if spec.get("dish") else {}),
     }
     manager.inventory.append(item)
     return item
@@ -1264,6 +1324,8 @@ def _fits(item: dict[str, Any], key: str, units: set[str]) -> bool:
     serve the canned thing ("2 Dosen Tomaten" are "gehackte Tomaten"), not the pieces ("3
     Tomaten"); a can of one kind is not another ("gehackte" – "passierte Tomaten")."""
     own = item["key"]
+    if item["unit"] == _PORTION and _PORTION not in units:
+        return False  # 2 cooked portions of rice are not the 300 g of a recipe
     if item["unit"] in _CANNED and own and key and own.split()[-1] == key.split()[-1]:
         if own == key:
             return True
@@ -1559,7 +1621,8 @@ def subtract(
     into the stock ([{id, amount, unit}]) – it was bought for them and is not handed out;
     skip: keys that are bought anyway (the items of occasions); by_day (1.9.0): the same
     needs per cooking day – the mince that is good until Wednesday serves Tuesday's meal,
-    not Sunday's (without it everything counts for the first day)."""
+    not Sunday's (without it everything counts for the first day); a kept item then has
+    "short_from", the first cooking day it is missing on (ISO)."""
     if not manager.inventory:
         return aggregated, []
     memo: dict[Any, Any] = {}
@@ -1583,6 +1646,7 @@ def subtract(
     missing: dict[str, dict[str, float]] = {}
     given: dict[str, dict[int, tuple[Pool, float]]] = {}
     some: dict[str, Pool] = {}
+    short_from: dict[str, date] = {}
     for day, needs in by_day if by_day is not None else [(start, aggregated)]:
         for need in needs:
             key = need["key"]
@@ -1603,6 +1667,8 @@ def subtract(
                     some.setdefault(key, pool)
                 continue
             left, used = _take(found, key, need.get("category"), amounts, day)
+            if left:
+                short_from[key] = min(day, short_from.get(key, day))
             lacking = missing.setdefault(key, {})
             for unit, amount in left.items():
                 lacking[unit] = lacking.get(unit, 0.0) + amount
@@ -1633,7 +1699,44 @@ def subtract(
             continue
         note = " + ".join(_taken_text(p, taken) for p, taken in used)
         kept.append(_resummarize({**item, "amounts": left, "stock_note": f"{note} im Vorrat"}))
+    if by_day is not None:
+        for item in kept:
+            if first := short_from.get(item["key"]):
+                item["short_from"] = first.isoformat()
     return kept, covered
+
+
+def lasts(
+    manager: EssensplanerManager,
+    stocked: dict[str, Any],
+    needs: list[tuple[date, dict[str, Any]]],
+) -> bool:
+    """Is what a ticked-off item put into the stock ({id, amount, unit}) still there for the
+    meals it was bought for ([(day, aggregated need)])? False only when it was thrown away,
+    used up or goes off before – and nothing else in the stock serves them."""
+    day = manager.today()
+    row = next((i for i in manager.inventory if i["id"] == stocked.get("id")), None)
+    bought = float(stocked.get("amount") or 0.0)
+
+    def enough(found: list[Pool]) -> bool:
+        return not any(
+            _take(found, need["key"], need.get("category"), need["amounts"], max(on, day))[0]
+            for on, need in needs
+            if need.get("amounts")
+        )
+
+    if enough(pools(manager)):
+        return True
+    if row is None:
+        return False
+    # did it ever serve them (3 onions of a 500 g net)? Only then something is missing now
+    found = pools(manager)
+    for pool in found:
+        if pool.item is row:
+            pool.until = None
+            if row["unit"] == (stocked.get("unit") or "") and row["amount"] < bought:
+                pool.amount *= bought / row["amount"]
+    return not enough(found)
 
 
 def _covered(item: dict[str, Any], stock: str) -> dict[str, Any]:
@@ -2452,8 +2555,8 @@ def _rule_by_id(manager: EssensplanerManager, rule_id: Any) -> dict[str, Any] | 
 
 def _rule_matches(rule: dict[str, Any], item: dict[str, Any]) -> bool:
     """Does a stock row count for a rule (the same name or key, the same unit; the place
-    does not matter)?"""
-    if (item.get("unit") or "") != (rule.get("unit") or ""):
+    does not matter)? Cooked portions never do."""
+    if item.get("dish") or (item.get("unit") or "") != (rule.get("unit") or ""):
         return False
     if fold(str(item.get("name") or "")) == fold(rule["name"]):
         return True
@@ -2472,6 +2575,8 @@ def _rule_lookup(rules: list[dict[str, Any]]) -> Any:
             by_key.setdefault((unit, rule["key"]), index)
 
     def rule_of(item: dict[str, Any]) -> dict[str, Any] | None:
+        if item.get("dish"):
+            return None
         unit = item.get("unit") or ""
         found = [
             n
@@ -2963,6 +3068,8 @@ def save_group(
     else:
         key = ingredient_key(text)
     dish = first.get("dish") if first is not None else None  # cooked portions (1.9.0)
+    if dish:
+        minimum = _UNSET  # nobody buys them
     if first is not None and (dish or (not renamed and first["unit"] == base)):
         category = first.get("category") or _category(text, base)
     else:

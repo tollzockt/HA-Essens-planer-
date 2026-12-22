@@ -469,6 +469,12 @@ def _error(key: str, **placeholders: Any) -> ServiceValidationError:
     )
 
 
+def _not_bought(item: dict[str, Any]) -> dict[str, Any]:
+    """A ticked-off item of the last list as if it was open (its food is missing again)."""
+    kept = {k: v for k, v in item.items() if k not in ("stocked", "stock_skip")}
+    return {**kept, "status": "needs_action"}
+
+
 def _split_lines(value: Any, separators: tuple[str, ...] = ("\n",)) -> list[str]:
     if value is None:
         return []
@@ -838,7 +844,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             self._till_cache = {}  # what a week costs at the till (1.9.0)
         if change.startswith("recipe"):
             self._recipes_using_cache = {}  # which recipes use an offer
-        if change in ("plan", "recipe_updated", "recipe_deleted"):
+        if change in ("plan", "cooked", "recipe_updated", "recipe_deleted"):
             self._fix_leftovers()  # leftovers whose cooking meal changed (1.5.1)
         if change in ("plan", "inventory", "cooked"):
             leftovers.fix_links(self)  # meals from the stock whose portions are gone (1.9.0)
@@ -1181,12 +1187,14 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
     def mark_cooked(
         self, recipe: dict[str, Any] | None, day: date | None = None, meal: str | None = None
     ) -> dict[str, Any] | None:
-        """Mark a recipe (and the planned meal) as cooked."""
+        """Mark a recipe (and the planned meal) as cooked. Another dish than the planned one
+        of a meal (1.9.0) counts as cooked without a plan."""
         day = day or self.today()
         meals = self.plan.get(day.isoformat(), {})
         slot: str | None = None
         if meal and meal in meals:
-            slot = meal
+            if recipe is None or self.is_planned_dish(meals[meal], recipe):
+                slot = meal
         elif recipe is None and meals:
             slot = next(iter(meals))
         elif recipe is not None:
@@ -1225,6 +1233,14 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         self._changed("cooked")
         return recipe
 
+    @staticmethod
+    def is_planned_dish(entry: dict[str, Any], recipe: dict[str, Any]) -> bool:
+        """Is a recipe the dish of a plan entry (or one of its extras)?"""
+        if entry.get("recipe_id"):
+            ids = [entry["recipe_id"], *(x.get("recipe_id") for x in entry.get("extras") or [])]
+            return recipe["id"] in ids
+        return fold(str(entry.get("title") or "")) == fold(recipe["name"])
+
     def unmark_cooked(self, day: date, meal: str) -> dict[str, Any]:
         """ "Nicht gekocht" (1.9.0): a planned meal counts as not cooked again – what it took
         out of the stock goes back, its cooking is not counted. A past meal stays that way
@@ -1249,7 +1265,9 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             else:
                 stock = "unknown"
         counted = entry.get("counted")
-        recipe = self.recipe(entry.get("recipe_id"))
+        recipe = None
+        if isinstance(counted, dict):
+            recipe = self.recipe(counted.get("recipe_id") or entry.get("recipe_id"))
         if recipe is not None and isinstance(counted, dict):
             recipe["cooked_count"] = max(0, int(recipe.get("cooked_count") or 0) - 1)
             if recipe.get("last_cooked") == counted.get("day"):
@@ -1286,7 +1304,11 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             recipe["last_cooked"] = day.isoformat()
         recipe["cooked_count"] = int(recipe.get("cooked_count") or 0) + 1
         if entry is not None:
-            entry["counted"] = {"day": day.isoformat(), "before": last or None}
+            entry["counted"] = {
+                "day": day.isoformat(),
+                "before": last or None,
+                "recipe_id": recipe["id"],
+            }
 
     @callback
     def async_auto_mark_cooked(self) -> int:
@@ -1403,6 +1425,8 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
                 entry["leftover_of"] = dict(previous["leftover_of"])  # still the leftovers
             if link := leftovers.from_stock(previous):
                 entry["from_stock"] = link  # still the portions of the stock (1.9.0)
+                if entry["servings"] != previous.get("servings"):
+                    leftovers.check_servings(self, day, meal, entry)
         if drinks is not None:
             if cleaned := self._plan_drinks(drinks):
                 entry["drinks"] = cleaned
@@ -1557,8 +1581,8 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         self, day: date, meal: str, entry: dict[str, Any]
     ) -> tuple[date, str, dict[str, Any]] | None:
         """(day, meal, entry) of the meal an entry is the leftovers of – None for a normal
-        entry or a link that no longer holds (the dish there changed, it was moved after
-        the leftovers, it is leftovers itself)."""
+        entry or a link that no longer holds (the dish there changed or was not cooked, it
+        was moved after the leftovers, it is leftovers itself)."""
         link = entry.get("leftover_of")
         if not isinstance(link, dict):
             return None
@@ -1572,7 +1596,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         source = self.plan.get(src_day.isoformat(), {}).get(src_meal)
         if source is None or source is entry or isinstance(source.get("leftover_of"), dict):
             return None
-        if leftovers.from_stock(source) is not None:
+        if leftovers.from_stock(source) is not None or source.get("not_cooked"):
             return None  # nothing is cooked there (1.9.0)
         if source.get("recipe_id") != entry.get("recipe_id") or (source.get("title") or "") != (
             entry.get("title") or ""
@@ -2694,6 +2718,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             i for i in self.shopping if i.get("source") == "plan" and not i.get("occasion_id")
         ]
         previous = {i.get("key"): i for i in weekly}
+        self._reopen_missing(previous, by_day)
         if done:
             aggregated = self._with_ticked_off(aggregated, entries, done, by_day, previous)
         needs = [(day, aggregate(found, self.pantry)) for day, found in sorted(by_day.items())]
@@ -2721,7 +2746,10 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
                 for need in found:
                     first_day.setdefault(need["key"], set()).add(day)
             for item in aggregated:
-                item["cook_day"] = min(first_day.get(item["key"]) or {start}).isoformat()
+                # what the stock covers is not bought for the first meal of it
+                item["cook_day"] = (
+                    item.get("short_from") or min(first_day.get(item["key"]) or {start}).isoformat()
+                )
         self.price_shopping_items(aggregated, start)
         if replace:
             absorbed_ids = {o["id"] for o in absorbed}
@@ -2830,6 +2858,28 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         order = {key: position for position, key in enumerate(full)}
         return sorted(own.values(), key=lambda i: order.get(i["key"], len(order)))
 
+    def _reopen_missing(
+        self,
+        previous: dict[Any, dict[str, Any]],
+        by_day: dict[date, list[tuple[dict[str, Any], str]]],
+    ) -> None:
+        """Ticked-off items whose food is gone or goes off before the meal it was bought for
+        (1.9.0): they are bought again. Changes previous only."""
+        needs: dict[str, list[tuple[date, dict[str, Any]]]] = {}
+        held = {
+            key: old["stocked"]
+            for key, old in previous.items()
+            if old.get("status") == "completed" and isinstance(old.get("stocked"), dict)
+        }
+        if not held:
+            return
+        for day, found in sorted(by_day.items()):
+            for need in aggregate(found, self.pantry):
+                needs.setdefault(need["key"], []).append((day, need))
+        for key, stocked in held.items():
+            if key in needs and not inventory.lasts(self, stocked, needs[key]):
+                previous[key] = _not_bought(previous[key])
+
     def _subtract_stock(
         self,
         aggregated: list[dict[str, Any]],
@@ -2852,9 +2902,11 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         still = {i["key"]: i["summary"] for i in kept}
         changed = [k for k, old in previous.items() if k in held and still.get(k) != old["summary"]]
         if changed:
-            # the plan needs something else now: what was bought for it is handed out
+            # the plan needs something else now: what was bought for it is handed out, and
+            # what is missing on top of it has not been bought (1.9.0)
             for key in changed:
                 del held[key]
+                previous[key] = _not_bought(previous[key])
             kept, in_stock = inventory.subtract(
                 self, aggregated, start, list(held.values()), set(shares), by_day
             )
