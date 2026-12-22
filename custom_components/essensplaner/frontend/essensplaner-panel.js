@@ -216,7 +216,7 @@ const parseNum = (v) => Number(String(v ?? "").trim().replace(/\s*€$/, "").rep
  * words of a typed amount ("2 Dosen Tomaten", "1 kg Reis", "2 x 400 g Spätzle") */
 const STOCK_UNITS = ["", "g", "kg", "ml", "l", "Pck.", "Dose", "Glas", "Becher", "Flasche", "Bund"];
 const STOCK_WEIGHT = { g: ["g", 1], kg: ["g", 1000], ml: ["ml", 1], l: ["ml", 1000] };
-const STOCK_PLURAL = { Dose: "Dosen", Flasche: "Flaschen", Glas: "Gläser", "Tüte": "Tüten", Netz: "Netze", Zehe: "Zehen", Scheibe: "Scheiben", Rolle: "Rollen", Prise: "Prisen" };
+const STOCK_PLURAL = { Dose: "Dosen", Flasche: "Flaschen", Glas: "Gläser", "Tüte": "Tüten", Netz: "Netze", Zehe: "Zehen", Scheibe: "Scheiben", Rolle: "Rollen", Prise: "Prisen", Portion: "Portionen" };
 // every unit word of QTY_RE (the backend's names for them: "Beutel" is a "Tüte")
 const STOCK_UNIT_WORDS = { g: "g", gramm: "g", kg: "kg", ml: "ml", l: "l", liter: "l", "stück": "", stk: "", st: "", pck: "Pck.", packung: "Pck.", packungen: "Pck.", pkg: "Pck.", dose: "Dose", dosen: "Dose", glas: "Glas", "gläser": "Glas", becher: "Becher", flasche: "Flasche", flaschen: "Flasche", bund: "Bund", beutel: "Tüte", "tüte": "Tüte", "tüten": "Tüte", netz: "Netz", zehe: "Zehe", zehen: "Zehe", scheibe: "Scheibe", scheiben: "Scheibe", rolle: "Rolle", rollen: "Rolle", el: "EL", tl: "TL", prise: "Prise", wl: "WL" };
 // words of a smaller weight / volume: [the dialog's unit, factor]
@@ -1257,7 +1257,7 @@ const STYLE = `
   .stockadd .sgst button:first-child { border-top: none; }
   .stockadd .sgst button:hover { background: var(--ep-accent-bg); }
   .stockadd .sgst .meta { margin-left: auto; white-space: nowrap; }
-  .stockadd .amt { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .stockadd .amt { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
   .sphoto { display: flex; flex-direction: column; gap: 12px; }
   .sphoto .prow { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-top: 1px solid var(--ep-divider); }
   .sphoto .prow:first-child { border-top: 0; }
@@ -3537,11 +3537,11 @@ class EssensplanerPanel extends HTMLElement {
         .join("");
     const body = `<div class="stockadd" style="display:flex;flex-direction:column;gap:12px">
       <div><label class="field">Was?<input class="sname" value="${esc(g?.name || "")}" placeholder="z. B. „Spätzle“ oder „2 Dosen Tomaten“" autocomplete="off" autocapitalize="sentences" enterkeyhint="done"></label>${g ? "" : '<div class="sgst" role="listbox"></div>'}</div>
-      <div class="amt">
+      <div class="amt"${g?.dish ? " hidden" : ""}>
         <label class="field">Menge je Packung<input class="spack" inputmode="decimal" value="${esc(numIn(pack))}" placeholder="${g ? (plain ? "keine" : "") : "z. B. 400"}" autocomplete="off"></label>
         <label class="field">Einheit<select class="sunit">${units.map((u) => `<option value="${esc(u)}" ${st.unit === u ? "selected" : ""}>${u ? esc(u) : "Stück"}</option>`).join("")}</select></label>
       </div>
-      <div class="stot hint" aria-live="polite"></div>
+      <div class="stot hint" aria-live="polite"${g?.dish ? " hidden" : ""}></div>
       <div class="lfield"><span class="lhead"></span><div class="lotgrid"></div><button type="button" class="btn small sadd"></button></div>
       <div class="lfield"><span>Wo liegt es?</span><div class="locs" role="group" aria-label="Wo liegt es?">${locChips()}</div></div>
       <label class="field"><span>Notiz (optional)</span><input class="snote" value="${esc(g?.note || "")}" maxlength="120" autocomplete="off"></label>

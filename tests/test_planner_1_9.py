@@ -207,7 +207,7 @@ async def test_doubles(manager: Any) -> None:
 
 async def test_preview_changes_nothing(hass: HomeAssistant, manager: Any) -> None:
     """Propose, reroll, choose, keep, clear: the plan stays empty and nothing is fired."""
-    _stock(manager, "Blattspinat", 300, "g", 2)
+    _stock(manager, "Blattspinat", 150, "g", 2)
     await hass.async_block_till_done()
     events: list[Any] = []
     hass.bus.async_listen(EVENT_UPDATED, events.append)
