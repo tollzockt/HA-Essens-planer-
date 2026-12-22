@@ -1112,9 +1112,10 @@ def parse_ai_plan(
     meals: list[str],
 ) -> dict[tuple[str, str], dict[str, str]]:
     """The AI's picks per slot (1.5.1), checked: a day of the request, one of its meals
-    (id or name), a candidate (id or name) that fits the meal, each recipe once.
-    {(date, meal): {id, reason}}."""
+    (id or name), a candidate (id or name) that fits the meal, each dish once (variants of
+    it, too). {(date, meal): {id, reason}}."""
     from .const import MEAL_LABELS
+    from .planner import family_id
 
     rows = answer.get("plan") if isinstance(answer, dict) else None
     if not isinstance(rows, list):
@@ -1138,12 +1139,12 @@ def parse_ai_plan(
             not first <= day <= last
             or meal is None
             or recipe is None
-            or recipe["id"] in used
+            or family_id(recipe) in used
             or (day, meal) in picks
             or not manager._fits_meal(recipe, meal)
         ):
             continue
-        used.add(recipe["id"])
+        used.add(family_id(recipe))
         reason = " ".join(str(row.get("reason") or row.get("grund") or "").split())
         picks[(day, meal)] = {"id": recipe["id"], "reason": reason[:REASON_MAX]}
     return picks
@@ -1223,6 +1224,9 @@ async def async_auto_plan(
     entries + reasons and cost], ai: None | {ok, code?, error?, notes?}}."""
     from homeassistant.exceptions import HomeAssistantError
 
+    from . import planner
+
+    planner.check_start(manager, start)
     meals = meals or [manager.default_meal]
     order: list[str] | None = None
     picks: dict[tuple[str, str], dict[str, str]] = {}
@@ -1240,8 +1244,6 @@ async def async_auto_plan(
             from .occasions import _ai_failure
 
             ai_result = _ai_failure(err)
-    from . import planner
-
     rng = random.Random()
     request = manager.plan_request(
         start,
@@ -1308,7 +1310,10 @@ def add_reasons(
 def _nearby(
     manager: EssensplanerManager, start: date, days: int, meals: list[str], overwrite: bool
 ) -> set[str]:
-    """Recipes planned around the days (not offered to the AI a second time)."""
+    """Recipes planned around the days and the variants of the same dishes (not offered to
+    the AI a second time)."""
+    from .planner import family_id
+
     nearby: set[str] = set()
     for offset in range(-6, max(1, days) + 6):
         day = start + timedelta(days=offset)
@@ -1316,4 +1321,6 @@ def _nearby(
             replaced = overwrite and 0 <= offset < max(1, days) and meal in meals
             if entry.get("recipe_id") and not replaced:
                 nearby.add(entry["recipe_id"])
+    families = {family_id(recipe) for rid in nearby if (recipe := manager.recipe(rid))}
+    nearby.update(r["id"] for r in manager.recipes.values() if family_id(r) in families)
     return nearby

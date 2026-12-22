@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 import copy
 from datetime import date, datetime, time, timedelta
 import difflib
@@ -53,7 +54,7 @@ from .const import (
     STRATEGY_CHEAP,
 )
 from .dates import WEEKDAY_NAMES
-from .economy import EconomyMixin, load_default_prices
+from .economy import EconomyMixin, load_default_prices, load_spent
 from .ingredients import (
     aggregate,
     category_rank,
@@ -235,6 +236,7 @@ ERROR_MESSAGES_DE = {
     "recipe_not_found": "Ich habe kein Rezept „{name}“ gefunden.",
     "proposal_gone": "Der Vorschlag ist nicht mehr da. Lass dir einen neuen machen.",
     "proposal_invalid": "Das passt nicht zu diesem Vorschlag.",
+    "date_too_far": "Der {date} ist zu weit weg. Planen geht höchstens ein Jahr im Voraus.",
     "recipe_exists": "Es gibt bereits ein Rezept „{name}“.",
     "name_required": "Bitte gib einen Namen an.",
     "invalid_date": "Ich habe das Datum „{date}“ nicht verstanden.",
@@ -525,6 +527,9 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         self._offer_name_cache: dict[tuple[str, str | None], list[dict[str, Any]]] = {}
         self._offer_day_cache: dict[Any, Any] = {}
         self._till_cache: dict[tuple[date, date], float] = {}
+        # 1.9.0: what was bought per calendar week (economy._note_spent()), stored in the
+        # main file
+        self.week_spent: dict[str, dict[str, dict[str, Any]]] = {}
         # 1.9.0: the previews of a week per user (only in memory, see proposals.py)
         self.proposals: dict[str, proposals.Proposal] = {}
         self._recipes_using_cache: dict[tuple[str, ...], list[str]] = {}
@@ -740,6 +745,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         self.shopping_stock = [
             dict(i) for i in (stocked if isinstance(stocked, list) else []) if isinstance(i, dict)
         ]
+        self.week_spent = load_spent(data.get("week_spent"))
         pruned_occasions = prune_occasions(self)
         self._load_store_data(data)
         await self.catalog.async_load()
@@ -770,6 +776,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         # offers of sources switched off, ended offers and products nobody needs any more
         drop_disabled_products(self)
         prune_products(self)
+        self._note_spent()  # ticked off before 1.9.0
 
     async def async_save_now(self) -> None:
         """Write data to disk immediately."""
@@ -810,6 +817,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             "inventory": self.inventory,
             "stock_rules": self.stock_rules,
             "shopping_stock": self.shopping_stock,
+            "week_spent": self.week_spent,
             **self._store_data(),
         }
 
@@ -834,8 +842,9 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
     def _changed(self, change: str) -> None:
         if self.unloaded:
             return  # a refresh finished after a reload: never overwrite the new data
-        if change != "shopping":
-            self._till_cache = {}  # what a week costs at the till (1.9.0)
+        self._till_cache = {}  # what a week costs at the till (1.9.0)
+        if change in ("shopping", "inventory"):
+            self._note_spent()
         if change.startswith("recipe"):
             self._recipes_using_cache = {}  # which recipes use an offer
         if change in ("plan", "recipe_updated", "recipe_deleted"):
@@ -1921,7 +1930,8 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
     def entry_cost(self, day: date, meal: str, entry: dict[str, Any]) -> dict[str, Any] | None:
         """Estimated cost of a plan entry {total, savings, on_offer (ingredients),
         leftover}: its recipe for the cooked servings (with its leftovers'), plus its
-        extras; leftovers cost nothing (1.5.1). None without any recipe."""
+        extras; leftovers cost nothing (1.5.1); items: the parts of recipe_cost(). None
+        without any recipe."""
         recipe = self.recipe(entry.get("recipe_id"))
         leftover = (
             leftovers.from_stock(entry) is not None
@@ -1943,6 +1953,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             "savings": round(sum(p["savings"] for p in parts), 2),
             "on_offer": [o["ingredient"] for p in parts for o in p["on_offer"]],
             "leftover": leftover,
+            "items": [item for p in parts for item in p["items"]],
         }
 
     def day_meals(self, day: date) -> list[dict[str, Any]]:
@@ -2398,13 +2409,15 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         drafts: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Store planned slots in one step (1.9.0): [{date, meal, recipe_id, servings,
-        leftover_of?}] or {date, meal, servings, from_stock: a row of cooked portions}; drafts: recipes of these rows that are not stored yet – they are
-        kept "auf Probe" when their meal is planned. Everything is checked again – the plan may have changed since it was
-        proposed: the slot is free (overwrite: its uncooked meal is replaced), not over and no
-        occasion, the recipe exists. A cooking day and its leftovers are stored together or
-        not at all. A row without a recipe on a day without cooking gets the leftovers of a
-        planned cooking day before when there are any. {saved: [entry views], skipped: [{date,
-        meal, title, reason: planned | over | occasion | gone | pair}]}."""
+        leftover_of?, own?}] or {date, meal, servings, from_stock: a row of cooked portions};
+        drafts: recipes of these rows that are not stored yet – they are kept "auf Probe" when
+        their meal is planned. Everything is checked again – the plan may have changed since
+        it was proposed: the slot is free (overwrite: its uncooked meal is replaced), not over
+        and no occasion, the recipe exists and still fits the profile (own: chosen by hand, it
+        stays). A cooking day and its leftovers are stored together or not at all. A row
+        without a recipe on a day without cooking gets the leftovers of a planned cooking day
+        before when there are any. {saved: [entry views], skipped: [{date, meal, title,
+        reason: planned | over | occasion | gone | excluded | pair}]}."""
         from .occasions import occasion_meals
 
         def problem_of(row: dict[str, Any]) -> str | None:
@@ -2417,11 +2430,17 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             if row["meal"] in occasion_meals(self, day):
                 return "occasion"
             if portion := row.get("from_stock"):
-                free = leftovers.free_portions(self, portion, day)[1]
-                return None if free + 1e-6 >= float(row.get("servings") or 1) else "gone"
-            if row["recipe_id"] not in new and self.recipe(row["recipe_id"]) is None:
+                stock, free = leftovers.free_portions(self, portion, day)
+                if stock is None or free + 1e-6 < float(row.get("servings") or 1):
+                    return "gone"
+                dish = self.recipe(stock["dish"]["recipe_id"])
+                # (cooked already: what it takes to cook it does not matter)
+                excluded = dish is not None and self.is_excluded(dish, devices=False)
+                return "excluded" if excluded else None
+            recipe = new.get(row["recipe_id"]) or self.recipe(row["recipe_id"])
+            if recipe is None:
                 return "gone"
-            return None
+            return "excluded" if not row.get("own") and self.is_excluded(recipe) else None
 
         new = {draft["id"]: draft for draft in drafts or []}
         wanted = [row for row in rows if row.get("recipe_id") or row.get("from_stock")]
@@ -2431,8 +2450,14 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
                 continue
             slot, source = (row["date"], row["meal"]), (link["date"], link["meal"])
             if source not in reasons:
-                present = self.plan.get(link["date"], {}).get(link["meal"])
-                if present is None or present.get("recipe_id") != row["recipe_id"]:
+                # leftovers of a meal that was planned before
+                day, meal = date.fromisoformat(link["date"]), link["meal"]
+                present = self.plan.get(link["date"], {}).get(meal)
+                if (
+                    present is None
+                    or present.get("recipe_id") != row["recipe_id"]
+                    or not self._leaves_rest(day, meal, present)
+                ):
                     reasons[slot] = reasons[slot] or "pair"
                 continue
             if reasons[source] and not reasons[slot]:
@@ -2484,8 +2509,10 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
                     "cooked": False,
                     "added": stamp,
                 }
-                if row.get("leftover_of"):
-                    entry["leftover_of"] = dict(row["leftover_of"])
+                if link := row.get("leftover_of"):
+                    entry["leftover_of"] = dict(link)
+                    cook = self.plan.get(link["date"], {}).get(link["meal"]) or {}
+                    entry["title"] = cook.get("title") or entry["title"]
             self.plan.setdefault(row["date"], {})[meal] = entry
             saved.append((day, meal, entry))
         if saved:
@@ -2499,28 +2526,18 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         self, day: date, meal: str, servings: int | None = None
     ) -> dict[str, Any] | None:
         """A plan entry with the leftovers of the same meal on one of the two days before
-        that is a cooking day (1.5.1, auto plan on a day without cooking): a meal (no ready
-        meal, no leftovers itself) that has no leftovers yet. None when there is none."""
+        that is a cooking day (1.5.1, auto plan on a day without cooking), see
+        _leaves_rest(). None when there is none."""
         for back in (1, 2):
             src_day = day - timedelta(days=back)
             if not self.cooks_on(src_day, meal):
                 continue
             source = self.plan.get(src_day.isoformat(), {}).get(meal)
-            if not source or not source.get("recipe_id"):
-                continue
-            recipe = self.recipe(source["recipe_id"])
-            if (
-                recipe is None
-                or isinstance(source.get("leftover_of"), dict)
-                or leftovers.from_stock(source) is not None
-                or recipe_kind(recipe) != KIND_MEAL
-                or is_ready_meal(recipe)
-                or self.leftovers_of(src_day, meal)
-            ):
+            if not source or not self._leaves_rest(src_day, meal, source):
                 continue
             return {
-                "recipe_id": recipe["id"],
-                "title": source.get("title") or recipe["name"],
+                "recipe_id": source["recipe_id"],
+                "title": source.get("title") or self.recipe(source["recipe_id"])["name"],
                 "servings": servings or source.get("servings") or self.default_servings,
                 "note": "",
                 "cooked": False,
@@ -2528,6 +2545,22 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
                 "leftover_of": {"date": src_day.isoformat(), "meal": meal},
             }
         return None
+
+    def _leaves_rest(self, day: date, meal: str, entry: dict[str, Any]) -> bool:
+        """Can a planned meal be cooked for another day, too: a meal (no ready meal, no
+        leftovers itself) that has no leftovers yet and is still to be cooked – what is left
+        of a cooked one is in the stock as portions (1.9.0)."""
+        recipe = self.recipe(entry.get("recipe_id"))
+        return (
+            recipe is not None
+            and not entry.get("cooked")
+            and not entry.get("not_cooked")
+            and not isinstance(entry.get("leftover_of"), dict)
+            and leftovers.from_stock(entry) is None
+            and recipe_kind(recipe) == KIND_MEAL
+            and not is_ready_meal(recipe)
+            and not self.leftovers_of(day, meal)
+        )
 
     def replan_meal(
         self,
@@ -2712,6 +2745,8 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
                 # so that the new list buys only what is still missing
                 for old in lost:
                     inventory.stock_now(self, old)
+                if save:
+                    self._note_spent()
                 kept, in_stock = self._subtract_stock(aggregated, start, previous, shares, needs)
             aggregated = kept
         self.shopping_stock = in_stock if replace else [*self.shopping_stock, *in_stock]
@@ -2751,7 +2786,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             "in_stock": in_stock,
         }
         if not save:
-            result["keys"] = {i["key"] for i in new_items}
+            result["list"] = new_items  # for week_till()
         if absorbed or separate:
             result["occasions"] = [
                 {"id": o["id"], "title": o["title"], "date": o["date"]} for o in absorbed
@@ -2774,26 +2809,38 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         is stored. overlay: {(ISO date, meal): plan entry | None (empty)} on top of the plan
         (the preview of a week); drafts: recipes of it that are not stored yet. The result
         of generate_shopping_list()."""
-        held = (self.plan, self.shopping, self.shopping_stock, self.inventory)
-        trials = self.trial_recipes
-        plan = {iso: dict(meals) for iso, meals in self.plan.items()}
+        held = (self.shopping, self.shopping_stock, self.inventory)
+        with self.plan_with(overlay, drafts):
+            try:
+                self.shopping = copy.deepcopy(self.shopping)
+                self.inventory = copy.deepcopy(self.inventory)
+                return self.generate_shopping_list(
+                    start, days, include_occasions=include_occasions, save=False
+                )
+            finally:
+                self.shopping, self.shopping_stock, self.inventory = held
+
+    @contextmanager
+    def plan_with(
+        self,
+        overlay: dict[tuple[str, str], dict[str, Any] | None] | None,
+        drafts: list[dict[str, Any]] | None = None,
+    ) -> Iterator[None]:
+        """The plan with the meals of a preview on top (see purchase()) while the block
+        runs – to look at, nothing of it is stored (1.9.0)."""
+        held, trials = self.plan, self.trial_recipes
+        self.plan = {iso: dict(meals) for iso, meals in held.items()}
         for (iso, meal), entry in (overlay or {}).items():
             if entry is None:
-                plan.get(iso, {}).pop(meal, None)
+                self.plan.get(iso, {}).pop(meal, None)
             else:
-                plan.setdefault(iso, {})[meal] = entry
+                self.plan.setdefault(iso, {})[meal] = entry
+        if drafts:
+            self.trial_recipes = {**trials, **{draft["id"]: draft for draft in drafts}}
         try:
-            self.plan = plan
-            if drafts:
-                self.trial_recipes = {**trials, **{draft["id"]: draft for draft in drafts}}
-            self.shopping = copy.deepcopy(self.shopping)
-            self.inventory = copy.deepcopy(self.inventory)
-            return self.generate_shopping_list(
-                start, days, include_occasions=include_occasions, save=False
-            )
+            yield
         finally:
-            self.plan, self.shopping, self.shopping_stock, self.inventory = held
-            self.trial_recipes = trials
+            self.plan, self.trial_recipes = held, trials
 
     def _with_ticked_off(
         self,
@@ -2905,6 +2952,8 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
                 shopping_item["stock_note"] = item["stock_note"]  # "300 g im Vorrat" (1.5.1)
             if status == "completed" and old and isinstance(old.get("stocked"), dict):
                 shopping_item["stocked"] = dict(old["stocked"])  # what it put into the stock
+                if old.get("spent"):
+                    shopping_item["spent"] = old["spent"]  # counted for its week (1.9.0)
             if status == "completed" and old and old.get("stock_skip"):
                 shopping_item["stock_skip"] = True  # left out of the review (1.8.0)
             # 1.5: the recipe's product, else the product picked for the item before
