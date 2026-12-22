@@ -351,6 +351,7 @@ CHOICE_LABELS_DE: dict[str, dict[str, str]] = {
         "products": "Artikel sortieren (Knopf + wöchentlich)",
         "recipes": "Rezepte sortieren (Knopf + wöchentlich)",
         "receipts": "Kassenzettel-Fotos",
+        "invent": "Rezepte erfinden (neue Gerichte und Varianten, erst auf Probe)",
     },
 }
 

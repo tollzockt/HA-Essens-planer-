@@ -17,7 +17,8 @@ Safety and size:
   ends with NO_TOOLS;
 - privacy: callers send only recipe ids/names/tags, ingredient keys, chain names (no
   branch labels, addresses or postcodes), offer products and prices, month/season, guest
-  counts and dietary exclusions – never notes, receipts or user names; the sorting of
+  counts and dietary exclusions – never notes, receipts or user names; inventing recipes
+  (1.9.0, ai_recipes.py) also the stock and opened packs; the sorting of
   articles (ai_sort.py) sends only product names, brands, packs and their aisle / kind /
   ingredient keys (no prices, no stores). Prompts and answers
   are never logged above debug level and never put into the diagnostics.
@@ -127,8 +128,8 @@ def ai_mode(entity_id: str | None) -> str | None:
 
 
 def ai_features(manager: EssensplanerManager) -> list[str]:
-    """The AI features switched on in the settings (default: all; 1.5.1 also the sorting of
-    articles and recipes)."""
+    """The AI features switched on in the settings (default: all but "invent"; 1.5.1 also
+    the sorting of articles and recipes)."""
     raw = manager.options.get(CONF_AI_FEATURES)
     chosen = raw if isinstance(raw, (list, tuple)) else DEFAULT_AI_FEATURES
     return [f for f in AI_FEATURES if f in chosen]
@@ -504,12 +505,14 @@ async def async_ai_json(
     payload: Any,
     timeout: float = AI_TIMEOUT,
     limit: int = PAYLOAD_MAX,
+    fresh: bool = False,
 ) -> Any:
     """Ask the AI entity of a feature and return its JSON answer (dict or list).
 
     instructions: the German task (what to return); payload: the data (see the privacy
     rules in the module docstring), sent as compact JSON of at most limit characters
-    (default PAYLOAD_MAX; 1.5.1: the menus of occasions and the auto plan send more).
+    (default PAYLOAD_MAX; 1.5.1: the menus of occasions and the auto plan send more);
+    fresh: never an answer of the last minutes (1.9.0: "again" means another idea).
     Errors (ServiceValidationError with a German message): ai_feature_off, ai_not_configured,
     ai_unavailable, ai_busy, ai_failed (error answer, exception, timeout), ai_invalid (no
     JSON). The caller validates the answer against its own data."""
@@ -526,7 +529,7 @@ async def async_ai_json(
     ).hexdigest()
     state = _state(manager)
     hit, value = _cache_get(state, key)
-    if hit:
+    if hit and not fresh:
         return value
     if state.inflight is not None and state.inflight[0] == key:
         future = state.inflight[1]

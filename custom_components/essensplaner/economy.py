@@ -580,7 +580,7 @@ class EconomyMixin:
         for offset in (-2, -1, 1, 2):
             other = (day + timedelta(days=offset)).isoformat()
             for entry in self.plan.get(other, {}).values():
-                recipe = self.recipes.get(entry.get("recipe_id") or "")
+                recipe = self.recipe(entry.get("recipe_id"))
                 if recipe:
                     found.append((abs(offset), self._variety_signature(recipe)))
             if extra and other in extra:
@@ -910,14 +910,14 @@ class EconomyMixin:
         today = self.today()
         for offset in range(14):
             for entry in self.plan.get((today + timedelta(days=offset)).isoformat(), {}).values():
-                recipe = self.recipes.get(entry.get("recipe_id") or "")
+                recipe = self.recipe(entry.get("recipe_id"))
                 for ingredient in (recipe or {}).get("ingredients", []):
                     add(ingredient.get("name", ""), 5, drinks=True)
                 for drink in entry.get("drinks") or []:
                     if isinstance(drink, dict) and drink.get("title"):
                         add(str(drink["title"]), 5, drinks=True)
                 for extra in entry.get("extras") or []:  # 1.5.1
-                    part = self.recipes.get(extra.get("recipe_id") or "") or {}
+                    part = self.recipe(extra.get("recipe_id")) or {}
                     for ingredient in part.get("ingredients", []):
                         add(ingredient.get("name", ""), 5, drinks=True)
         for occasion in occasions_between(self, today, today + timedelta(days=13)):

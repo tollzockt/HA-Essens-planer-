@@ -1446,7 +1446,7 @@ def build_problem(
         for meal, entry in manager.plan.get(iso, {}).items():
             if (iso, meal) in replaced or entry.get("not_cooked"):
                 continue
-            recipe = manager.recipes.get(entry.get("recipe_id") or "")
+            recipe = manager.recipe(entry.get("recipe_id"))
             number = (day - start).days
             if recipe is not None:
                 if number < -REPEAT_DAYS:
@@ -1490,7 +1490,7 @@ def build_problem(
     drafts = {r["id"]: r for r in request.drafts}
     chosen_by_hand: set[str] = set()
     for rid in wanted - set(recipes):
-        recipe = drafts.get(rid) or manager.recipes.get(rid)
+        recipe = drafts.get(rid) or manager.recipe(rid)
         if recipe is not None:
             recipes[rid] = recipe
             chosen_by_hand.add(rid)

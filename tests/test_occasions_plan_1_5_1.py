@@ -717,7 +717,7 @@ def test_panel_uses_the_new_calls() -> None:
         / "essensplaner-panel.js"
     ).read_text(encoding="utf-8")
     for needle in (
-        '"replan_meal"',
+        '"plan_draft"',  # 1.9.0: the preview of a week instead of "replan_meal"
         "🔄",
         "Neu vorschlagen",
         "✏️",

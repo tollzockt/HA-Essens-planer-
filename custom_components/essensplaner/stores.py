@@ -3570,6 +3570,7 @@ class StoresMixin:
             self._invalidate_prices()
         from .products import prune_products  # the product database (1.5)
 
+        self.prune_trials()  # recipes on trial nobody cooked (1.9.0, trials.py)
         prune_products(self)
         if removed or expired or started:
             self._after_price_change("offers")

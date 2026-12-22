@@ -141,7 +141,7 @@ class NextMealSensor(EssensplanerEntity, SensorEntity):
         if not upcoming:
             return {}
         attrs = dict(upcoming)
-        recipe = self.manager.recipes.get(upcoming.get("recipe_id") or "")
+        recipe = self.manager.recipe(upcoming.get("recipe_id"))
         if recipe:
             # 1.5.1: what is cooked (with the leftovers for another day)
             servings = upcoming.get("cook_servings") or upcoming.get("servings")
@@ -173,7 +173,7 @@ class NextOccasionSensor(EssensplanerEntity, SensorEntity):
         """Image of its main dish."""
         occasion = next_occasion(self.manager)
         for item in (occasion or {}).get("items") or []:
-            recipe = self.manager.recipes.get(item.get("recipe_id") or "")
+            recipe = self.manager.recipe(item.get("recipe_id"))
             if recipe and recipe.get("image") and item.get("course") == "main":
                 return str(recipe["image"])
         return None

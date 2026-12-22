@@ -70,7 +70,7 @@ class MealPlanCalendar(EssensplanerEntity, CalendarEntity):
             description_parts.append(f"ca. {view['total_time']} Minuten")
         if view.get("note"):
             description_parts.append(view["note"])
-        recipe = self.manager.recipes.get(view.get("recipe_id") or "")
+        recipe = self.manager.recipe(view.get("recipe_id"))
         if leftover := view.get("leftover_of"):
             # 1.5.1: cooked on another day
             description_parts.append(

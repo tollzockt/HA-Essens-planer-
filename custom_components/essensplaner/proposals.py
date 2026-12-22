@@ -451,17 +451,19 @@ async def _async_ask_ai(
         kept[slot] = Pick(rid, ai=(picks.get(slot) or {}).get("reason") or "")
 
 
+def _invented(recipe: dict[str, Any]) -> bool:
+    """Is it a dish the AI made up?"""
+    return (recipe.get("trial") or {}).get("origin") == "ai"
+
+
 def _variants(manager: EssensplanerManager, proposal: Proposal, kept: dict[SlotKey, Pick]) -> None:
     """Known dishes with something that has to go instead of their own ("Bami Goreng mit
     Paprika statt Lauch"): more candidates for the planner."""
-    try:
-        from .variants import propose
-    except ImportError:  # MERGE
-        return
+    from .variants import propose
 
     used = {pick.recipe_id for pick in kept.values()}
     proposal.drafts = {
-        rid: draft for rid, draft in proposal.drafts.items() if rid in used or draft.get("ai")
+        rid: draft for rid, draft in proposal.drafts.items() if rid in used or _invented(draft)
     }
     if proposal.options["discover"] == planner.DISCOVER_FAMILIAR or proposal.options["tag"]:
         return
@@ -825,7 +827,7 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
                     servings=entry["servings"],
                     locked=pick.locked,
                     trial=bool(recipe.get("trial")),
-                    invented=bool(recipe.get("ai")),
+                    invented=_invented(recipe),
                     leftover_of=None,
                     cooks_for=cooks_for.get(key, []),
                     extra=number.extra if number else None,

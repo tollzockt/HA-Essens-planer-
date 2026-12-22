@@ -122,6 +122,7 @@ from .quantity import (
     user_count,
 )
 from .stores import REMATCH_CHANGES, StoresMixin
+from .trials import TrialsMixin, load as load_trials
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -407,6 +408,7 @@ ERROR_MESSAGES_DE = {
     "ai_invalid": (
         "Die KI {entity} hat keine verwertbare Antwort (JSON) geliefert – bitte erneut versuchen."
     ),
+    "ai_recipe_unfit": "Das Rezept der KI passt nicht ({reason}) – bitte noch einmal versuchen.",
     # the stock (1.5.1, inventory.py)
     "inventory_item_not_found": "„{name}“ ist nicht im Vorrat.",
     "inventory_scan_no_ai": (
@@ -480,7 +482,7 @@ def _to_int(value: Any, minimum: int | None = None) -> int | None:
     return number
 
 
-class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
+class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin):
     """Holds recipes, the meal plan, the shopping list, prices and offers."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -491,6 +493,8 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             hass, STORAGE_VERSION, f"{STORAGE_KEY}.{entry.entry_id}"
         )
         self.recipes: dict[str, dict[str, Any]] = {}
+        # recipes on trial (1.9.0, trials.py), apart from the book; lookups by id: recipe()
+        self.trial_recipes: dict[str, dict[str, Any]] = {}
         self.plan: dict[str, dict[str, dict[str, Any]]] = {}
         self.shopping: list[dict[str, Any]] = []
         self._listeners: list[Callable[[], None]] = []
@@ -508,7 +512,6 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         self._till_cache: dict[tuple[date, date], float] = {}
         # 1.9.0: the previews of a week per user (only in memory, see proposals.py)
         self.proposals: dict[str, proposals.Proposal] = {}
-        self.trial_recipes: dict[str, dict[str, Any]] = {}  # MERGE
         self._recipes_using_cache: dict[tuple[str, ...], list[str]] = {}
         # set when the config entry is unloaded: late results of long refreshes are dropped
         # instead of overwriting the data of the new manager (options change = reload)
@@ -689,6 +692,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         if data is None:
             data = {"recipes": {}, "plan": {}, "shopping": [], "starter_names": []}
         self.recipes = data.get("recipes", {})
+        self.trial_recipes = load_trials(data.get("trial_recipes"), self.recipes, self.today())
         from .people import async_setup_people, load_people
 
         self.people = load_people(data.get("people"))
@@ -779,6 +783,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             "starter_names": self.starter_names,
             "people": self.people,
             "recipes": self.recipes,
+            "trial_recipes": self.trial_recipes,
             "plan": self.plan,
             "shopping": self.shopping,
             "prices": self.prices_user,
@@ -1025,16 +1030,18 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
                 return recipe
         return None
 
-    def find_recipe(self, query: str | None) -> dict[str, Any] | None:
-        """Find the best matching recipe for a (spoken) name."""
+    def _match_recipe_name(
+        self, query: str | None, recipes: dict[str, dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        """The best matching of these recipes for a (spoken) name – see find_recipe()."""
         if not query:
             return None
-        if query in self.recipes:
-            return self.recipes[query]
+        if query in recipes:
+            return recipes[query]
         key = fold(query)
         if not key:
             return None
-        by_key = {fold(r["name"]): r for r in self.recipes.values()}
+        by_key = {fold(r["name"]): r for r in recipes.values()}
         if key in by_key:
             return by_key[key]
         contains = [r for k, r in by_key.items() if key in k]
@@ -1074,12 +1081,13 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         return best[1]
 
     def resolve_recipe(
-        self, recipe_id: str | None = None, name: str | None = None
+        self, recipe_id: str | None = None, name: str | None = None, trials: bool = True
     ) -> dict[str, Any]:
-        """Return a recipe by id or name or raise."""
-        if recipe_id and recipe_id in self.recipes:
-            return self.recipes[recipe_id]
-        if recipe := self.find_recipe(name or recipe_id):
+        """Return a recipe by id or name or raise (trials False: only of the book)."""
+        known = self.recipe(recipe_id) if trials else self.recipes.get(recipe_id or "")
+        if known is not None:
+            return known
+        if recipe := self.find_recipe(name or recipe_id, trials):
             return recipe
         raise _error("recipe_not_found", name=name or recipe_id or "")
 
@@ -1175,7 +1183,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             entry.pop("auto_cooked", None)
             entry.pop("not_cooked", None)
             if recipe is None and entry.get("recipe_id"):
-                recipe = self.recipes.get(entry["recipe_id"])
+                recipe = self.recipe(entry["recipe_id"])
             assert slot is not None
             if (source := self.leftover_source(day, slot, entry)) is not None:
                 # leftovers (1.5.1): the cooking day counts (once), the leftovers never
@@ -1220,7 +1228,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             else:
                 stock = "unknown"
         counted = entry.get("counted")
-        recipe = self.recipes.get(entry.get("recipe_id") or "")
+        recipe = self.recipe(entry.get("recipe_id"))
         if recipe is not None and isinstance(counted, dict):
             recipe["cooked_count"] = max(0, int(recipe.get("cooked_count") or 0) - 1)
             if recipe.get("last_cooked") == counted.get("day"):
@@ -1270,7 +1278,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             if not start <= key < today.isoformat():
                 continue
             for slot, entry in self.plan[key].items():
-                recipe = self.recipes.get(entry.get("recipe_id") or "")
+                recipe = self.recipe(entry.get("recipe_id"))
                 if recipe is None or entry.get("cooked") or entry.get("not_cooked"):
                     continue
                 entry["cooked"] = True
@@ -1412,10 +1420,10 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
                 continue
             recipe = None
             if isinstance(raw.get("recipe_id"), str):
-                recipe = self.recipes.get(raw["recipe_id"].strip())
+                recipe = self.recipe(raw["recipe_id"].strip())
             name = raw.get("recipe")
             if recipe is None and isinstance(name, str) and name.strip():
-                recipe = self.recipes.get(name.strip()) or self.find_recipe(strip_article(name))
+                recipe = self.recipe(name.strip()) or self.find_recipe(strip_article(name))
             title = (
                 recipe["name"] if recipe else " ".join(str(raw.get("title") or name or "").split())
             )
@@ -1753,7 +1761,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         (Lasagne)" ("leftover_of": {date, meal, weekday, meal_label}); a cooking meal lists
         its "leftovers" [{date, meal, weekday, servings}] and its "cook_servings"; "extras"
         are the components with the meal [{title, recipe_id, servings, kind}]."""
-        recipe = self.recipes.get(entry.get("recipe_id") or "")
+        recipe = self.recipe(entry.get("recipe_id"))
         meal_time = self.meal_time(meal)
         dish = entry.get("title") or (recipe["name"] if recipe else "")
         view: dict[str, Any] = {
@@ -1805,7 +1813,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         return view
 
     def _extra_view(self, extra: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
-        recipe = self.recipes.get(extra.get("recipe_id") or "")
+        recipe = self.recipe(extra.get("recipe_id"))
         return {
             "title": recipe["name"] if recipe else extra.get("title") or "",
             "recipe_id": recipe["id"] if recipe else None,
@@ -1823,7 +1831,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         found: list[tuple[dict[str, Any], str]] = []
         without: list[str] = []
         counted = 0
-        recipe = self.recipes.get(entry.get("recipe_id") or "")
+        recipe = self.recipe(entry.get("recipe_id"))
         if self.leftover_source(day, meal, entry) is not None:
             pass  # bought and cooked on the cooking day
         elif recipe is None:
@@ -1834,7 +1842,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             servings = self.cook_servings(day, meal, entry, recipe.get("servings"))
             found.extend(self._scaled_ingredients(recipe, servings))
         for extra in entry.get("extras") or []:
-            extra_recipe = self.recipes.get(extra.get("recipe_id") or "")
+            extra_recipe = self.recipe(extra.get("recipe_id"))
             if extra_recipe is None:
                 if extra.get("title"):
                     without.append(extra["title"])
@@ -1858,14 +1866,14 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         """Estimated cost of a plan entry {total, savings, on_offer (ingredients),
         leftover}: its recipe for the cooked servings (with its leftovers'), plus its
         extras; leftovers cost nothing (1.5.1). None without any recipe."""
-        recipe = self.recipes.get(entry.get("recipe_id") or "")
+        recipe = self.recipe(entry.get("recipe_id"))
         leftover = self.leftover_source(day, meal, entry) is not None
         parts: list[dict[str, Any]] = []
         if recipe is not None and not leftover:
             servings = self.cook_servings(day, meal, entry, recipe.get("servings"))
             parts.append(self.recipe_cost(recipe, servings, day))
         for extra in entry.get("extras") or []:
-            extra_recipe = self.recipes.get(extra.get("recipe_id") or "")
+            extra_recipe = self.recipe(extra.get("recipe_id"))
             if extra_recipe is not None:
                 servings = extra.get("servings") or entry.get("servings")
                 parts.append(self.recipe_cost(extra_recipe, servings, day))
@@ -2249,14 +2257,14 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
                 ):
                     continue
                 taken.add(entry["recipe_id"])
-                recipe = self.recipes.get(entry["recipe_id"])
+                recipe = self.recipe(entry["recipe_id"])
                 if recipe is not None and is_meat(recipe) and "leftover_of" not in entry:
                     monday = day - timedelta(days=day.weekday())
                     meat[monday] = meat.get(monday, 0) + 1
         before: list[dict[str, Any]] = [
             recipe
             for entry in self.plan.get((start - timedelta(days=1)).isoformat(), {}).values()
-            if (recipe := self.recipes.get(entry.get("recipe_id") or "")) is not None
+            if (recipe := self.recipe(entry.get("recipe_id"))) is not None
         ]
         for offset in range(days):
             day = start + timedelta(days=offset)
@@ -2267,13 +2275,13 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             today: list[dict[str, Any]] = []
             for meal in meals:
                 if meal in existing and not overwrite:
-                    if recipe := self.recipes.get(existing[meal].get("recipe_id") or ""):
+                    if recipe := self.recipe(existing[meal].get("recipe_id")):
                         today.append(recipe)
                     continue
                 if meal in covered or self.meal_over(day, meal) or not self.cooks_on(day, meal):
                     continue
                 full = flexi and meat.get(monday, 0) >= FLEXI_MEAT_PER_WEEK
-                recipe = self.recipes.get((picks or {}).get((iso, meal)) or "")
+                recipe = self.recipe((picks or {}).get((iso, meal)))
                 if (
                     recipe is None
                     or recipe["id"] in taken
@@ -2283,7 +2291,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
                     or not self.fits_time(recipe, day, meal)
                 ):
                     skip = taken | (
-                        {rid for rid in order or () if is_meat(self.recipes.get(rid) or {})}
+                        {rid for rid in order or () if is_meat(self.recipe(rid) or {})}
                         if full
                         else set()
                     )
@@ -2428,7 +2436,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             source = self.plan.get(src_day.isoformat(), {}).get(meal)
             if not source or not source.get("recipe_id"):
                 continue
-            recipe = self.recipes.get(source["recipe_id"])
+            recipe = self.recipe(source["recipe_id"])
             if (
                 recipe is None
                 or isinstance(source.get("leftover_of"), dict)
@@ -2528,7 +2536,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             recipe
             for rid in order
             if rid not in taken
-            and (recipe := self.recipes.get(rid)) is not None
+            and (recipe := self.recipe(rid)) is not None
             and self._fits_meal(recipe, meal)
             and not self.is_excluded(recipe)
             and self.fits_time(recipe, day, meal)
@@ -2670,9 +2678,6 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
                 {"id": o["id"], "title": o["title"], "date": o["date"]} for o in separate
             ]
         return result
-
-    def recipe(self, recipe_id):  # MERGE
-        return self.recipes.get(recipe_id or "") or self.trial_recipes.get(recipe_id or "")
 
     def purchase(
         self,
@@ -3839,6 +3844,10 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
 
         return {
             "recipes": sorted(self.recipes.values(), key=lambda r: fold(r["name"])),
+            # 1.9.0: recipes on trial (planned ones need them, no list shows them) and the
+            # eaten ones to ask about ("Ins Rezeptbuch? 👍 / 👎")
+            "trial_recipes": sorted(self.trial_recipes.values(), key=lambda r: fold(r["name"])),
+            "trial_questions": self.trial_questions(),
             "plan": self.plan,
             # 1.5.1: every item with its quantity ("qty": 2 × Spaghetti 500 g)
             "shopping": [self.shopping_view(i) for i in self.shopping],
@@ -3880,7 +3889,8 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             "store_preference_branches": dict(self.store_preference_branches),
             "offers": self.offers_view("all", limit=300),
             "recipe_costs": {
-                rid: self.recipe_cost(recipe)["per_serving"] for rid, recipe in self.recipes.items()
+                rid: self.recipe_cost(recipe)["per_serving"]
+                for rid, recipe in {**self.trial_recipes, **self.recipes}.items()
             },
             # the product database (1.5): counts only, the products come page by page
             # (websocket essensplaner/products)

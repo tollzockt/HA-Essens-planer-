@@ -1028,7 +1028,7 @@ def ai_payload(
             if entry.get("title"):
                 # 1.9.0: only names of recipes – a text of one's own may name somebody
                 # ("Essen bei Oma")
-                own = manager.recipes.get(entry.get("recipe_id") or "") is None
+                own = manager.recipe(entry.get("recipe_id")) is None
                 planned.append(
                     {
                         "date": day.isoformat(),
@@ -1276,7 +1276,7 @@ def add_reasons(
     """Why a planned entry (favourite, season, offers) and its cost (1.5.1: the auto plan's
     rows show it and the week's total)."""
     day = date.fromisoformat(entry["date"])
-    recipe = manager.recipes.get(entry.get("recipe_id") or "")
+    recipe = manager.recipe(entry.get("recipe_id"))
     entry["reasons"] = []
     if isinstance(entry.get("leftover_of"), dict):
         # 1.5.1: a day without cooking gets the leftovers of the cooking day before

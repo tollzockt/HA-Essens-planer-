@@ -280,7 +280,9 @@ async def test_no_names_for_the_ai(
     from custom_components.essensplaner.profile import Person
 
     table = (
-        Person(id="p1", name="Alexandra", dislikes=("Rosenkohl",), cuisines=frozenset({"asiatisch"})),
+        Person(
+            id="p1", name="Alexandra", dislikes=("Rosenkohl",), cuisines=frozenset({"asiatisch"})
+        ),
         Person(id="p2", name="Samuel", favorites=("Pizza",)),
     )
     profile = dataclasses.replace(manager.profile, people=table)
@@ -292,7 +294,7 @@ async def test_no_names_for_the_ai(
         _hass: Any, _manager: Any, feature: str, _task: str, _text: str, data: Any, **_kw: Any
     ) -> Any:
         asked.append(f"{feature}: {json.dumps(data, ensure_ascii=False)}")
-        found = data["candidates"]
+        found = data.get("candidates")
         return {"order": [found[0]["id"]]} if isinstance(found, list) else {"courses": {}}
 
     monkeypatch.setattr(ai, "async_ai_json", _answer)
