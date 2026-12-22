@@ -1779,15 +1779,20 @@ def search_hits(
 
 
 def product_entry(
-    product: dict[str, Any], day: date, branch_id: str | None = None
+    product: dict[str, Any], day: date, branch_id: str | None = None, offers: bool = True
 ) -> PriceEntry | None:
     """The price of a product on a day: its valid offer (for the branch, if the offer
     names branches), else its fresh regular price (≤ REGULAR_STALE_DAYS old), else None.
-    Without a known pack size there is no price per amount (None)."""
+    Without a known pack size there is no price per amount (None). offers False (1.9.0):
+    only the regular price (EconomyMixin.item_buy_day())."""
     iso = day.isoformat()
     offer = product.get("offer")
-    use_offer = _offer_now(offer, iso) and (
-        not branch_id or not (offer or {}).get("branch_ids") or branch_id in offer["branch_ids"]
+    use_offer = (
+        offers
+        and _offer_now(offer, iso)
+        and (
+            not branch_id or not (offer or {}).get("branch_ids") or branch_id in offer["branch_ids"]
+        )
     )
     regular = product.get("regular")
     if use_offer:
@@ -1865,6 +1870,7 @@ def best_for(
     branch_id: str | None = None,
     category: str | None = None,
     as_packs: bool = True,
+    offers: bool = True,
 ) -> dict[str, Any] | None:
     """The cheapest product of a chain for an ingredient: only products of the key's
     product itself (names_key_product), priced on the day; cheapest for the needed amount
@@ -1884,11 +1890,11 @@ def best_for(
         ]
     scored: list[tuple[tuple[Any, ...], float | None, dict[str, Any]]] = []
     for product in candidates:
-        entry_key = ("entry", product["id"], branch_id)
+        entry_key = ("entry", product["id"], branch_id, offers)
         if entry_key in memo:
             entry = memo[entry_key]
         else:
-            entry = memo[entry_key] = product_entry(product, day, branch_id)
+            entry = memo[entry_key] = product_entry(product, day, branch_id, offers)
         if entry is None:
             continue
         aisle = category or product.get("category")
@@ -1946,6 +1952,7 @@ def choose_for_item(
     retailer: str | None,
     branch_id: str | None = None,
     day: date | None = None,
+    offers: bool = True,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """(product, reason) for a shopping item at a chain: the recipe's product (manual) →
     the ⭐ favourite → a pick (picked ≥ 2× or within PICK_RECENT_DAYS days; picked |
@@ -1978,6 +1985,7 @@ def choose_for_item(
         branch_id,
         item.get("category"),
         item.get("source") != "plan",
+        offers,
     )
     if best is None:
         return None, None

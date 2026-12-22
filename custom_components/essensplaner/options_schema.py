@@ -50,6 +50,7 @@ from .const import (
     CONF_REGISTER_INTENTS,
     CONF_REWE_ONLINE,
     CONF_SEASON_AWARE,
+    CONF_SHOPPING_DAYS,
     CONF_SHOW_PANEL,
     CONF_SPLIT_MIN_PERCENT,
     CONF_SPLIT_MIN_SAVING,
@@ -226,6 +227,7 @@ FIELDS: tuple[Field, ...] = (
         empty_ok=True,
     ),
     Field(CONF_COOK_DAYS, SECTION_PROFILE, MULTI, list(DEFAULT_COOK_DAYS), choices=tuple(WEEKDAYS)),
+    Field(CONF_SHOPPING_DAYS, SECTION_PROFILE, MULTI, [], choices=tuple(WEEKDAYS), empty_ok=True),
     Field(CONF_WEEKDAY_TIME, SECTION_PROFILE, INT, 0, *TIME_RANGE, 5),
     Field(CONF_WEEKEND_TIME, SECTION_PROFILE, INT, 0, *TIME_RANGE, 5),
     # Allgemein

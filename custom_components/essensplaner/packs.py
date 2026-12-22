@@ -27,7 +27,16 @@ from typing import TYPE_CHECKING, Any
 from .const import CONF_WHOLE_PACKS, DEFAULT_WHOLE_PACKS
 from .dates import WEEKDAY_NAMES
 from .ingredients import fold, guess_category, ingredient_key, is_pantry_item
-from .pricing import convert, pack_text, to_pricing_base
+from .pricing import (
+    LOOSE_CATEGORY,
+    convert,
+    loose_produce,
+    offer_pack,
+    pack_fit,
+    pack_text,
+    to_pricing_base,
+)
+from .quantity import natural_count, user_count
 
 if TYPE_CHECKING:
     from .manager import EssensplanerManager
@@ -383,6 +392,43 @@ def pack_of(
         found = found or usual
     memo[("pack", key)] = found
     return found
+
+
+# sold by weight at the counter or loose: a price "je 1 kg" there is no pack
+_WEIGHED = frozenset({LOOSE_CATEGORY, "Fleisch & Fisch", "Käse & Aufschnitt"})
+
+
+def real_pack_of(
+    manager: EssensplanerManager, item: dict[str, Any]
+) -> tuple[tuple[float, str], int] | None:
+    """((amount, unit) in g / ml / Stück, how many) – the packs a shopping item of the plan
+    without a product is bought in (1.9.0), only when their size is real: the pack of the
+    offer it is priced with, else of a real price (typed in, a receipt, an online price) at
+    its store. None for an estimate, a price per kilo ("je 1 kg" of mince or apples), loose
+    produce and a count set by hand ("2 × 500 g Hackfleisch" is two times that amount)."""
+    if item.get("source") != "plan" or user_count(item) is not None:
+        return None
+    name = manager._item_name(item)
+    key = str(item.get("key") or ingredient_key(name))
+    category = item.get("category") or guess_category(name)
+    offer_id = (item.get("offer") or {}).get("id")
+    if offer_id:
+        offer = next((o for o in manager.offers if o.get("id") == offer_id), None)
+        entry = manager.offer_entry(offer, name) if offer and offer_pack(offer) else None
+    else:
+        entry = manager.regular_book(item.get("retailer")).lookup(name)
+        if entry is not None and not entry.real:
+            entry = None
+    pack = _base_pack(entry.amount, entry.unit) if entry is not None else None
+    if entry is None or pack is None or pack == (1.0, "Stück"):
+        return None
+    if pack == (1000.0, "g") and category in _WEIGHED:
+        return None
+    count = natural_count(item, pack)
+    amounts = item.get("amounts") if isinstance(item.get("amounts"), dict) else {}
+    if loose_produce(category, pack_fit(amounts, key, entry, count, category)):
+        return None
+    return pack, count
 
 
 @dataclass

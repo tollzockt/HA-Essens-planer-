@@ -515,7 +515,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         self._offer_index = None
         self._cost_cache: dict[tuple, dict[str, Any]] = {}
         self._offer_name_cache: dict[tuple[str, str | None], list[dict[str, Any]]] = {}
-        self._offer_day_cache: dict[date, Any] = {}
+        self._offer_day_cache: dict[Any, Any] = {}
         self._recipes_using_cache: dict[tuple[str, ...], list[str]] = {}
         # set when the config entry is unloaded: late results of long refreshes are dropped
         # instead of overwriting the data of the new manager (options change = reload)
@@ -2476,7 +2476,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         """
         if occasion_id:
             return self._occasion_shopping_list(occasion_id, replace)
-        from .occasions import occasion_entries, occasions_between
+        from .occasions import occasion_date, occasion_entries, occasions_between
 
         entries: list[tuple[dict[str, Any], str]] = []
         # 1.9.0: the needs per cooking day (what is in stock is good until a date), and
@@ -2499,6 +2499,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         absorbed: list[dict[str, Any]] = []
         separate: list[dict[str, Any]] = []
         shares: dict[str, dict[str, dict[str, float]]] = {}
+        first_day: dict[str, set[date]] = {}  # 1.9.0: when an item is cooked
         if include_occasions:
             end = start + timedelta(days=max(1, days) - 1)
             for occasion in occasions_between(self, start, end):
@@ -2513,6 +2514,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
                 meal_count += dishes
                 for share in aggregate(found, self.pantry):
                     shares.setdefault(share["key"], {})[occasion["id"]] = dict(share["amounts"])
+                    first_day.setdefault(share["key"], set()).add(occasion_date(occasion))
 
         aggregated = aggregate(entries, self.pantry)
         weekly = [
@@ -2540,6 +2542,13 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
                 kept, in_stock = self._subtract_stock(aggregated, start, previous, shares, needs)
             aggregated = kept
         self.shopping_stock = in_stock if replace else [*self.shopping_stock, *in_stock]
+        if self.shopping_days:
+            # 1.9.0: each item is bought on the shopping day before its first cooking day
+            for day, found in needs:
+                for need in found:
+                    first_day.setdefault(need["key"], set()).add(day)
+            for item in aggregated:
+                item["cook_day"] = min(first_day.get(item["key"]) or {start}).isoformat()
         self.price_shopping_items(aggregated, start)
         if replace:
             absorbed_ids = {o["id"] for o in absorbed}
@@ -2692,6 +2701,8 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
             product_id = item.get("product_id") or (old or {}).get("product_id")
             if product_id:
                 shopping_item["product_id"] = product_id
+            if item.get("cook_day"):
+                shopping_item["cook_day"] = item["cook_day"]  # its shopping day (1.9.0)
             if extra:
                 shopping_item.update(extra)
             if shares and (share := shares.get(item["key"])):
@@ -2801,7 +2812,7 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         own_pack = bool(pack and pack[0])
         if not pack or not pack[0]:
             pack = None
-            for entry in self.best_price(name, day):
+            for entry in self.best_price(name, self.item_cook_day(item, day)):
                 if entry is None or (cost := package_cost(amounts, key, entry, category)) is None:
                     continue
                 pack, spice = to_pricing_base(entry.amount, entry.unit), entry.spice
@@ -2860,6 +2871,9 @@ class EssensplanerManager(ArticlesMixin, StoresMixin, EconomyMixin):
         day = occasion_date(occasion)
         entries, without, dishes = occasion_entries(self, occasion)
         aggregated = aggregate(entries, self.pantry)
+        if self.shopping_days:
+            for item in aggregated:
+                item["cook_day"] = day.isoformat()
         self.price_shopping_items(aggregated, day)
         own = [i for i in self.shopping if i.get("occasion_id") == occasion["id"]]
         previous = {i.get("key"): i for i in own}

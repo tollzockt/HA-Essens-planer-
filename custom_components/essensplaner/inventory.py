@@ -65,7 +65,7 @@ from .ingredients import (
     singularize,
     to_base,
 )
-from .packs import FRESH, MEDIUM, STABLE, WHOLE_SHARE, pack_of, shelf
+from .packs import FRESH, MEDIUM, STABLE, WHOLE_SHARE, pack_of, real_pack_of, shelf
 from .pricing import (
     _PACKAGE_UNITS,
     _PCK_WEIGHTS,
@@ -885,6 +885,12 @@ def _keep_days(item: dict[str, Any], opened: bool = False) -> int | None:
     return found.days
 
 
+@lru_cache(maxsize=4096)
+def bought_days(name: str, category: str | None = None) -> int | None:
+    """How many days a thing keeps (sealed) after it was bought (None: long enough)."""
+    return _keep_days({"name": name, "category": category or guess_category(name)})
+
+
 def estimated_until(item: dict[str, Any]) -> date | None:
     """How long a perishable thing without a best-before date is probably good (1.9.0) –
     never stored, never treated as a date: it only says what has to go first. None for
@@ -1672,18 +1678,23 @@ def proposal_of(manager: EssensplanerManager, item: dict[str, Any]) -> dict[str,
     pack (one pack in unit | None), count (packs; without a pack the pieces, else 1),
     product_id, key, category} – count × the pack of its product ("2 × 250 g Butter": 500 g
     in packs of 250 g), else its amount (a count on a weight without a product buys it that
-    often: "2 × 500 g Hackfleisch"), else one. None for non-food and nothing."""
+    often: "2 × 500 g Hackfleisch"), else one. None for non-food and nothing. 1.9.0: an item
+    of the plan without a product is bought in whole packs, too, when their size is real
+    (packs.real_pack_of()): "400 g Hackfleisch" of a 500 g offer are 500 g."""
     name = _food_name(manager, item)
     if name is None:
         return None
     category = item.get("category") or guess_category(name)
     pack = item_pack(item)
+    packs = item_count(item)
+    if pack is None and (real := real_pack_of(manager, item)) is not None:
+        pack, packs = real
     amounts = item.get("amounts") if isinstance(item.get("amounts"), dict) else {}
     size: float | None = None
     bare: dict[str, Any] | None = None
     if pack is not None and pack != (1.0, "Stück"):
         size = float(pack[0])
-        amount, unit = item_count(item) * size, "" if pack[1] == "Stück" else pack[1]
+        amount, unit = packs * size, "" if pack[1] == "Stück" else pack[1]
     elif amounts:
         unit = next((u for u in amounts if u in _WEIGHTS), next(iter(amounts)))
         amount = float(amounts[unit])
