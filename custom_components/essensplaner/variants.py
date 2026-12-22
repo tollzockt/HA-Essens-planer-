@@ -9,7 +9,9 @@ safely stays, and the first step says what to use instead.
 
 What is similar is a fixed list (FOODS, by GROUPS): things that are cooked the same way in
 the same dish. Never in cakes, desserts and ready meals, never in a dish whose shape needs
-the ingredient (Frikadellen without mince), and the result has to fit the household.
+the ingredient (Frikadellen without mince), never in a dish that is a variant already, and
+the result has to fit the household – also by what the food is called in the stock
+("Sojahack").
 """
 
 from __future__ import annotations
@@ -484,7 +486,10 @@ _NO_TAGS = frozenset(
 )
 _SHAPED = re.compile(
     r"gefuellt|frikadelle|klops|baellchen|braten|burger|rouladen?|cevapcici|koefte|patties|"
-    r"schnitzel|cordon|paniert|spiess|nugget|risotto|sushi|paella|milchreis|lasagne|strudel"
+    r"schnitzel|cordon|paniert|spiess|nugget|risotto|sushi|paella|milchreis|lasagne|strudel|"
+    r"puffer|roellchen|(?<!semmel)(?<!servietten)(?<!kartoffel)(knoedel|kloess)|roesti|taler|laibchen|bratling|krokette|waffel|pommes|"
+    r"wedges|chips|schiffchen|(blumenkohl|sellerie|kohlrabi|kuerbis|kohl) ?steak|zoodle|"
+    r"(zucchini|gemuese|karotten|moehren|kohlrabi|kuerbis|gurken) ?(nudel|spaghetti)"
 )
 # dishes that are what they are because of their vegetables
 _FIXED = re.compile(r"moussaka|ratatouille|parmigiana|shakshuka|caprese|griechischer salat")
@@ -500,6 +505,17 @@ _CUT_TAILS = (
     r"(?:ringe|ringen|streifen|würfel|würfeln|scheiben|stücke|stücken|stifte|stiften|gemüse|"
     r"mischung)"
 )
+# words that end like a food but are another one ("Knoblauch" is no "Lauch")
+_NO_PART = frozenset({"knoblauch", "schnittlauch", "baerlauch"})
+# pulses from the can or cooked: what is in 100 g of a full can, and what replaces 100 g mince
+_PULSES = re.compile(r"linse|bohne|kichererbse|erbse")
+_CAN_NOTE = re.compile(r"\b(dosen?|glas|konserve)\b")
+_DRAINED_NOTE = re.compile(r"abtropf|abgetropft|gekocht|gegart|kochfertig")
+_DRAINED = 0.6
+_COOKED_GRAMS = 100.0
+# "glutenfrei" and the like are true for the ingredients the dish had
+_FREE_TAG = re.compile(r"(?<!alkohol)frei$")
+_DIET_NAME = re.compile(r"vegan|vegetar|veggie")
 _NOTES_KEPT = re.compile(r"^(frisch |fein |grob )?(gerieben|gehobelt|in scheiben)$")
 _DETERMINER = re.compile(r"[a-zäöüß]*(?:e|en|er|es|em|das|des)|zu[mr]|vom|beim|[ia][mn]s?")
 # words before a food that end like an adjective but are none
@@ -626,9 +642,22 @@ def _swap_words(text: str, old: Food, new: Food, step: bool) -> tuple[str, bool]
     return "".join(parts) + text[last:], kept
 
 
+def _still_named(name: str, old: Food, new: Food) -> bool:
+    """Is the old food still a part of a word of the name ("Zucchinipuffer")?"""
+    stems = tuple({fold(stem) for stem in _stems(old)})
+    own = {fold(word) for word in (*_own_words(new), _stem(new))}
+    parts = {part for word in own for part in word.split()}  # "Veggie-Hack": "hack" is new
+    words = [w for w in fold(name).split() if w not in _NO_PART | parts]
+    return any(
+        (word.startswith(stems) or word.endswith(stems)) and not any(o in word for o in own)
+        for word in words
+    )
+
+
 def rename(name: str, old: Food, new: Food) -> str | None:
     """The dish's name with the new food. None: it names the old one in a way that cannot be
-    changed. Names without the old food get it: "Bami Goreng mit Paprika statt Lauch"."""
+    changed ("Zucchinipuffer"). Names without the old food get it: "Bami Goreng mit Paprika
+    statt Lauch"."""
     # "Käse-Lauch-Suppe", "Lauch-Hack-Suppe": parts between hyphens
     stems = "|".join(re.escape(s) for s in _stems(old))
     text = re.sub(rf"(?<![\wäöüß])(?:{stems})(?=-[A-ZÄÖÜ])", lambda _: _capital(_stem(new)), name)
@@ -636,7 +665,7 @@ def rename(name: str, old: Food, new: Food) -> str | None:
     # "Lauchsuppe", "Hähnchencurry"
     text = re.sub(rf"\b(?:{stems})({_TAILS})\b", lambda m: _joined(new, m.group(1)), text)
     text, kept = _swap_words(text, old, new, step=False)
-    if kept or (text != name and new.oblique != new.name):
+    if kept or (text != name and new.oblique != new.name) or _still_named(text, old, new):
         return None
     if text != name:
         return _capital(text)
@@ -708,6 +737,20 @@ class Swap:
     reason: str
     score: float = 0.0
     group: str = field(default="")
+    sources: tuple[str, ...] = ()  # what the new food is called in the stock or the offer
+
+
+def _cooked_pulses(ingredient: dict[str, Any], grams: float) -> float | None:
+    """The drained weight of lentils, beans or chickpeas from a can or cooked before (None:
+    they are dry). "400 g (Dose)" is what the can weighs with its liquid."""
+    if not _PULSES.search(fold(ingredient.get("name") or "")):
+        return None
+    note = fold(ingredient.get("note") or "")
+    if _DRAINED_NOTE.search(note):
+        return grams
+    if (ingredient.get("unit") or "") in ("Dose", "Glas") or _CAN_NOTE.search(note):
+        return grams * _DRAINED
+    return None
 
 
 def _new_line(ingredient: dict[str, Any], old: Food, new: Food) -> dict[str, Any] | None:
@@ -723,13 +766,16 @@ def _new_line(ingredient: dict[str, Any], old: Food, new: Food) -> dict[str, Any
     if old.category == _VEGETABLES and grams < MIN_VEGETABLE:
         return None
     factor = new.grams / old.grams
+    cooked = _cooked_pulses(ingredient, grams)
+    if cooked is not None:
+        grams, factor = cooked, new.grams / _COOKED_GRAMS
     note = ingredient.get("note") or ""
     line: dict[str, Any] = {
         "name": new.name,
         "note": note if _NOTES_KEPT.match(fold(note)) else "",
         "category": new.category or guess_category(new.name),
     }
-    if unit in ("g", "kg", "ml", "l", "EL", "Scheibe") and factor == 1:
+    if unit in ("g", "kg", "ml", "l", "EL", "Scheibe") and factor == 1 and cooked is None:
         return normalize_ingredient({**line, "amount": amount, "unit": unit})
     grams *= factor
     if new.piece and unit not in ("g", "kg"):
@@ -745,20 +791,54 @@ def _new_line(ingredient: dict[str, Any], old: Food, new: Food) -> dict[str, Any
     )
 
 
+def _kept_tags(
+    manager: EssensplanerManager, base: dict[str, Any], swap: Swap, lines: list[dict[str, Any]]
+) -> list[str] | None:
+    """The tags of the base that are still true with the new food (lines: as it is called in
+    the variant and in the stock) – never a diet tag the base did not have. None: the name
+    says something that is not true any more ("Veganes Curry")."""
+    from .ai_recipes import fitting_diet_tags
+    from .profile import free_of, recipe_allergens
+
+    gone = {fold(t) for t in swap.old.tags}
+    fits = [set(fitting_diet_tags(manager, {"ingredients": [line]})) for line in lines]
+    diet = set.intersection(*fits)
+    name = fold(base["name"])
+    if _DIET_NAME.search(name) and ("vegan" if "vegan" in name else "vegetarisch") not in diet:
+        return None
+    if free_of(base["name"]) & {
+        a for line in lines for a in recipe_allergens({"ingredients": [line]})
+    }:
+        return None
+    tags = []
+    for tag in base.get("tags") or []:
+        folded = fold(tag)
+        if folded in gone or _FREE_TAG.search(folded):
+            continue
+        if folded in ("vegan", "vegetarisch") and folded not in diet:
+            continue
+        tags.append(tag)
+    return tags
+
+
 def _variant(manager: EssensplanerManager, swap: Swap, taken: set[str]) -> dict[str, Any] | None:
     """The draft of a swap, or None when it does not work out."""
-    from .ai_recipes import CHECK_HINT, amounts_problem, set_diet_tag
-    from .profile import profile_conflicts
+    from .ai_recipes import CHECK_HINT, amounts_problem, unknown_diet
+    from .profile import DIET_ALL, DIET_FLEXI, profile_conflicts
 
     base, old, new = swap.recipe, swap.old, swap.new
     line = _new_line(base["ingredients"][swap.index], old, new)
     if line is None:
         return None
     name = rename(base["name"], old, new)
-    if name is None or fold(name) in taken:
+    if name is None or fold(name) in taken or fold(name) == fold(base["name"]):
         return None
     ingredients = [dict(i) for i in base["ingredients"]]
     ingredients[swap.index] = line
+    named = [line, *({**line, "name": source} for source in swap.sources)]
+    tags = _kept_tags(manager, base, swap, named)
+    if tags is None:
+        return None
     others = [fold(i["name"]).split() for n, i in enumerate(base["ingredients"]) if n != swap.index]
     stems = tuple(fold(s) for s in _stems(old))
     ambiguous = any(word.startswith(stems) for words in others for word in words)
@@ -774,8 +854,6 @@ def _variant(manager: EssensplanerManager, swap: Swap, taken: set[str]) -> dict[
         hints.append(f"{_capital(new.name)} {brauchen} {zeit}.")
     if hints:
         steps.insert(0, " ".join(hints))
-    gone = {fold(t) for t in old.tags}
-    tags = [t for t in base.get("tags") or [] if fold(t) not in gone]
     tags += [t for t in new.tags[:1] if fold(t) not in {fold(x) for x in tags}]
     recipe = manager._build_recipe(
         {
@@ -790,10 +868,18 @@ def _variant(manager: EssensplanerManager, swap: Swap, taken: set[str]) -> dict[
             "tags": tags,
         }
     )
-    if swap.group in _PROTEIN:
-        set_diet_tag(recipe)
-    if amounts_problem(recipe) or profile_conflicts(recipe, manager.profile):
+    if amounts_problem(recipe):
         return None
+    for new_line in named:
+        ingredients[swap.index] = new_line
+        if profile_conflicts({**recipe, "ingredients": ingredients}, manager.profile):
+            return None
+    if (
+        manager.profile.diet not in (DIET_ALL, DIET_FLEXI)
+        and unknown_diet(manager, ingredients)
+        and profile_conflicts(base, manager.profile)
+    ):
+        return None  # the meat is gone, but is the rest vegetarian?
     recipe["trial"] = trial_info(
         ORIGIN_VARIANT,
         manager.today(),
@@ -843,8 +929,35 @@ def _wanted(manager: EssensplanerManager, start: date) -> dict[str, tuple[float,
     return found
 
 
+def _sources(manager: EssensplanerManager, food: Food, start: date) -> tuple[str, ...]:
+    """What a food is called where it comes from – its rows in the stock with the linked
+    products, else the offer: "Veggie-Hack" may be "Sojahack"."""
+    from .inventory import _product_of
+    from .products import product_title
+
+    names: list[str] = []
+    for item in manager.inventory:
+        name = str(item.get("name") or "")
+        if item.get("dish") or food_of(name) is not food:
+            continue
+        names.append(name)
+        if (product := _product_of(manager, item.get("product_id"))) is not None:
+            names.append(product_title(product))
+    if not names:
+        offers = manager.offers_for(food.name, start)
+        names = [str(o.get("product") or o.get("title") or "") for o in offers[:1]]
+    return tuple(dict.fromkeys(n for n in names if n))
+
+
+def is_variant(recipe: dict[str, Any]) -> bool:
+    """Is a dish of the book a variant already (kept from a trial)?"""
+    return bool(recipe.get("variant_of")) or " statt " in recipe["name"]
+
+
 def _varied(manager: EssensplanerManager, recipe: dict[str, Any], meals: list[str]) -> bool:
-    """Can a dish be varied by a rule at all?"""
+    """Can a dish be varied by a rule at all? Not a variant: "… mit Karotten statt Karotten"."""
+    if is_variant(recipe):
+        return False
     if not any(manager._fits_meal(recipe, meal) for meal in meals):
         return False
     if _NO_TAGS & manager.recipe_tags_folded(recipe):
@@ -911,6 +1024,7 @@ def swaps(
         return []
     jitter = (rng or random).random
     foods = [f for f in FOODS if f.name in wanted]
+    sources = {f.name: _sources(manager, f, start) for f in foods}
     limit = _time_limit(manager, start, days, meals)
     planned = _planned_ids(manager, start, days)
     # what is at home is no reason to use something else
@@ -946,6 +1060,7 @@ def swaps(
                         f"{why} – statt {old.oblique}",
                         points * GROUPS[group] + liked + jitter(),
                         group,
+                        sources[new.name],
                     )
                 )
     found.sort(key=lambda s: -s.score)

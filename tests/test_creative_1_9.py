@@ -770,7 +770,8 @@ async def test_propose_respects_the_household(
     assert [d["name"] for d in drafts] == ["Chili mit Linsen statt Hackfleisch"]
     draft = drafts[0]
     assert format_ingredient(draft["ingredients"][0]) == "200 g Linsen"
-    assert "Hackfleisch" not in draft["tags"] and "vegan" in draft["tags"]
+    # no diet tag the dish did not have: only what is in it says that it fits
+    assert draft["tags"] == ["Eintopf"]
     assert draft["steps"][0] == (
         "Statt Hackfleisch nimmst du Linsen. Die Linsen vorher nach Packungsangabe weich kochen."
     )
@@ -874,7 +875,7 @@ def test_food_of() -> None:
         ("Nudeln mit Lauch", "Lauch", "Zucchini", "Nudeln mit Zucchini"),
         ("Gebratener Reis", "Reis", "Couscous", "Gebratener Couscous"),
         ("Gebratener Lauch", "Lauch", "Zucchini", None),  # "Gebratener Zucchini"
-        ("Lauchzauber", "Lauch", "Paprika", "Lauchzauber mit Paprika statt Lauch"),
+        ("Lauchzauber", "Lauch", "Paprika", None),  # the name keeps the leek
         ("Bami Goreng", "Lauch", "Paprika", "Bami Goreng mit Paprika statt Lauch"),
         ("Pasta mit Pesto", "Lauch", "Paprika", "Pasta mit Pesto – Paprika statt Lauch"),
         ("Gulasch", "Schmand", "saure Sahne", "Gulasch mit saurer Sahne statt Schmand"),

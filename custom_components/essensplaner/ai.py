@@ -17,11 +17,12 @@ Safety and size:
   ends with NO_TOOLS;
 - privacy: callers send only recipe ids/names/tags, ingredient keys, chain names (no
   branch labels, addresses or postcodes), offer products and prices, month/season, guest
-  counts and dietary exclusions – never notes, receipts or user names; inventing recipes
-  (1.9.0, ai_recipes.py) also the stock and opened packs; the sorting of
-  articles (ai_sort.py) sends only product names, brands, packs and their aisle / kind /
-  ingredient keys (no prices, no stores). Prompts and answers
-  are never logged above debug level and never put into the diagnostics.
+  counts and dietary exclusions – never notes, receipts or user names; the week plan and
+  inventing recipes (1.9.0, ai_recipes.py) also the stock and opened packs; what somebody
+  typed (a dish of an occasion, a thing in the stock) only by its food words (food_text()):
+  it may name people; the sorting of articles (ai_sort.py) sends only product names,
+  brands, packs and their aisle / kind / ingredient keys (no prices, no stores). Prompts
+  and answers are never logged above debug level and never put into the diagnostics.
 
 Receipt photos need attachments, which only AI Tasks take: receipts.py uses ai_entity(…,
 "receipts") (its own option, else the AI entity when that is an AI Task).
@@ -33,6 +34,7 @@ import asyncio
 from contextvars import ContextVar
 import copy
 from dataclasses import dataclass, field
+import functools
 import hashlib
 import json
 import logging
@@ -54,7 +56,9 @@ from .const import (
     CONF_RECEIPT_AI,
     DEFAULT_AI_FEATURES,
 )
+from .ingredients import _KEYWORDS, fold, is_nonfood_category
 from .options_schema import CHOICE_LABELS_DE
+from .profile import _set, table_words
 
 if TYPE_CHECKING:
     from .manager import EssensplanerManager
@@ -266,6 +270,135 @@ def ai_panel(hass: HomeAssistant, manager: EssensplanerManager) -> dict[str, Any
         },
         "sort": sort_status(manager),
     }
+
+
+# ----------------------------------------------------------------------------------
+# What people typed
+# ----------------------------------------------------------------------------------
+OWN_FOOD = "eigenes Essen"
+FOOD_TEXT_MAX = 60
+_RAW_WORD = re.compile(r"[^\W\d_]+")
+# dishes and what they are served as, next to the keywords of the aisles
+_DISH_WORDS = _set(
+    "abendessen aufstrich auflauf baellchen beilage bowl braten brei brezel brot broetchen"
+    " brunch buffet burger chili creme cremesuppe curry dessert dip dressing eintopf"
+    " fingerfood fleisch fondue fruehstueck gebaeck gemuese getraenk gratin gulasch"
+    " haeppchen kompott konfituere kuchen kraut lasagne limo limonade marinade marmelade"
+    " muffin nachtisch nudel obst omelett pasta pfanne pfannkuchen pizza platte puffer"
+    " punsch pudding pueree quiche raclette ragout risotto rohkost roulade salat sandwich"
+    " sauce schnitte schnitzel smoothie snack sorbet sosse spiess steak strudel suppe tarte"
+    " tartelette teller tiramisu topf torte waffel wrap wuerstchen wurst aperol bowle falafel"
+    " gin keks mousse plaetzchen riegel rum seitan spritz tee tempeh tofu"
+)
+_ADJECTIVES = _set(
+    "bunt frisch gebacken gebraten gefuellt gegrillt gekocht gemischt geraeuchert glutenfrei"
+    " gross gruen herzhaft hausgemacht kalt klein laktosefrei rot scharf schwarz"
+    " sauer saur selbstgemacht suess vegan vegetarisch warm weiss alkoholfrei gelb"
+)
+# what a food word may begin with ("Räuchertofu", "Weißwurst")
+_FIRST_PARTS = _set("bio blatt brat grill natur raeucher rot schwarz suess tk weiss")
+_LINKS = frozenset({"mit", "und", "in", "im", "auf", "aus", "ohne", "oder"})
+_NO_CONTENT = _LINKS | _set("vom von zum zur der die das den dem des fuer bei nach art auch")
+# words for people: never sent, although a dish of the book may have them ("Omas Rouladen")
+_PEOPLE = re.compile(
+    r"^(omas?|omis?|opas?|opis?|tanten?|onkels?|mamas?|papas?|muttis?|vatis?|mutters?|vaters?"
+    r"|familien?|fam|frau|herrn?|schwestern?|brueder|bruders?|cousin\w*|nachbar\w*|freund\w*"
+    r"|kolleg\w*|chefs?|schwieger\w*|kind(er|ern|es)?|sohn\w*|tochter\w*|enkel\w*|gast"
+    r"|gaeste)$"
+)
+# the word after these is a name, even one that is a food, too ("von Frau Kohl")
+_BEFORE_NAME = frozenset(
+    {"tante", "onkel", "frau", "herr", "herrn", "familie", "fam", "von", "bei", "fuer"}
+)
+
+
+@functools.lru_cache(maxsize=1)
+def _food_vocabulary() -> frozenset[str]:
+    aisles = {kw for kw, category in _KEYWORDS if not is_nonfood_category(category)}
+    return frozenset(w for w in aisles | _DISH_WORDS | table_words() if " " not in w)
+
+
+@functools.lru_cache(maxsize=4096)
+def _food_part(word: str) -> str:
+    """The food in a (folded) word: the word when it is made of nothing but food words
+    ("nudelsalat"), else what it ends with ("geburtstagskuchen": "kuchen"), "" for a name –
+    "Oliver" is no olive and "Salzmann" no salt."""
+    vocabulary = _food_vocabulary()
+    if word in vocabulary:
+        return word
+    if re.sub(r"(e|en|er|es|em|n|r|s)$", "", word) in _ADJECTIVES or word in _ADJECTIVES:
+        return word
+
+    def made_of_food(rest: str, first: bool = True) -> bool:
+        if not rest:
+            return not first
+        if not first and rest in ("n", "en", "e", "s", "es", "chen"):
+            return True
+        for end in range(len(rest), 2, -1):
+            if rest[:end] not in vocabulary:
+                continue
+            tail = rest[end:]
+            if made_of_food(tail, False) or any(
+                tail.startswith(link) and made_of_food(tail[len(link) :])
+                for link in ("n", "en", "e", "s", "es")
+                if tail != link
+            ):
+                return True
+        return False
+
+    if made_of_food(word) or any(
+        word.startswith(first) and made_of_food(word[len(first) :]) for first in _FIRST_PARTS
+    ):
+        return word
+    return next(
+        (word[at:] for at in range(3, len(word) - 3) if word[at:] in _DISH_WORDS),
+        "",
+    )
+
+
+@functools.lru_cache(maxsize=4096)
+def _name_words(name: str) -> frozenset[str]:
+    return frozenset(w for w in fold(name).split() if len(w) > 2 and w not in _NO_CONTENT)
+
+
+def food_text(manager: EssensplanerManager, text: Any, fallback: str = OWN_FOOD) -> str:
+    """What somebody typed ("Nudelsalat (bringt Sam mit)") without anything that may be
+    private: only words that are food or that a dish of the recipe book has in its name –
+    never a word for a person or the name of somebody of the household. fallback when nothing
+    is left."""
+    from .people import persons
+
+    names = {w for person in persons(manager) for w in fold(person["name"]).split()}
+    book: set[str] = set()
+    for recipe in manager.recipes.values():
+        book |= _name_words(recipe["name"])
+    kept: list[str] = []
+    link, before = "", ""
+    for raw in _RAW_WORD.findall(str(text or "")[:200]):
+        word, previous = fold(raw), before
+        before = word
+        if word in _LINKS:
+            link = raw if kept and not link and kept[-1] else ""
+            continue
+        part = word if word in book else _food_part(word)
+        if (
+            not part
+            or previous in _BEFORE_NAME
+            or _PEOPLE.match(word)
+            or word in names
+            or word.removesuffix("s") in names
+        ):
+            link = ""
+            if kept and kept[-1]:
+                kept.append("")  # a gap: "Salat, bringt Sam mit Brot" is no "Salat mit Brot"
+            continue
+        if link:
+            kept.append(link)
+        # the part of a longer word as it was written ("Geburtstagskuchen" -> "Kuchen")
+        shown = raw if part == word else raw[-len(part) :] if len(raw) == len(word) else part
+        kept.append(shown[:1].upper() + shown[1:] if part != word else shown)
+        link = ""
+    return " ".join(w for w in kept if w)[:FOOD_TEXT_MAX].strip() or fallback
 
 
 # ----------------------------------------------------------------------------------

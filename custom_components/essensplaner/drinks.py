@@ -925,16 +925,20 @@ def ai_payload(
     guests: int | None,
     children: int,
     rule_drinks: list[dict[str, Any]],
+    linked: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """What the AI gets: dish names and tags, the occasion kind, month, guests, the rule
-    drinks (no notes, names or places)."""
+    drinks (no notes, names or places; of a typed dish only its food words). linked: {title:
+    name of its product}."""
+    from .ai import food_text
     from .occasions import TEMPLATES  # occasions imports this module
 
+    typed = dict.fromkeys((linked or {}).get(t) or food_text(manager, t) for t in titles)
     return {
         "gerichte": [
             {"name": r.get("name"), "tags": list(r.get("tags") or [])[:8]} for r in recipes
         ]
-        + [{"name": t} for t in titles],
+        + [{"name": name} for name in typed],
         "anlass": TEMPLATES[template]["title"] if template in TEMPLATES else None,
         "monat": day.month,
         "alkohol_erlaubt": allowed,
@@ -1024,6 +1028,7 @@ async def async_ai_drinks(
     guests: int | None = None,
     children: int = 0,
     hours: float | None = None,
+    linked: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """The rule result (suggest_drinks()) extended by the AI: its drinks first, checked
     (alcohol only when allowed), quantities again for all. Raises the ai_* errors."""
@@ -1041,6 +1046,7 @@ async def async_ai_drinks(
         guests,
         children,
         rules["drinks"],
+        linked,
     )
     answer = await async_ai_json(
         hass, manager, AI_FEATURE_DRINKS, AI_TASK_NAME, AI_INSTRUCTIONS, payload
