@@ -575,7 +575,9 @@ async def _async_products(
         return part
     state = _target_state(manager, TARGET_PRODUCTS)
     candidates = product_candidates(manager, auto, state.get("since") if auto else None)
-    matcher = KeyMatcher(all_keys(manager))
+    # no typed names: what is on the shopping list never goes out
+    book = [ingredient_key(i["name"]) for r in manager.recipes.values() for i in r["ingredients"]]
+    matcher = KeyMatcher(all_keys(manager, book))
     position = 0
     size = BATCH_SIZE
     total = allowed(limit, MAX_REQUESTS, len(candidates))

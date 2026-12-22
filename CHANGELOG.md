@@ -7,8 +7,8 @@
 - **✨ Automatisch planen mit Vorschau:** Der Vorschlag zeigt, was der Einkauf an der Kasse
   kostet, was aus dem Vorrat gerettet wird und was übrig bleibt. Einzelne Gerichte lassen sich
   festhalten (📌), neu würfeln (🔄), selbst aussuchen (✏️) oder streichen (✕) – erst „Übernehmen“
-  ändert den Plan. Dazu ein Motto (z. B. Asia, Mittelmeer, Ofen, Reste-Woche), „Entdecken“
-  und einmal kochen, zweimal essen.
+  ändert den Plan. Dazu ein Motto (z. B. Asia, Mittelmeer, Ofen, Reste-Woche), vertraute oder
+  neue Gerichte (Vertraut / Gemischt / Neugierig) und einmal kochen, zweimal essen.
 - **Haltbarkeit zählt:** Was am Kochtag nicht mehr gut ist, wird nicht mehr eingeplant und
   wieder eingekauft. Frisches ohne Datum bekommt eine geschätzte Haltbarkeit; im Vorrat fragt
   „Noch gut?“ nach. Auch der Mindestbestand zählt Verdorbenes nicht mehr mit.
@@ -29,11 +29,13 @@
   Manche Rezepte können dadurch neu als unpassend gelten.
 - **Behoben:** Vergangene Mahlzeiten von heute werden nicht mehr verplant. Gekochtes kommt
   nicht erneut auf die Einkaufsliste; was zu Abgehaktem noch fehlt, steht wieder offen da.
-  Abgehaktes bleibt in den Wochenkosten, auch wenn die Liste geleert wird. „Eier“ findet nicht
+  Die Liste für nächste Woche lässt stehen, was diese Woche noch isst. Abgehaktes bleibt mit
+  dem bezahlten Preis in den Wochenkosten, auch wenn die Liste geleert wird. „Eier“ findet nicht
   mehr „Reis“. Stückgewichte und übliche Packungen für Frisches (keine 18 € mehr für einen
   halben Weißkohl). Veganes Hack ersetzt kein echtes und umgekehrt.
 - **Datenschutz:** Die KI bekommt keine Vornamen mehr, und von frei eingetippten Texten nur noch
-  die Lebensmittel; der Abschnitt „Was die KI bekommt“ in der README ist richtiggestellt.
+  die Lebensmittel – auch bei eigenen Artikeln und Angeboten. Der Abschnitt „Was die KI
+  bekommt“ in der README ist richtiggestellt.
 
 ## 1.8.0
 

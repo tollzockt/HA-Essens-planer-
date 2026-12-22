@@ -143,9 +143,15 @@ FRESH_ROW_DAYS = 14
 # list: fresh food none, milk, bread and vegetables a few, dry food and cans long
 _GRACE = {FRESH: 0, MEDIUM: 3, STABLE: 90}
 # meat and fish without a date are not counted this many days over their estimate: the panel
-# asks "Noch gut?"
-DOUBT_DAYS = 3
+# asks "Noch gut?" (sealed mince of the weekly shopping is still there for the last dinner)
+DOUBT_DAYS = 5
 _DOUBT_CATEGORY = "Fleisch & Fisch"
+# sausage, ham and the like of that aisle are sold sealed, too
+_SEALED_MEAT = re.compile(
+    r"wiener(?!\s*(?:art|schnitzel))|wuerstchen|bockwurst|krakauer|debre[cz]|cabanoss|kabanoss"
+    r"|salami|chorizo|pancetta|guanciale|speck|schinken(?!\s*(?:braten|schnitzel|steak))"
+    r"|leberwurst|fleischwurst|lyoner|mortadella|mettwurst|schmalz|matjes|raeucher|geraeuchert"
+)
 # "Noch gut" keeps a thing in the plans for this many days
 CHECKED_DAYS = 2
 # suggestions: per ingredient from the stock, more when it has to go; at most this much
@@ -941,7 +947,11 @@ def _keep_days(item: dict[str, Any], opened: bool = False) -> int | None:
     found = shelf(item["name"], item.get("category"))
     if found.kind == STABLE:
         return None
-    if not opened and (item.get("category") in _SEALED_CATEGORIES or found.label in _SEALED_LABELS):
+    if not opened and (
+        item.get("category") in _SEALED_CATEGORIES
+        or found.label in _SEALED_LABELS
+        or (item.get("category") == _DOUBT_CATEGORY and _SEALED_MEAT.search(fold(item["name"])))
+    ):
         return max(found.days, SEALED_DAYS)
     return found.days
 
@@ -1429,13 +1439,19 @@ def _hand_out_order(item: dict[str, Any]) -> tuple[bool, str, str]:
 
 def pools(manager: EssensplanerManager, memo: dict[Any, Any] | None = None) -> list[Pool]:
     """The stock to hand out, what has to go first first (cooked portions are no
-    ingredient)."""
+    ingredient). An estimate is no date: meat without one counts for every coming meal as
+    long as it is good today – what was bought for Friday is not bought again on Saturday."""
     memo = memo if memo is not None else {}
-    return [
+    found = [
         _pool(manager, item, memo)
         for item in sorted(manager.inventory, key=_hand_out_order)
         if not item.get("dish")
     ]
+    today = manager.today()
+    for pool in found:
+        if not pool.item.get("best_before") and pool.good_on(today):
+            pool.until = None
+    return found
 
 
 def _own_pack(unit: str, pool: Pool, key: str) -> float | None:
@@ -1548,7 +1564,8 @@ def _write_back(manager: EssensplanerManager, found: list[Pool]) -> list[dict[st
         if pool.taken <= _EPS:
             continue
         item = pool.item
-        tiny = max(0.02 * pool.total, 3.0 if pool.unit in ("g", "ml") else 0.05)
+        spoon = item.get("unit") in ("Prise", "TL", "EL")
+        tiny = max(0.02 * pool.total, 0.0 if spoon else 3.0 if pool.unit in ("g", "ml") else 0.05)
         if pool.amount <= tiny:
             gone.append(item)
             continue
@@ -1710,10 +1727,13 @@ def lasts(
     manager: EssensplanerManager,
     stocked: dict[str, Any],
     needs: list[tuple[date, dict[str, Any]]],
+    start: date | None = None,
 ) -> bool:
     """Is what a ticked-off item put into the stock ({id, amount, unit}) still there for the
     meals it was bought for ([(day, aggregated need)])? False only when it was thrown away,
-    used up or goes off before – and nothing else in the stock serves them."""
+    used up, goes off before or less was put away than the list wanted ("short") – and
+    nothing else in the stock serves them. start: the meals are those of a later list, what
+    is planned before it comes first."""
     day = manager.today()
     row = next((i for i in manager.inventory if i["id"] == stocked.get("id")), None)
     bought = float(stocked.get("amount") or 0.0)
@@ -1725,9 +1745,12 @@ def lasts(
             if need.get("amounts")
         )
 
-    if enough(pools(manager)):
+    found = pools(manager)
+    if start is not None and start > day:
+        reserve(manager, found, day, min((start - day).days, 28))
+    if enough(found):
         return True
-    if row is None:
+    if row is None or stocked.get("short"):
         return False
     # did it ever serve them (3 onions of a 500 g net)? Only then something is missing now
     found = pools(manager)
@@ -1814,6 +1837,12 @@ def proposal_of(manager: EssensplanerManager, item: dict[str, Any]) -> dict[str,
         amount = float(amounts[unit])
         if unit in _WHOLE_UNITS:
             amount = float(math.ceil(amount - 1e-9))
+        for other, more in amounts.items():
+            # "Butter (1 EL + 50 g)": all of it was bought, not only the 50 g
+            if other != unit and more:
+                source = "Stück" if other in COUNT_UNITS else other
+                same = convert(float(more), source, unit, item.get("key") or "", False, category)
+                amount += same or 0.0
         if multiplies(item, pack):
             if user_count(item) is not None and unit in _WEIGHTS:
                 size = amount  # "2 × 500 g Hackfleisch": packs of 500 g
@@ -2168,6 +2197,8 @@ def shopping_apply(manager: EssensplanerManager, rows: list[dict[str, Any]]) -> 
             )
             continue
         _remember(item, stock, spec["amount"], spec["unit"])
+        if proposal and spec["unit"] == proposal["unit"] and spec["amount"] < proposal["amount"]:
+            item["stocked"]["short"] = True  # less than the list wanted: lasts()
         stocked += 1
     if rows:
         manager._changed("inventory")
@@ -2511,7 +2542,7 @@ def _ai_name(manager: EssensplanerManager, item: dict[str, Any]) -> str:
     category = str(item.get("category") or "") or guess_category(item["name"])
     unknown = category in ("", "Sonstiges")
     product = _product_of(manager, item.get("product_id"))
-    if product is not None:
+    if product is not None and not product.get("manual"):
         name = product_title(product)
         if is_nonfood_category(product.get("category")) or (unknown and not known_food(name)):
             return ""

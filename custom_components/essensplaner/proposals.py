@@ -32,6 +32,8 @@ type SlotKey = tuple[str, str]  # (ISO date, meal)
 KEEP = timedelta(hours=1)
 DAYS_MAX = 14
 REASONS_MAX = 4
+# searches for the cheapest week before the preview says that the budget is not enough
+CHEAPEST_TRIES = 6
 SEEN_MAX = 12
 # "🎲" keeps the week as it is around an invented dish: points for staying and for coming in
 STAY_POINTS = 6.0
@@ -395,8 +397,18 @@ async def _async_cheapest(
     # (the same number as long as the meals are the same)
     cheap = planner.build_problem(manager, request, random.Random(0))
     cheap.weights = planner.CHEAPEST
-    found = await hass.async_add_executor_job(_search, cheap, random.Random(0))
-    return min(found[1].till, report.till)
+    allowance, lowest = problem.allowance, report.till
+
+    def best() -> float:
+        # one search can miss the cheapest week: "reicht nicht" needs several of them
+        found = lowest
+        for seed in range(CHEAPEST_TRIES):
+            found = min(found, _search(cheap, random.Random(seed))[1].till)
+            if found <= allowance:
+                break
+        return found
+
+    return await hass.async_add_executor_job(best)
 
 
 async def _async_ask_ai(
@@ -412,7 +424,10 @@ async def _async_ask_ai(
 
     options = proposal.options
     start, days, meals = proposal.start, proposal.days, options["meals"]
-    exclude = {p.recipe_id for p in kept.values()} | _nearby(manager, start, days, meals, False)
+    exclude = _nearby(manager, start, days, meals, False)
+    for pick in kept.values():
+        if pick.recipe_id:
+            exclude |= manager._kin(pick.recipe_id)
     if only is not None:
         start, days, meals = date.fromisoformat(only[0]), 1, [only[1]]
         exclude |= set(proposal.seen.get(only, ()))
@@ -765,7 +780,8 @@ def _reasons(
     reasons: list[str] = []
     for index in row.rescues[:2]:
         lot = problem.lots[index]
-        if _estimated(manager, lot):
+        if _estimated(manager, lot) or (lot.end is not None and lot.end < slot.date):
+            # (eggs a few days after their date: the date would only confuse)
             reasons.append(f"⏳ {lot.name} bald aufbrauchen")
         else:
             reasons.append(f"⏳ {lot.name} aufbrauchen ({_until(lot.end, today)})")
@@ -985,7 +1001,9 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
         "occasions_total": round(occasions_total, 2),
         "allowance": allowance,
         "over_budget": bool(allowance is not None and cost > allowance + 0.005),
-        "budget_note": _budget_note(cheapest, cost, allowance, len(new)),
+        "budget_note": _budget_note(
+            cheapest, cost, allowance, len(new), proposal.options["strategy"] == STRATEGY_CHEAP
+        ),
         "cheapest": cheapest,
         **_food(manager, proposal, today),
         "relaxed": [
@@ -1009,22 +1027,29 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
 
 
 def _budget_note(
-    cheapest: float | None, till: float, allowance: float | None, count: int
+    cheapest: float | None, till: float, allowance: float | None, count: int, cheap: bool = False
 ) -> str | None:
-    """Does the budget last – and if not, could it?"""
+    """Does the budget last – and if not, could it? cheap: the days are planned cheaply
+    already (food that has to go still comes first)."""
     from .pricing import format_eur
 
     if allowance is None or till <= allowance + 0.005 or not count:
         return None
     meals = "Mahlzeit" if count == 1 else "Mahlzeiten"
+    over = f"{format_eur(till - allowance)} über dem Budget für diese Tage."
     if cheapest is None:
-        return f"{format_eur(till - allowance)} über dem Budget für diese Tage."
+        return over
     if cheapest > allowance:
         return (
             f"{format_eur(allowance)} reichen für diese Tage nicht: Die günstigste Planung "
             f"mit {count} {meals} liegt bei etwa {format_eur(cheapest)}."
         )
-    return f"Günstiger geht es auch: ab etwa {format_eur(cheapest)} für diese Tage."
+    if cheap:
+        return (
+            f"{over} Ab etwa {format_eur(cheapest)} ginge es auch – dann bleibt mehr übrig oder "
+            "es gibt weniger Abwechslung."
+        )
+    return f"{over} Günstiger geht es ab etwa {format_eur(cheapest)}."
 
 
 def _food(manager: EssensplanerManager, proposal: Proposal, today: date) -> dict[str, Any]:

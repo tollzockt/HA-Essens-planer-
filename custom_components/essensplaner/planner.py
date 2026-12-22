@@ -835,12 +835,51 @@ def solve(
     """The best week found (_anneal()). Cooking twice never costs a day its dish: when a
     day stays empty with it, the week without it counts if that fills more days."""
     rng = rng or random.Random()
-    found = _anneal(problem, rng, steps, limit)
+    found = _plug(problem, _anneal(problem, rng, steps, limit))
     if problem.doubles and (holes := _holes(problem, found)):
-        plain = _anneal(replace(problem, doubles=0), rng, steps, limit)
+        plain = _plug(problem, _anneal(replace(problem, doubles=0), rng, steps, limit))
         if _holes(problem, plain) < holes:
             return plain
     return found
+
+
+def _plug(problem: Problem, found: Solution) -> Solution:
+    """With a small book the search can end with an empty day although a dish is left for it
+    or for the day of another one: these days change their dishes until each has one."""
+    if not _holes(problem, found):
+        return found
+    dishes = found.dishes[:]
+    cooks = set(found.links.values())
+    free = [i for i in range(len(dishes)) if i not in problem.locked and i not in found.links]
+
+    def family(dish: int) -> str:
+        return problem.dishes[dish].family or problem.dishes[dish].id
+
+    used = {family(d) for i, d in enumerate(dishes) if d >= 0 and i not in free}
+    owner = {family(dishes[i]): i for i in free if dishes[i] >= 0}
+
+    def place(slot: int, tried: set[str]) -> bool:
+        points = problem.fit[slot]
+        for dish in sorted(
+            (d for d, value in enumerate(points) if value is not None),
+            key=lambda d: -(points[d] or 0.0),
+        ):
+            name = family(dish)
+            if name in used or name in tried:
+                continue
+            if slot in cooks and not _cooks_for_two(problem, slot, dish, found.links):
+                continue
+            tried.add(name)
+            if name not in owner or place(owner[name], tried):
+                owner[name] = slot
+                dishes[slot] = dish
+                return True
+        return False
+
+    for slot in free:
+        if dishes[slot] < 0 and problem.slots[slot].main:
+            place(slot, set())
+    return Solution(dishes, found.links, _Rater(problem).rate(dishes, found.links))
 
 
 def _holes(problem: Problem, solution: Solution) -> int:
@@ -1241,7 +1280,9 @@ class _Builder:
         from . import inventory
 
         item = pool.item
-        until = None if pool.until is None else (pool.until - self.r.start).days
+        # (also the doubtful end of meat without a date: it is planned for the days before)
+        last = inventory.usable_until(item)
+        until = None if last is None else (last - self.r.start).days
         end: date | None = None
         weight = 0.0
         frozen = inventory.is_frozen(item)
@@ -1479,10 +1520,15 @@ def allowance(
             share = max(0.0, budget - spent)
         else:
             share = budget * covered / 7
-        if manager.occasions_in_budget:
-            for offset in range(covered):
-                for occasion in occasions_on(manager, day + timedelta(days=offset)):
-                    share -= occasion_cost(manager, occasion)["total"]
+        if manager.occasions_in_budget and any(
+            occasions_on(manager, day + timedelta(days=offset)) for offset in range(covered)
+        ):
+            # as the week counts them (week_till()): what the shopping gets dearer with them
+            both = manager.purchase(day, covered)
+            plan = manager.purchase(day, covered, include_occasions=False)
+            share -= max(both["total_price"] - plan["total_price"], 0.0)
+            for own in both.get("occasions_separate") or []:
+                share -= manager.own_list_cost(own["id"])
         total += max(share, 0.0)
         day = sunday + timedelta(days=1)
     return round(max(total, 0.5), 2)
@@ -1718,8 +1764,8 @@ def build_problem(
     for index in resting:
         for dish_index in shown[index]:
             fit[index][dish_index] = None
-    _rest_days(problem, resting, position)
     _keep_pairs(problem)
+    _rest_days(problem, resting, position)
     _stay_away(problem, shown)
     # cooking twice needs days to do it: at most every third meal is leftovers
     main = sum(1 for i, s in enumerate(slots) if s.main and i not in problem.locked)

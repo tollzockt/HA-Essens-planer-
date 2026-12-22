@@ -928,6 +928,7 @@ async def test_linked_products_keep_their_name(
         manager,
         {"store": "Aldi Süd", "name": "Knusperchips Zauberberg", "pack": "150 g", "price": 1.49},
     )
+    manager.products.get(product["id"]).pop("manual")  # a product of the shop
     inventory.add(manager, product_id=product["id"])
     rows = inventory.soon_for_ai(manager, TODAY)
     assert [row["ingredient"] for row in rows] == ["Knusperchips Zauberberg"]

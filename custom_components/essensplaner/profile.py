@@ -223,7 +223,7 @@ class _Table:
 _SEAFOOD = _words(
     part="garnele shrimp scampi scampo prawn crevette krabbe krebs hummer languste langustine"
     " langostin kaisergranat gamba muschel tintenfisch calamar kalamar oktopus octopus pulpo krake"
-    " meeresfruecht meeresfrucht seafood vongole cozze weinbergschnecke meeresschnecke surimi"
+    " meeresfruecht meeresfrucht krustentier seafood vongole cozze weinbergschnecke meeresschnecke surimi"
     " bouillabaisse krupuk kroepoek lobster carabinero crayfish oyster scallop abalone seeigel"
     " bisque chipiron percebes krill auster sepia kalmar squid",
     start="crab",
@@ -261,11 +261,10 @@ _FISH_OTHER = (
     "fischgewuerz",
     "fischfrei",
     "fischig",
-    "lachsfleisch",
     # not "Lachsersatz": dyed pollack
     r"\w+(?<!lachs)(?:ersatz(?:produkte?)?|alternativen?)$",
     # the loin of pork, lamb or veal
-    r"(?:lamm|schweine?|kalbs?|rinder?|rinds|puten|hirsch|reh|wild|kaninchen|hasen)lachs\w*",
+    r"(?:lamm|schweine?|kalbs?|rinder?|rinds|puten|hirsch|reh|kaninchen|hasen)lachs\w*",
     r"lachsschinken\w*",
     r"sushi(?:reis|ingwer|essig|matte|messer|algen|nori)\w*",
 )
@@ -293,7 +292,7 @@ _MEAT = _words(
     " kottbullar meatball saltimbocca ossobuco schaeufele suelze presssack presskopf"
     " schwartenmagen saumagen schmalz schwarte ferkel knochen faschiert patties keule"
     " aufschnitt grillfackel bauchscheibe zicklein innereien kutteln chateaubriand"
-    " stubenkueken tomahawk"
+    " stubenkueken tomahawk beiried cervelat"
     " cheeseburger bratensaft bratenfond tonkatsu goetterspeise gummibaer marshmallow"
     " weingummi fruchtgummi wackelpudding"
     # sausages, ham and dishes of other regions
@@ -335,9 +334,10 @@ _MEAT_PHRASES = (
     "pulled pork",
 )
 _MEAT_OTHER = (
-    "fruchtfleisch fleischtomate fleischlos fleischersatz fleischfrei fleischig huehnerei wachtelei"
-    " wachtelbohne entenei entenmuschel gaenseei gaensebluemchen hirschhornsalz lammsalat"
-    " rindenmulch kleber ochsenherz ochsenauge steaktomate beefsteaktomate beeftomate speckig"
+    "fruchtfleisch fleischtomate fleischlos fleischersatz fleischfrei fleischig"
+    " huehnerei(?!ntopf) wachtelei(?!ntopf) entenei(?!ntopf) gaenseei(?!ntopf)"
+    " wachtelbohne entenmuschel gaensebluemchen hirschhornsalz lammsalat"
+    " rindenmulch (?<!t)kleber ochsenherz ochsenauge steaktomate beefsteaktomate beeftomate speckig"
     " speckstein butterschmalz pflanzenschmalz schmalzig zitronenfilet orangenfilet enteis"
     " hackbrett hackmesser hackbeil hackfrucht hackfruecht fleischklopfer fleischwolf"
     " fleischgabel fleischthermometer fleischmesser fleischbrett kaeseaufschnitt gaensehaut"
@@ -427,7 +427,7 @@ _ALLERGEN_TABLES: dict[str, _Table] = {
             part="weizen dinkel roggen gerste hafer gruenkern kamut seitan bulgur couscous griess"
             " graupe freekeh farro triticale urkorn ebly taboul tabboul kleie"
             # pasta and filled dough
-            " nudel spaghett penne fusilli farfalle tagliatelle tagliolini makkaroni maccheroni"
+            " nudel spaghett spagett hoernli penne fusilli farfalle tagliatelle tagliolini makkaroni maccheroni"
             " rigatoni linguin lasagn tortellini tortelloni ravioli cannelloni pappardelle"
             " orecchiette bucatini conchiglie cavatappi casarecce strozzapreti trofie tortiglioni"
             " paccheri ditalini fettuccine fettucine fregola agnolotti mezzelune vermicelli"
@@ -442,7 +442,7 @@ _ALLERGEN_TABLES: dict[str, _Table] = {
             # bread, cakes, biscuits
             " mehl broesel panko panier panade brot broetchen toast baguette ciabatta focaccia"
             " semmel brezel brezn breze pretzel laugen croissant crouton wrap tortilla fladen"
-            " bagel brioche panettone pumpernickel knaecke grissini crostini bruschetta zwieback"
+            " wecken bagel brioche panettone pumpernickel knaecke grissini crostini bruschetta zwieback"
             " cracker salzstange salzgebaeck sandwich schrippe stulle burgerbun hamburger"
             " cheeseburger keks cookie brownie biskuit spekulatius plaetzchen donut krapfen churro"
             " eclair windbeutel strudelteig strudelblatt strudelblaett kuchen muffin crepe"
@@ -454,9 +454,9 @@ _ALLERGEN_TABLES: dict[str, _Table] = {
             " guglhupf tortelett quarkbaellchen gebaeck kipferl scone doughnut galette bechamel"
             " schmelzflocke khorasan"
             # drinks, sauces, breaded and ready things
-            " malz teriyaki shoyu ponzu ketjap kecap hoisin gochujang austernso austernsa sojaso"
-            " sojasa asiaso asiasa wokso woksa oysterso oystersa tonkatsu yakitori bulgogi ssamjang"
-            " okonomiyaki sukiyaki biersosse biersauce maggi nugget boulette fleischkuechle"
+            " malz teriyaki shoyu ponzu ketjap kecap hoisin gochujang austernso austernsau sojaso"
+            " sojasau soyaso soyasau asiaso asiasau wokso woksau oysterso oystersau tonkatsu"
+            " yakitori bulgogi ssamjang okonomiyaki sukiyaki biersosse biersauce maggi nugget boulette fleischkuechle"
             " fleischpflanzerl bratklops koettbullar kottbullar"
             " fischstaebchen schlemmerfilet backfisch backteig tempura frikadelle bulette krokette"
             " cornflakes muesli granola porridge kloss kloess knoedel",
@@ -471,7 +471,7 @@ _ALLERGEN_TABLES: dict[str, _Table] = {
         other=_any(
             "glutenfrei mehlig buchweizen weinbergschneck meeresschneck schneckengang brotgewuerz"
             " lebkuchengewuerz brotaufstrich brotkorb brotdose brotfrucht mehlbanane nudelgewuerz"
-            " hamburgergurke hamburgerrelish hamburgerso hamburgersa knoblauchzopf zwiebelzopf"
+            " hamburgergurke hamburgerrelish hamburgerso hamburgersau knoblauchzopf zwiebelzopf"
             " brotmesser brotbrett brotbackform butterbrotpapier abendbrot pizzatomate"
             " pizzakaese pizzagewuerz pizzaschinken pizzasalami pizzamozzarella pizzakraeuter"
             " pizzasosse pizzasauce pizzastein pizzablech pizzaofen pizzarad pizzaschneider"
@@ -503,7 +503,7 @@ _ALLERGEN_TABLES: dict[str, _Table] = {
     "laktose": _Table(
         _words(
             part="feta milch sahne rahm schmand butter kaese quark joghurt jogurt yoghurt yogurt"
-            " skyr"
+            " skyr mozarell cremefraiche"
             " kefir molke whey mascarpone mozzarella burrata parmesan parmigian pecorino gouda"
             " emmentaler edamer halloumi haloumi ricotta gorgonzola camembert cheddar raclette"
             " cremefine kochcreme pesto bechamel hollandaise bearnaise tzatziki zaziki eiscreme"
@@ -568,8 +568,8 @@ _ALLERGEN_TABLES: dict[str, _Table] = {
             " entenei gaenseei straussenei freilandei bioeier landeier frischeier bauernei osterei"
             " soleier fluessigei miracel schaumkuss schaumkuess schokokuss schokokuess dickmann"
             " spiegelei ruehrei trockenei omelett frittata eierlikoer mayo majon"
-            " remoulade aioli hollandaise bearnaise coleslaw cocktailso cocktailsa"
-            " burgerso burgersa tatarsa tatarso joppieso joppiesa salatcreme sandwichcreme"
+            " remoulade aioli hollandaise bearnaise coleslaw cocktailso cocktailsau"
+            " burgerso burgersau tatarsau tatarso tartarso tartarsau joppieso joppiesau salatcreme sandwichcreme"
             " farmersalat krabbensalat spaetzle knoepfle baiser meringue biskuit"
             " kaiserschmarr pfannkuchen palatschinke crepe tortellini maultasche makrone macaron"
             " amaretti amarettini brioche quiche tiramisu zabaione zabaglione semmelknoedel"
@@ -590,8 +590,9 @@ _ALLERGEN_TABLES: dict[str, _Table] = {
             " huehnereigross eierfoermig knoedelbrot lebkuchen reiskuchen reibekuchen flammkuchen"
             " eiswaffel",
             r"kartoffel(?:knoedel|kloss|kloess)",
+            r"(?:huehner|wachtel|enten|gaense)eintopf",
             # "zur Feier", "Schleier", "glutenfreier" – not "Senfeier", "Spiegeleier"
-            r"(?:^[glm]|schl|(?<!sen)f|fr|dr|zw)eiern?$",
+            r"(?:^g|schl|(?<!sen)(?<!ho)f|fr|dr|zw)eiern?$",
             r"(?:reis|mais|linsen|kichererbsen|quinoa)waffeln?",
             r"(?:kleber|weizen|soja|erbsen|molken|milch|pflanzen|reis|hanf|lupinen)eiweiss",
             r"eiweiss(?:reich|haltig|arm|brot)",
@@ -648,8 +649,8 @@ _ALLERGEN_TABLES: dict[str, _Table] = {
     "soja": _Table(
         _words(
             part="soja tofu edamame tempeh teriyaki hoisin shoyu tamari ponzu gochujang"
-            " doenjang ketjap kecap austernso austernsa okara nutella asiaso asiasa wokso woksa"
-            " oysterso oystersa kikkoman tonkatsu yakitori bulgogi ssamjang samjang okonomiyaki"
+            " doenjang ketjap kecap austernso austernsau okara nutella asiaso asiasau wokso woksau"
+            " soyaso soyasau oysterso oystersau kikkoman tonkatsu yakitori bulgogi ssamjang samjang okonomiyaki"
             " sukiyaki alpro",
             start="miso natto",
             end="miso",
@@ -717,8 +718,8 @@ _SHAPE_WORDS = _set(
 _VERBS = frozenset({"bröseln", "brösele", "toasten", "toaste", "getoastet", "getoastete"})
 # parts of a line that name no food of their own
 _NO_FOOD = re.compile(
-    r"\b(?:frankfurter\s+(?:grüne\w*|gruene\w*|kräuter)|nürnberger\s+lebkuchen"
-    r"|wiener\s+(?:boden|böden|melange|kaffee|kipferl|mischung|(?:apfel)?strudel)"
+    r"\b(?:frankfurter\s+(?:grüne\w*|gruene\w*|kräuter)|nürnberger\s+(?=lebkuchen)"
+    r"|wiener\s+(?=boden|böden|melange|kaffee|kipferl|mischung|(?:apfel)?strudel)"
     r"|thüringer\s+(?=majoran)|serrano[- ]?chilis?"
     r"|pasta[- ]?(?:soße|sosse|sauce)n?|toast[- ]?gewürz)\b",
     re.IGNORECASE,
@@ -783,7 +784,7 @@ _OTHER_GRAIN = re.compile(
 )
 _OTHER_GRAIN_WORDS = _set(
     "nudel pasta spaghett penne fusilli farfalle tagliatelle makkaroni rigatoni linguin spirelli"
-    " vermicelli couscous sojaso sojasa"
+    " vermicelli couscous sojaso sojasau soyaso soyasau"
 ) | {"soja sauce", "soja sosse"}
 # words that say that a food is free of something, and what may stand next to them
 _SAYS = (
@@ -1325,8 +1326,12 @@ def _part_line(text: str) -> _Line:
     return _freed(_Line(frozenset(has), frozenset(free - has), frozenset(other)), folded)
 
 
+# "1 kg Braten", "kalter Braten": the roast, not "zum Braten"
+_ROAST = re.compile(r"(?:(?:kalter|kalten|saftiger|magerer) )?braten")
+# "Brühe (Rind)": what it is made of
+_BROTH = re.compile(r"(?:bruehe|bouillon|fond)$")
 # "Gyros Gewürzmischung", not "Hähnchen mit Gewürzmischung"
-_SPICE_LINE = re.compile(r"^(?!.* (mit|in) ).*(gewuerz\w*|wuerzmischung|wuerzer|wuerzsalz)$")
+_SPICE_LINE = re.compile(r"^(?!.* (mit|in) ).*(gewuerz(?!t)\w*|wuerzmischung|wuerzer|wuerzsalz)$")
 
 
 def _parts(text: str) -> list[str]:
@@ -1396,6 +1401,10 @@ def _diet(tags: set[str], raw: list[tuple[str, str]], allergens: set[str]) -> st
         line = _ingredient(name, note)
         if fold(note).startswith("mit "):  # "Kartoffelsalat (mit Speck)"
             line = _joined_lines((line, _line(note)))
+        elif note and _BROTH.search(fold(name)):
+            line = _joined_lines((line, _line(sure_note(note))))
+        if _ROAST.fullmatch(fold(_tidy(name))):
+            meat = True
         if words := line.words(KIND_FISH):
             fish = True
         if line.words(KIND_MEAT) - (_SHAPE_WORDS if words else frozenset()) or (
@@ -1794,7 +1803,7 @@ def text_conflicts(recipe: Mapping[str, Any], profile: Profile) -> list[str]:
         if line.words(KIND_FISH):
             known |= {(KIND_MEAT, word) for word in _SHAPE_WORDS}  # "die Filets"
         if "tamari" in fold(name).split():
-            known |= {("gluten", "sojaso"), ("gluten", "sojasa"), ("gluten", "soja sauce")}
+            known |= {("gluten", w) for w in ("sojaso", "sojasau", "soja sauce")}
     found, free = _text_hits(str(recipe.get("name") or ""), kinds, vegan)
     known |= free
     for text in [*(note for _, note in raw if note), *(recipe.get("steps") or [])]:

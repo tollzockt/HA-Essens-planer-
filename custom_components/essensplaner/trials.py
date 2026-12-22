@@ -66,10 +66,12 @@ def trial_info(
 ) -> dict[str, Any]:
     """The "trial" field of a recipe on trial. base: the recipe it is a variant of; check: a
     hint to read before cooking ("⚠️ Bitte Zutaten auf Allergene prüfen")."""
+    from .planner import family_id  # (a variant of a variant is one of the first dish)
+
     info: dict[str, Any] = {
         "origin": origin if origin in ORIGINS else ORIGIN_AI,
         "created": created.isoformat(),
-        "base_id": base["id"] if base else None,
+        "base_id": family_id(base) if base else None,
         "base_name": base["name"] if base else None,
         "reason": _text(reason, REASON_MAX),
     }

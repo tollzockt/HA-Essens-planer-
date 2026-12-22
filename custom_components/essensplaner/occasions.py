@@ -2269,6 +2269,14 @@ def _recipe_alcohol(recipe: dict[str, Any]) -> bool:
     )
 
 
+def _not_for_us(manager: EssensplanerManager, name: str) -> bool:
+    """Does the name of a dish or product say something the household does not eat?"""
+    from .profile import profile_conflicts
+
+    dish = {"id": None, "name": name, "ingredients": [{"name": name}], "steps": [], "tags": []}
+    return bool(profile_conflicts(dish, manager.profile))
+
+
 def product_candidates(
     manager: EssensplanerManager,
     occasion: dict[str, Any],
@@ -2315,6 +2323,8 @@ def product_candidates(
                     continue
                 if course == COURSE_DRINK and not allowed and is_alcoholic(row["title"]):
                     continue
+                if course != COURSE_EXTRA and _not_for_us(manager, f"{word} {row['title']}"):
+                    continue
                 seen.add(row["id"])
                 rows.append({**row, "for": word, "course": course})
         rows.sort(key=lambda r: (not r["on_offer"],))  # offers first, else per word
@@ -2323,12 +2333,13 @@ def product_candidates(
 
 
 def _product_name(manager: EssensplanerManager, item: dict[str, Any]) -> str:
-    """The name of the product an item is linked to ("" without one)."""
+    """The name of the shop's product an item is linked to ("" without one, and for an own
+    product: somebody typed its name)."""
     from .products import product_title  # imports the manager
 
     store = getattr(manager, "products", None)
     product = store.get(item["product_id"]) if store and item.get("product_id") else None
-    return product_title(product) if product is not None else ""
+    return product_title(product) if product is not None and not product.get("manual") else ""
 
 
 def _ai_title(manager: EssensplanerManager, item: dict[str, Any]) -> str:
@@ -2362,6 +2373,7 @@ def ai_payload(
     candidate recipes (id, name, kind, tags, season, cost per serving, offers, favourite) and
     the products of the user's chains (id, name, brand, pack, price, chain, offer); what is
     planned already; the excluded ingredients and rough amounts (drinks in litres)."""
+    from .ai import food_text
     from .season import WINDOW_MAP, season_info
 
     info = template_info(occasion.get("template"))
@@ -2413,11 +2425,19 @@ def ai_payload(
             if course == COURSE_DRINK:
                 row["alkohol"] = bool(s.get("alcohol"))
             recipes.append(row)
+    store = getattr(manager, "products", None)
+
+    def typed(product_id: str) -> bool:
+        """An own product: its name can hold anything ("Cola für Sam")."""
+        return bool(store and (store.get(product_id) or {}).get("manual"))
+
     articles = [
         {
             "id": p["id"],
-            "name": p["title"],
-            "marke": p.get("brand") or None,
+            "name": food_text(manager, p["title"], str(p.get("for") or ""))
+            if typed(p["id"])
+            else p["title"],
+            "marke": None if typed(p["id"]) else p.get("brand") or None,
             "packung": p.get("pack") or None,
             "preis": p.get("price"),
             "laden": p.get("store"),
@@ -2634,6 +2654,8 @@ def parse_ai_menu(
                 suggestion["alcohol"] = alcohol
         else:
             if not title or fold(title) in seen or fold(title) in used_titles:
+                continue
+            if course != COURSE_EXTRA and _not_for_us(manager, title):
                 continue
             alcohol = is_alcoholic(title)
             if course == COURSE_DRINK and alcohol and not allowed:

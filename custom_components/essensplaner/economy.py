@@ -667,12 +667,15 @@ class EconomyMixin:
         today = self.today()
         units = item.get("amounts") or {}
         names = set(item.get("recipes") or [])
+        span = item.get("span")
         own: dict[str, float] = {}
         others: dict[str, float] = {}
         cooked = ""
         for offset in range(-7 - today.weekday(), NEED_DAYS):
             day = today + timedelta(days=offset)
             week = (day - timedelta(days=day.weekday())).isoformat()
+            if day >= today and span and not span[0] <= day.isoformat() <= span[1]:
+                continue  # the same dish in another week: not bought for it
             for meal, entry in self.plan.get(day.isoformat(), {}).items():
                 for ingredient, recipe in self.entry_ingredients(day, meal, entry)[0]:
                     if ingredient_key(str(ingredient.get("name") or "")) != item["key"]:
@@ -744,10 +747,18 @@ class EconomyMixin:
                     again.add(item["key"])  # an occasion's shopping is bought anyway
                 total += (item.get("price") or 0.0) - paid
             for occasion in list_.get("occasions_separate") or []:
-                total += occasion_cost(self, self.occasions[occasion["id"]])["total"]
+                total += self.own_list_cost(occasion["id"])
         total += _beyond(records.values(), used, again)
         self._till_cache[(start, today)] = total = round(total, 2)
         return total
+
+    def own_list_cost(self: EssensplanerManager, occasion_id: str) -> float:
+        """An occasion with its own shopping list in use: what stands on it, ticked off or not."""
+        from .occasions import occasion_cost
+
+        own = [i for i in self.shopping if i.get("occasion_id") == occasion_id]
+        listed = sum(i.get("price") or 0.0 for i in own)
+        return listed or occasion_cost(self, self.occasions[occasion_id])["total"]
 
     def _used_cost(
         self: EssensplanerManager,

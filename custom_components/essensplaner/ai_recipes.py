@@ -334,12 +334,15 @@ def stock_rows(
 
 def _offer_rows(manager: EssensplanerManager) -> list[dict[str, Any]]:
     """This week's food offers of the active stores: [{product, price}], no stores."""
+    from .ai import food_text
     from .ingredients import is_nonfood_category
 
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
     for offer in manager.offers_view("current", limit=200):
         name = _clean(offer.get("product") or offer.get("title"), 60)
+        if offer.get("source") == "manual":  # typed: "Hackfleisch vom Metzger Testmann"
+            name = food_text(manager, name, "")
         category = guess_category(name)
         if not name or is_nonfood_category(category) or category in ("Getränke", "Sonstiges"):
             continue
@@ -739,7 +742,7 @@ def fitting_diet_tags(manager: EssensplanerManager, recipe: dict[str, Any]) -> l
         for name, note in ((str(i.get("name") or ""), str(i.get("note") or "")),)
     )
     tags = ["vegan", "vegetarisch"] if vegan else ["vegetarisch"]
-    return [tag for tag in tags if _tag_allowed(tag, plain)]
+    return [tag for tag in tags if tag == "vegan" or _tag_allowed(tag, plain)]
 
 
 def set_diet_tag(manager: EssensplanerManager, recipe: dict[str, Any]) -> None:

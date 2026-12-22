@@ -432,6 +432,8 @@ async def test_ai_menu_payload_has_candidates_and_no_private_data(
     manager = await _use(hass, setup_integration, **{CONF_AI_ENTITY: TASK, CONF_BUDGET: 80})
     manager.save_branch({"store": "Lidl", "street": "Lindenweg 1", "postcode": "80331"})
     products = _stock(manager)
+    for product in products.values():
+        manager.products.get(product["id"]).pop("manual")  # products of the shop
     calls = _fake_task(hass, {"data": {"items": []}})
     timeouts: list[float] = []
     from custom_components.essensplaner import ai as ai_module
