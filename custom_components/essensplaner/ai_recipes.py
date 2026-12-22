@@ -27,6 +27,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from .const import AI_FEATURE_INVENT, MEAL_LABELS
 from .ingredients import fold, guess_category, ingredient_key, normalize_ingredient
 from .pricing import convert, to_pricing_base
+from .profile import INVISIBLE
 from .trials import ORIGIN_AI, trial_info
 
 if TYPE_CHECKING:
@@ -119,7 +120,8 @@ _LIKELY_ALLERGENS: tuple[tuple[re.Pattern[str], frozenset[str]], ...] = tuple(
         ("satay", "soja"),
         ("pesto", "nuesse laktose"),
         ("teriyaki|hoisin|ponzu|austernso|austernsa|asiaso|asiasa|wokso|woksa", "soja gluten"),
-        ("hoisin|falafel|burgerbroetchen|burgerbun|hamburgerbroetchen", "sesam"),
+        ("hoisin|falafel|burgerbroetchen|burgerbun|hamburgerbroetchen|bagel", "sesam"),
+        ("fladenbrot|pide$|tuerkischesbrot", "sesam"),
         (
             "currypaste|kimchi|austernso|austernsa|nasigoreng|bamigoreng|paella|wantan|gyoza",
             "krebstiere",
@@ -136,14 +138,21 @@ _LIKELY_ALLERGENS: tuple[tuple[re.Pattern[str], frozenset[str]], ...] = tuple(
         ("vinaigrette|barbecue|bbq|grillso|grillsa|currypulver", "senf"),
         ("gewuerzgurke|essiggurke|sauregurke|cornichon|mixedpickles", "senf"),
         ("lasagneplatte|lasagneblaett|gnocchi|frischenudel|frischepasta|frischetagl", "ei"),
+        ("kartoffelknoedel|kartoffelkloss|kartoffelkloess|krokette", "ei"),
+        ("nudelsalat|kartoffelsalat|thunfischsalat", "ei senf"),
         (
             "paniert|kartoffelpuffer|reibekuchen|surimi|nasigoreng|bamigoreng|eiscreme|vanilleeis",
             "ei",
         ),
         ("muesli|granola|knuspermuesli", "nuesse"),
-        ("naan|margarine|kartoffelpueree|pueree?pulver|^fix|fix$", "laktose"),
+        ("naan|margarine|kartoffelpueree|kartoffelbrei|pueree?pulver|^fix|fix$", "laktose"),
     )
 )
+# … and of these also when only a step names them ("mit Brühe ablöschen")
+_MIXES_OF_STEPS = {
+    re.compile(r"(bruehe|bruehwuerfel|bouillon)\b"): frozenset({"sellerie"}),
+    re.compile(r"(curry ?paste|kimchi)\b"): frozenset({"fisch", "krebstiere"}),
+}
 # how the AI may call an allergen besides the words of profile.py (folded parts of words ->
 # ALLERGENS id)
 _ALLERGEN_TEXTS: tuple[tuple[str, str], ...] = (
@@ -284,6 +293,10 @@ def instructions(task: str = INSTRUCTIONS) -> str:
 # ----------------------------------------------------------------------
 
 
+# half of an emoji cannot be sent or saved
+_HALF_EMOJI = re.compile("[\ud800-\udfff]")
+
+
 def _clean(value: Any, limit: int) -> str:
     """One line of text without markdown marks ("" for anything but a text or a number)."""
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
@@ -292,15 +305,17 @@ def _clean(value: Any, limit: int) -> str:
         text = str(value)[: 20 * limit]
     except ValueError:  # an endless number
         return ""
+    text = INVISIBLE.sub("", _HALF_EMOJI.sub("", text))
     text = " ".join(text.replace("**", "").split())
     return text.strip(' #*`"„“')[:limit].strip()
 
 
 def household(manager: EssensplanerManager) -> dict[str, Any]:
     """The household in German words, without names (only what is set)."""
-    from .profile import summary_texts
+    from .profile import food_texts, summary_texts
 
-    texts = {**summary_texts(manager.profile), "mag_nicht": list(manager.profile.excluded)}
+    profile = manager.profile
+    texts = {**summary_texts(profile), "mag_nicht": food_texts(profile, profile.excluded)}
     return {key: value for key, value in texts.items() if value}
 
 
@@ -604,7 +619,7 @@ def unknown_allergens(texts: Any) -> list[str]:
     found: list[str] = []
     for part in _allergen_parts(texts):
         text = " ".join(re.sub(r"[^\w\s-]|[\d_]", " ", part).split())[:NAMED_MAX].strip(" -")
-        free = re.search(r"\w(frei|free)\b", fold(part))
+        free = re.search(r"\w ?(frei|free)\b", fold(part))
         if text and not free and not _allergens_of_text(part) and text not in found:
             found.append(text)
     return found[:NAMED_COUNT]
@@ -630,7 +645,13 @@ def _likely_allergens(recipe: dict[str, Any]) -> set[str]:
         joined = fold(name).replace(" ", "")
         for pattern, allergens in _LIKELY_ALLERGENS:
             if pattern.search(joined):
-                found |= allergens - free_of(f"{name} {ingredient.get('note') or ''}")
+                found |= allergens - free_of(name, ingredient.get("note") or "")
+    names = [fold(i.get("name") or "") for i in recipe.get("ingredients") or []]
+    for pattern, allergens in _MIXES_OF_STEPS.items():
+        if not any(pattern.search(name) for name in names) and any(
+            pattern.search(fold(step)) for step in recipe.get("steps") or []
+        ):
+            found |= allergens
     return found
 
 
@@ -669,15 +690,14 @@ _UNKNOWN_DIET = re.compile(
     r"|gyoza|wan ?tan(?!s? ?(blatt|blaett))|dumpling|pierog|pirogg|pelmeni|samosa|empanada|boerek"
     r"|burek|fruehlingsrolle|\bpizza$|tiefkuehlpizza|steinofenpizza|\blasagne$|\bquiche|\bburger$"
     r"|\bpatty\b|\bpatties\b|sushi$|tuetensuppe|dosensuppe|eintopf|fertigso|fertigsa|fertiggericht"
-    r"|paella|\b(nasi|bami)\b|\bfuellung"
+    r"|paella(?!reis)|\b(nasi|bami)\b|\bfuellung"
 )
-_NAMED_FILLING = re.compile(
-    r"vegan|vegetar|veggie|gemuese|spinat|ricotta|kaese|pilz|steinpilz|mozzarella|kuerbis"
-)
+_NAMED_FILLING = re.compile(r"gemuese|spinat|ricotta|kaese|pilz|steinpilz|mozzarella|kuerbis")
 # … or vegan
 _UNKNOWN_VEGAN = re.compile(
-    r"keks|gebaeck|muesli|granola|gnocchi|blaetterteig|dressing|kartoffelpuffer|reibekuchen"
-    r"|krokette|pueree?pulver|margarine|knoedel|kloess|sossenbinder|barbecue|grillso|grillsa"
+    r"keks|gebaeck|muesli|granola|gnocchi|ravioli|agnolotti|mezzelune|blaetterteig|dressing"
+    r"|kartoffelpuffer|reibekuchen|krokette|pueree?pulver|margarine|knoedel|kloess|sossenbinder"
+    r"|barbecue|grillso|grillsa"
     r"|schokostreusel|frische (nudel|pasta|tagliatelle)"
 )
 
@@ -685,15 +705,20 @@ _UNKNOWN_VEGAN = re.compile(
 def unknown_diet(manager: EssensplanerManager, ingredients: list[dict[str, Any]]) -> bool:
     """Is there an ingredient of which nobody knows if it is vegetarian: a word no table
     knows, or a ready thing ("Brühe", "Currypaste", "Ravioli")?"""
-    from .profile import known_food
+    from .profile import known_food, says_diet, sure_note
 
     for ingredient in ingredients:
-        name = str(ingredient.get("name") or "")
-        line = fold(f"{name} {ingredient.get('note') or ''}")
+        name, note = str(ingredient.get("name") or ""), str(ingredient.get("note") or "")
         if not known_food(name, manager.pantry):
             return True
-        if _UNKNOWN_DIET.search(fold(name)) and not _NAMED_FILLING.search(line):
-            return True
+        filling = sure_note(note)
+        for part in re.split(r"\s(?:oder|bzw\.?|und|&)\s|/", name):
+            if (
+                _UNKNOWN_DIET.search(fold(part))
+                and not _NAMED_FILLING.search(f"{fold(part)} {filling}")
+                and not says_diet(part, note)
+            ):
+                return True
     return False
 
 
@@ -701,7 +726,7 @@ def fitting_diet_tags(manager: EssensplanerManager, recipe: dict[str, Any]) -> l
     """The diet tags that what a recipe contains allows, the stricter first ([] when an
     ingredient is not known)."""
     from .ai_sort import _tag_allowed
-    from .profile import recipe_diet
+    from .profile import recipe_diet, says_diet
 
     ingredients = recipe.get("ingredients") or []
     plain = {**recipe, "tags": [t for t in recipe.get("tags") or [] if fold(t) not in _DIET_TAGS]}
@@ -709,9 +734,9 @@ def fitting_diet_tags(manager: EssensplanerManager, recipe: dict[str, Any]) -> l
     if diet not in _DIET_TAGS or unknown_diet(manager, ingredients):
         return []
     vegan = diet == "vegan" and not any(
-        _UNKNOWN_VEGAN.search(line) and not re.search(r"vegan|pflanzlich", line)
+        _UNKNOWN_VEGAN.search(fold(f"{name} {note}")) and says_diet(name, note) != "vegan"
         for i in ingredients
-        if (line := fold(f"{i.get('name') or ''} {i.get('note') or ''}"))
+        for name, note in ((str(i.get("name") or ""), str(i.get("note") or "")),)
     )
     tags = ["vegan", "vegetarisch"] if vegan else ["vegetarisch"]
     return [tag for tag in tags if _tag_allowed(tag, plain)]
@@ -750,7 +775,7 @@ def _steps(raw: Any) -> list[str]:
 def _amount(value: Any) -> float | str | None:
     """The amount of an ingredient object; raises ValueError for an impossible one."""
     if isinstance(value, str):
-        return value.strip()[:UNIT_MAX]
+        return _clean(value, UNIT_MAX)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     if not abs(value) <= AMOUNT_MAX:  # also NaN
@@ -779,8 +804,6 @@ def _ingredients(raw: Any) -> list[dict[str, Any]]:
             data = _clean(value, LINE_MAX) if isinstance(value, str) else ""
             if not data:
                 continue
-            if re.match(r"ca[^\W\d_]", data, re.IGNORECASE):
-                data = {"name": data[:INGREDIENT_MAX]}  # "Cashewkerne" is not "ca. shewkerne"
         parsed = normalize_ingredient(data)
         if (amount := parsed.get("amount")) is not None and not abs(amount) <= AMOUNT_MAX:
             raise ValueError("amount")

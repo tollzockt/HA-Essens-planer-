@@ -40,7 +40,7 @@ from .ingredients import (
     to_base,
 )
 from .pricing import item_cost, pack_text
-from .profile import missing_devices, summary_texts
+from .profile import food_texts, missing_devices, summary_texts
 from .season import recipe_season
 
 if TYPE_CHECKING:
@@ -2451,7 +2451,7 @@ def ai_payload(
             }
             for i in occasion.get("items") or []
         ],
-        "ausgeschlossen": list(manager.profile.excluded),
+        "ausgeschlossen": food_texts(manager.profile, manager.profile.excluded),
         # 1.5.1: diet and allergies (preferences only, no personal data; with personal
         # tastes: "Person 1" and what they like or do not eat – no names, 1.9.0)
         "profil": {

@@ -1,4 +1,4 @@
-"""Findings of the review of 1.9.0 about the AI and the variants: allergens and diets in names
+"""Findings of the reviews of 1.9.0 about the AI and the variants: allergens and diets in names
 and steps, unknown food, malformed answers, impossible amounts, rule variants, and what
 leaves the house."""
 
@@ -11,6 +11,7 @@ import random
 from typing import Any
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -21,6 +22,7 @@ from custom_components.essensplaner import (
     occasions,
     people,
     profile as prof,
+    season,
     variants as var,
 )
 from custom_components.essensplaner.const import DOMAIN
@@ -63,6 +65,11 @@ def _allergens(name: str) -> set[str]:
 
 def _diet(name: str) -> str:
     return prof.recipe_diet({"ingredients": [{"name": name}]})
+
+
+def _line(line: str) -> dict[str, Any]:
+    """A recipe of one ingredient as it is written, with its note."""
+    return {"name": "Topf", "ingredients": [parse_ingredient(line)], "steps": []}
 
 
 def _food(name: str) -> var.Food:
@@ -936,3 +943,421 @@ async def test_linked_products_keep_their_name(
     await occasions.async_suggest_drinks(hass, manager, occasion=occasion, ai=True)
     assert "Knusperchips Zauberberg" in calls[-1]["instructions"]
     assert "Lisas" not in calls[-1]["instructions"]
+
+
+# ----------------------------------------------------------------------------------
+# The second look: what a checker found in the repairs
+# ----------------------------------------------------------------------------------
+
+# a dish that nobody has a problem with
+PLAIN: dict[str, Any] = {
+    "name": "Bunter Topf",
+    "ingredients": ["300 g Reis", "2 Paprika", "1 Zucchini"],
+    "steps": ["Reis garen.", "Alles mischen."],
+    "description": "Schnell gemacht.",
+    "allergens": [],
+}
+
+
+@pytest.mark.parametrize(
+    ("line", "diet", "allergen"),
+    [
+        # the note offers something else: the food itself stays what it is
+        ("1 Pck. Schinkenwürfel (Veggie: Räuchertofu)", "fleisch", None),
+        ("200 g Speck (vegetarisch: weglassen)", "fleisch", None),
+        ("200 g Speck (vegetarisch weglassen)", "fleisch", None),
+        ("200 g Hackfleisch (für Vegetarier: Linsen)", "fleisch", None),
+        ("200 g Hähnchen, optional vegetarisch", "fleisch", None),
+        ("200 g Speck (für die vegetarische Variante ohne)", "fleisch", None),
+        ("100 g Butter (vegan: Margarine)", "vegetarisch", "laktose"),
+        ("100 g Käse, nicht vegan", "vegetarisch", "laktose"),
+        ("200 ml Sahne (laktosefrei möglich)", "vegetarisch", "laktose"),
+        ("200 g Mehl (glutenfrei geht auch)", "vegan", "gluten"),
+        ("200 g Nudeln (nicht glutenfrei)", "vegan", "gluten"),
+        ("250 g Mehl (oder glutenfreie Mehlmischung)", "vegan", "gluten"),
+        ("2 EL Sojasauce (für glutenfrei: Tamari)", "vegan", "gluten"),
+        ("200 g Nudeln (bei Zöliakie glutenfrei)", "vegan", "gluten"),
+        ("200 g Speck oder Räuchertofu (vegan)", "fleisch", None),
+        ("50 g Butter/Margarine (vegan)", "vegetarisch", "laktose"),
+        # … and what it adds counts
+        ("400 g Kartoffelsalat (mit Speck)", "fleisch", None),
+    ],
+)
+async def test_a_note_that_only_mentions_it(
+    hass: HomeAssistant,
+    setup_integration: MockConfigEntry,
+    line: str,
+    diet: str,
+    allergen: str | None,
+) -> None:
+    """ "Speck (vegetarisch: weglassen)" is still bacon, for the planner and for the AI."""
+    recipe = _line(line)
+    assert prof.recipe_diet(recipe) == diet
+    assert allergen is None or allergen in prof.recipe_allergens(recipe)
+    allergies = [allergen] if allergen else []
+    household = {"fleisch": "vegetarisch", "vegetarisch": "vegan"}.get(diet, "alles")
+    if not allergies or household != "alles":
+        assert prof.profile_conflicts(recipe, _profile(household))
+    if allergies:
+        assert prof.profile_conflicts(recipe, _profile("alles", *allergies))
+    manager = await _use(
+        hass, setup_integration, diet=household, allergies=allergies, exclude_ingredients=""
+    )
+    assert _check(manager, **PLAIN)[0] is not None
+    assert _check(manager, **{**PLAIN, "ingredients": [*PLAIN["ingredients"], line]})[0] is None
+
+
+@pytest.mark.parametrize(
+    ("line", "diet", "allergen"),
+    [
+        ("200 g Hack (vegan)", "vegan", "laktose"),
+        ("200 g Würstchen (vegetarisch)", "vegetarisch", None),
+        ("100 g Butter, vegan", "vegan", "laktose"),
+        ("200 ml Sahne (laktosefrei)", "vegetarisch", "laktose"),
+        ("200 g Nudeln (glutenfrei)", "vegan", "gluten"),
+        ("200 g Nudeln (Bio, glutenfrei)", "vegan", "gluten"),
+        ("250 g Penne (aus Linsen)", "vegan", "gluten"),
+        ("2 EL Sojasauce (Tamari)", "vegan", "gluten"),
+        ("200 g Müsli ohne Nüsse", "vegan", "nuesse"),
+    ],
+)
+def test_a_note_that_says_it(line: str, diet: str, allergen: str | None) -> None:
+    """A plain "(vegan)" or "(glutenfrei)" still counts."""
+    recipe = _line(line)
+    assert prof.recipe_diet(recipe) == diet
+    assert allergen is None or allergen not in prof.recipe_allergens(recipe)
+
+
+@pytest.mark.parametrize(
+    ("allergen", "names"),
+    [
+        (
+            "laktose",
+            "Tsatsiki|Knoblauchbaguette|Schokodrops|Kartoffelgratin|Pancakes|Tzaziki|Bresso"
+            "|Grießbrei|Milka|Vanilleeis",
+        ),
+        (
+            "ei",
+            "Majonäse|Majo|Pancakes|Schokoküsse|Semmelknödel|Berliner|Lemon Curd|Hefezopf"
+            "|Spiegeleier|Wachteleier|Senfeier|Bio-Eier",
+        ),
+        (
+            "gluten",
+            "Pancakes|Kräcker|Pinsa|Berliner|Backmischung|Mafaldine|Weizen-Mais-Tortillas"
+            "|Mais-Weizen-Tortillas|Dominosteine|Langos|Panini|Maggi",
+        ),
+        (
+            "krebstiere",
+            "Lobster|Crab|Crabsticks|Langostinos|Oyster Sauce|Black Tiger|Black Tiger Garnelen"
+            "|Tom Yam|Scallops",
+        ),
+        (
+            "fisch",
+            "Gravlax|Gravad Lax|Pollack|Hokifilet|Sashimi|Sushi|Hecht|Rochen|Tapenade|Lachsersatz",
+        ),
+        ("nuesse", "Christstollen|Romesco-Sauce|Nussmischung|Makronen|Nussmischung (erdnussfrei)"),
+        ("erdnuesse", "Nussmischung|Cocktailnüsse|Pad Thai|Erd\u00adnuss\u00adbutter"),
+        ("sellerie", "Suppenbund|Wurzelgemüse|Röstgemüse|Kräutersalz"),
+        ("sesam", "Baba Ghanoush|Houmous|Halwa|Baba Ganoush"),
+        ("soja", "Oyster Sauce|Wok-Sauce|Asia-Sauce"),
+    ],
+)
+async def test_everyday_food_of_the_second_look(
+    hass: HomeAssistant, setup_integration: MockConfigEntry, allergen: str, names: str
+) -> None:
+    """More food of the supermarket – also not accepted from the AI."""
+    foods = names.split("|")
+    assert [n for n in foods if allergen not in prof.recipe_allergens(_line(n))] == []
+    manager = await _use(hass, setup_integration, allergies=[allergen], exclude_ingredients="")
+    assert _check(manager, **PLAIN)[0] is not None
+    lines = PLAIN["ingredients"]
+    accepted = [n for n in foods if _check(manager, **{**PLAIN, "ingredients": [*lines, n]})[0]]
+    assert accepted == []
+
+
+@pytest.mark.parametrize(
+    ("allergy", "changes"),
+    [
+        ("ei", {"ingredients": [*PLAIN["ingredients"], "4 Kartoffelknödel"]}),
+        ("sellerie", {"steps": ["Reis garen.", "Mit Gemüsebrühe ablöschen."]}),
+        ("krebstiere", {"steps": ["Reis garen.", "Etwas rote Curry-Paste einrühren."]}),
+    ],
+)
+async def test_what_ready_food_usually_contains(
+    hass: HomeAssistant,
+    setup_integration: MockConfigEntry,
+    allergy: str,
+    changes: dict[str, list[str]],
+) -> None:
+    """Bought potato dumplings have egg, stock has celery – also one only a step names."""
+    manager = await _use(hass, setup_integration, allergies=[allergy], exclude_ingredients="")
+    harmless = [*PLAIN["steps"], "Mit heißem Wasser überbrühen."]
+    assert _check(manager, **{**PLAIN, "steps": harmless})[0] is not None
+    assert _check(manager, **{**PLAIN, **changes})[0] is None
+
+
+@pytest.mark.parametrize(
+    ("allergen", "names"),
+    [
+        ("soja", "Tamarinde|Tamarindenpaste"),
+        ("ei", "Bio-Eisbergsalat|Bio-Eichblattsalat|Leindotteröl|Kartoffelklöße|Schleier"),
+        ("gluten", "Reiskleie|Reisteigblätter|Mais-Tortillas|Maistortillas|Rote Linsen Penne"),
+        ("fisch", "Lammlachse|Schweinelachse|Schweinelachsbraten|Kalbslachs"),
+        ("nuesse", "Nüsslisalat|Erdnüsse"),
+        ("erdnuesse", "Nussmischung (erdnussfrei)|Walnüsse"),
+        ("krebstiere", "Langos|Austernpilze"),
+    ],
+)
+def test_harmless_food_of_the_second_look(allergen: str, names: str) -> None:
+    """Pork loin is no salmon and tamarind no tamari."""
+    assert [n for n in names.split("|") if allergen in prof.recipe_allergens(_line(n))] == []
+
+
+@pytest.mark.parametrize(
+    ("diet", "names"),
+    [
+        (
+            "fleisch",
+            "Käsekrainer|Bries|Kohlrouladen|Lahmacun|Hamburger|Cheeseburger|Döner|Steak"
+            "|Kartoffel-Speck-Pfanne|Schweinelachse|Zunge|Bouletten|Fleisch\u00adwurst",
+        ),
+        ("pescetarisch", "Lobster|Weinbergschnecken|Sushi|Black Tiger|Lachsersatz"),
+        (
+            "vegan",
+            "Hamburger-Brötchen|Hamburger Brötchen|Hot-Dog-Brötchen|Hot Dog Buns|Kebabbrot"
+            "|Steakhouse Pommes|Tamarinde|Tofu-Bolognese|Kokosfleisch",
+        ),
+    ],
+)
+def test_diet_of_the_second_look(diet: str, names: str) -> None:
+    """A roll for burgers is no meat, a Käsekrainer not only cheese."""
+    assert {n: _diet(n) for n in names.split("|") if _diet(n) != diet} == {}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "2 Käsekrainer",
+        "300 g Bries",
+        "4 Kohlrouladen",
+        "200 g Lobster",
+        "1 Lahmacun",
+        "200 g Schnecken",
+        # words nobody knows, although a part of them is a food
+        "200 g Käsegrumbeln",
+        "200 g Lobstar",
+        "200 g Kohlwunder",
+        "200 g Brühe",
+        "200 g Ravioli (Spinat oder Fleisch)",
+    ],
+)
+async def test_unknown_food_is_not_vegetarian(
+    hass: HomeAssistant, setup_integration: MockConfigEntry, line: str
+) -> None:
+    """A part of a word ("Käse", "obst") does not say what a food is."""
+    dish = {**PLAIN, "ingredients": [*PLAIN["ingredients"], line]}
+    manager = setup_integration.runtime_data
+    draft, why = _check(manager, **dish)
+    assert draft is not None, why
+    assert not {"vegan", "vegetarisch"} & set(draft["tags"])
+    manager = await _use(hass, setup_integration, diet="vegetarisch", exclude_ingredients="")
+    assert _check(manager, **PLAIN)[0] is not None and _check(manager, **dish)[0] is None
+
+
+def test_no_meat_is_known_as_vegetarian() -> None:
+    """Everything the shopping list files under meat and fish is meat or fish."""
+    from custom_components.essensplaner.ingredients import _KEYWORDS
+
+    words = {word for word, category in _KEYWORDS if category == "Fleisch & Fisch"}
+    assert {w for w in words if _diet(w) not in ("fleisch", "pescetarisch")} == set()
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        "Falafel|Rösti|Taco Shells|Tsatsiki|Refried Beans|Matcha|Bratlinge",
+        "Räuchertofu|Pak Choi|Rosenkohl|Belugalinsen|Sonnenblumenkerne|Kräuterseitlinge"
+        "|Granatapfelkerne|Backpulver|Suppengrün|Preiselbeeren|Käsesoße|Tomatensuppe",
+        "Eier (Größe M)|Rote Bete|Allgäuer Bergkäse|Ziegenkäse|Crème fraîche|Sour Cream"
+        "|Butter zum Braten|TK-Erbsen|Mais|Baby-Mais|Zucker|Hamburger Brötchen",
+    ],
+)
+async def test_vegetarian_food_is_known(
+    hass: HomeAssistant, setup_integration: MockConfigEntry, names: str
+) -> None:
+    """Common vegetarian food does not cost a vegetarian household its ideas."""
+    manager = setup_integration.runtime_data
+    foods = [(n, parse_ingredient(n)) for n in names.split("|")]
+    assert [n for n, line in foods if air.unknown_diet(manager, [line])] == []
+    assert [n for n in names.split("|") if _diet(n) not in ("vegan", "vegetarisch")] == []
+
+
+@pytest.mark.parametrize(
+    ("hit", "profile", "ingredients", "step"),
+    [
+        # coconut milk is not every milk
+        (True, ("alles", "laktose"), ["400 ml Kokosmilch"], "Mit 200 ml Vollmilch aufgießen."),
+        (True, ("vegan",), ["400 ml Kokosmilch"], "Mit 200 ml Vollmilch aufgießen."),
+        (True, ("alles", "laktose"), ["400 ml Kokosmilch"], "Mit etwas Milch strecken."),
+        (False, ("alles", "laktose"), ["400 ml Kokosmilch"], "Die Milch angießen."),
+        (False, ("alles", "laktose"), ["200 ml laktosefreie Vollmilch"], "Vollmilch angießen."),
+        # nor the vegan cheese every cheese, nor the gluten-free pasta every bread
+        (True, ("vegan",), ["100 g veganer Käse"], "Mit Parmesan bestreuen."),
+        (False, ("vegan",), ["100 g veganer Käse"], "Mit dem Käse bestreuen."),
+        (True, ("alles", "gluten"), ["200 g glutenfreie Nudeln"], "Mit Baguette servieren."),
+        (False, ("alles", "gluten"), ["200 g glutenfreie Penne"], "Die Nudeln kochen."),
+        # another food in brackets, and "nicht"
+        (True, ("vegan",), ["200 g Reis"], "Mit Butter (vegan: Margarine) verfeinern."),
+        (True, ("vegan",), ["200 g Reis"], "Mit nicht veganer Butter verfeinern."),
+        (False, ("vegan",), ["200 g Reis"], "Mit veganer Butter verfeinern."),
+        # rolls for burgers are no meat, other things are
+        (False, ("vegetarisch",), ["4 Hamburger-Brötchen"], "Hamburger-Brötchen toasten."),
+        (True, ("vegetarisch",), ["200 g Reis"], "Mit Käsekrainern servieren."),
+        (True, ("vegetarisch",), ["200 g Reis"], "Den Braten aufschneiden."),
+        (False, ("vegetarisch",), ["200 g Reis"], "Alles kurz braten."),
+        # sizes, colours and smells
+        (False, ("alles", "nuesse"), ["200 g Reis"], "Walnussgroße Kugeln formen."),
+        (False, ("alles", "nuesse"), ["200 g Reis"], "Rösten, bis es nussig duftet."),
+        (False, ("alles", "nuesse"), ["200 g Reis"], "Die Butter nussbraun werden lassen."),
+        (False, ("alles", "nuesse"), ["200 g Reis"], "Haselnussgroße Stücke abstechen."),
+        (True, ("alles", "nuesse"), ["200 g Reis"], "Mit Walnussstücken bestreuen."),
+    ],
+)
+def test_text_conflicts_of_the_second_look(
+    hit: bool, profile: tuple[str, ...], ingredients: list[str], step: str
+) -> None:
+    """Only the ingredient that is meant explains a word of a step."""
+    lines = [parse_ingredient(line) for line in ingredients]
+    recipe = {"name": "Topf", "ingredients": lines, "steps": [step]}
+    assert bool(prof.text_conflicts(recipe, _profile(*profile))) is hit
+
+
+async def test_a_note_does_not_hide_meat_in_a_step(
+    hass: HomeAssistant, setup_integration: MockConfigEntry
+) -> None:
+    """The dish of the checker: a vegan list, sausages with cheese in the step."""
+    manager = await _use(hass, setup_integration, diet="vegetarisch")
+    steps = [*GOOD["steps"], "Mit Käsekrainern servieren."]
+    assert _check(manager)[0] is not None and _check(manager, steps=steps)[0] is None
+
+
+@pytest.mark.parametrize(
+    ("line", "name", "amount"),
+    [
+        ("Cashewkerne", "Cashewkerne", None),
+        ("Camembert", "Camembert", None),
+        ("Cannelloni", "Cannelloni", None),
+        ("Cabanossi", "Cabanossi", None),
+        ("ca. 200 g Mehl", "Mehl", 200),
+        ("ca 200 g Mehl", "Mehl", 200),
+        ("ca.200 g Mehl", "Mehl", 200),
+        ("ca200 g Mehl", "Mehl", 200),
+        ("Circa 2 Zwiebeln", "Zwiebeln", 2),
+        ("etwa 100 ml Sahne", "Sahne", 100),
+        ("~50 g Butter", "Butter", 50),
+        ("etwas Salz", "etwas Salz", None),
+    ],
+)
+def test_about_is_not_the_start_of_a_food(line: str, name: str, amount: float | None) -> None:
+    """ "ca." goes, the "Ca" of the Camembert stays."""
+    parsed = parse_ingredient(line)
+    assert (parsed["name"], parsed["amount"]) == (name, amount)
+
+
+@pytest.mark.parametrize("answer", ["text", "objects"])
+async def test_half_an_emoji_is_not_stored(
+    hass: HomeAssistant, setup_integration: MockConfigEntry, answer: str
+) -> None:
+    """Half of an emoji in an answer could neither be sent nor saved."""
+    bad = {
+        **GOOD,
+        "reason": "lecker \ud83c",
+        "description": "schnell \ud83c gemacht",
+        "steps": [*GOOD["steps"], "Fertig \udf55 servieren \U0001f355."],
+    }
+    text = json.dumps({"recipes": [bad]})
+    if answer == "text":
+        assert "\\ud83c" in text
+        clean = ai.extract_json(text)
+    else:
+        clean = ai.parse_answer("ai_task", {"data": {"recipes": [bad]}}, "ai_task.test")
+    json.dumps(clean, ensure_ascii=False).encode("utf-8")
+    assert clean["recipes"][0]["steps"][-1] == "Fertig  servieren \U0001f355."
+    manager = setup_integration.runtime_data
+    draft, why = _check(manager, **bad)
+    assert draft is not None, why
+    json.dumps(draft, ensure_ascii=False).encode("utf-8")
+    assert draft["trial"]["reason"] == "lecker" and draft["notes"] == "schnell gemacht"
+
+
+async def test_inventing_with_half_an_emoji_saves(
+    hass: HomeAssistant, setup_integration: MockConfigEntry, hass_ws_client: Any
+) -> None:
+    """The panel gets its answer, and saving works afterwards."""
+    bad = {**GOOD, "reason": "lecker \ud83c"}
+    manager, calls = await _with_ai(hass, setup_integration, json.dumps({"recipes": [bad]}))
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id(
+        {"type": "essensplaner/recipe_invent", "start": TODAY.isoformat(), "count": 1}
+    )
+    answer = await client.receive_json()
+    assert answer["success"], answer
+    assert len(calls) >= 1 and manager.trial_recipes
+    await manager.async_save_now()
+
+
+async def test_nested_answers_are_refused() -> None:
+    """An answer of nothing but brackets is no answer."""
+    with pytest.raises(ValueError):
+        ai.extract_json("[" * 5000 + "]" * 5000)
+
+
+async def test_no_names_in_the_week_plan(
+    hass: HomeAssistant, setup_integration: MockConfigEntry
+) -> None:
+    """What a recipe uses of the stock is named by its food only."""
+    manager, calls = await _with_ai(hass, setup_integration, {"plan": [], "order": []})
+    manager.recipes.clear()
+    dishes = [
+        _dish(manager, "Hackfleisch-Pfanne", "400 g Hackfleisch", "2 Zwiebeln"),
+        _dish(manager, "Karotten-Pfanne", "400 g Karotten", "2 Zwiebeln"),
+    ]
+    _stock(manager, "400 g Hackfleisch von Onkel Bert Testmann")
+    rows = season.ai_payload(manager, TODAY, 3, [DINNER], dishes, None, 2)["candidates"]
+    uses = [text for row in rows for text in row.get("uses_up", [])]
+    until = (TODAY + timedelta(days=1)).isoformat()
+    assert uses == [f"Hackfleisch (bis {until})"]
+    with pytest.raises(HomeAssistantError):  # the answer names no recipe
+        await season.async_ai_plan(hass, manager, TODAY, 3, [DINNER])
+    assert calls
+    for sent in (json.dumps(rows, ensure_ascii=False), *(c["instructions"] for c in calls)):
+        assert "Hackfleisch (bis " in sent
+        for private in ("Bert", "Testmann", "Onkel"):
+            assert private not in sent, private
+
+
+async def test_no_names_in_the_tastes(
+    hass: HomeAssistant, setup_integration: MockConfigEntry
+) -> None:
+    """Favourite dishes and dislikes are typed, too: only their food goes to the AI."""
+    manager, calls = await _with_ai(hass, setup_integration, {"recipes": [GOOD]})
+    pid = people.add_person(manager, "Clementine Testfrau")
+    tastes = {
+        "favorites": ["Samuels Lasagne", "Clementines Pizza", "Pad Thai", "Zauberei von Oma"],
+        "dislikes": ["Rosenkohl", "Omas Leber", "Rote Bete"],
+        "eats_along": True,
+    }
+    people.save_person(manager, pid, tastes, None)
+    person = prof.summary_texts(manager.profile)["personen"][0]
+    assert person["lieblingsessen"] == ["Lasagne", "Pizza", "Pad Thai"]
+    assert person["mag_nicht"] == ["Rosenkohl", "Leber", "Rote Bete"]
+    assert set(air.household(manager)["mag_nicht"]) >= {"Rosenkohl", "Leber", "Rote Bete"}
+    # the rules keep the text as it was typed
+    assert "Omas Leber" in manager.profile.excluded
+    await air.async_invent(hass, manager, TODAY, 7, [DINNER])
+    occasion = occasions.create_occasion(manager, "geburtstag", TODAY + timedelta(days=3))
+    payload = json.dumps(occasions.ai_payload(manager, occasion, {}), ensure_ascii=False)
+    for sent in (payload, *(c["instructions"] for c in calls)):
+        assert "Lasagne" in sent and "Leber" in sent
+        for private in ("Samuel", "Clementine", "Testfrau", "Oma"):
+            assert private not in sent, private

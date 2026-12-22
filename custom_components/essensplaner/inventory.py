@@ -2360,14 +2360,19 @@ def rescues(
     last: date,
 ) -> list[tuple[str, str]]:
     """What a recipe uses of the stock that ends until last or has to go soon anyway (1.9.0,
-    for the AI's week plan): [(name, last good day or "")], the most urgent first."""
+    for the AI's week plan): [(name, last good day or "")], the most urgent first. The name
+    is what the AI may know (_ai_name()): never "Hackfleisch von Onkel Bert"."""
     if ctx is None:
         return []
+    names: dict[int, str] = ctx.setdefault("ai_names", {})
     found = []
     for pool, level, _left in _matches(manager, recipe, servings, ctx):
         until = str(pool.item.get("best_before") or "")[:10]
         if level or (until and until <= last.isoformat()):
-            found.append((-level, until or "9999", pool.item["name"], until))
+            if (name := names.get(id(pool))) is None:
+                name = names[id(pool)] = _ai_name(manager, pool.item)
+            if name:
+                found.append((-level, until or "9999", name, until))
     return [(name, until) for _level, _sort, name, until in sorted(found)][:3]
 
 

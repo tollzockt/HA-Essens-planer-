@@ -122,7 +122,8 @@ _AMOUNT_RE = re.compile(
     rf"^(?P<a1>{_NUMBER})(?:\s*(?:-|–|—|bis)\s*(?P<a2>{_NUMBER}))?\s*(?P<rest>.*)$",
     re.IGNORECASE,
 )
-_PREFIX_RE = re.compile(r"^(?:ca\.?|circa|etwa|ungefähr|~)\s*", re.IGNORECASE)
+# "ca. 200 g", "ca 200 g" – not the start of "Cashewkerne" or "etwas"
+_PREFIX_RE = re.compile(r"^(?:(?:ca|circa|etwa|ungefähr)(?![^\W\d_])\.?|~)\s*", re.IGNORECASE)
 _PLURAL_SUFFIX_RE = re.compile(r"\((?:n|en|e|s|er|nen)\)", re.IGNORECASE)
 _PAREN_RE = re.compile(r"\s*\(([^)]*)\)\s*")
 _UNIT_TOKEN_RE = re.compile(r"^(?P<unit>[^\W\d_]+\.?)(?=\s|$|[,(])\s*(?P<name>.*)$")
