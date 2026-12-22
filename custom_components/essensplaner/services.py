@@ -20,7 +20,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 import voluptuous as vol
 
-from . import inventory
+from . import inventory, leftovers
 from .aldi import SOURCE_ALDI, async_find_aldi_stores, async_refresh_aldi_prices
 from .branches import RADIUS_KM_RANGE, ROUTE_RADIUS_RANGE, async_find_branches
 from .catalog import catalog_plan, leaflets_view, marktguru_paused, pause_marktguru, paused_message
@@ -273,6 +273,12 @@ MARK_COOKED_SCHEMA = vol.Schema(
         vol.Optional(ATTR_RECIPE): cv.string,
         vol.Optional(ATTR_DATE): cv.string,
         vol.Optional(ATTR_MEAL): cv.string,
+        # 1.9.0: False = "doch nicht gekocht"; what is left over goes into the stock
+        vol.Optional("cooked", default=True): cv.boolean,
+        vol.Optional("leftover_portions"): vol.All(
+            vol.Coerce(float), vol.Range(min=0, max=leftovers.MAX_PORTIONS)
+        ),
+        vol.Optional("leftover_location"): cv.string,
     }
 )
 MOVE_MEAL_SCHEMA = vol.Schema(
@@ -707,7 +713,13 @@ def resolve_leftover(
             src_meal = found[1]
         else:
             order = [manager.default_meal, *reversed(ALL_MEALS)]
-            cooked = [m for m in order if m in planned and not planned[m].get("leftover_of")]
+            cooked = [
+                m
+                for m in order
+                if m in planned
+                and not planned[m].get("leftover_of")
+                and not planned[m].get("from_stock")
+            ]
             src_meal = next(
                 (m for m in cooked if planned[m].get("recipe_id")), cooked[0] if cooked else None
             )
@@ -1034,8 +1046,27 @@ def async_setup_services(hass: HomeAssistant) -> None:
         recipe = None
         if name := call.data.get(ATTR_RECIPE):
             recipe = manager.resolve_recipe(name=name)
-        recipe = manager.mark_cooked(recipe, day, meal)
-        return {"recipe": manager.recipe_summary(recipe) if recipe else None}
+        if not call.data["cooked"]:
+            slot = leftovers.slot_of(manager, recipe, day, meal)
+            if slot is None:
+                raise ServiceValidationError(
+                    translation_domain=DOMAIN,
+                    translation_key="meal_not_planned",
+                    translation_placeholders={"date": day.isoformat()},
+                )
+            return manager.unmark_cooked(day, slot)
+        recipe, portions = leftovers.cooked_with_portions(
+            manager,
+            recipe,
+            day,
+            meal,
+            call.data.get("leftover_portions"),
+            call.data.get("leftover_location"),
+        )
+        result = {"recipe": manager.recipe_summary(recipe) if recipe else None}
+        if portions is not None:
+            result["portions"] = portions
+        return result
 
     async def move_meal(call: ServiceCall) -> ServiceResponse:
         manager = get_manager(hass)

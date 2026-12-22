@@ -160,6 +160,12 @@
         "recipes": "Recipes",
         "all": "Articles and recipes"
       }
+    },
+    "leftover_location": {
+      "options": {
+        "kuehlschrank": "Fridge",
+        "gefrierschrank": "Freezer"
+      }
     }
   },
   "entity": {
@@ -277,6 +283,24 @@
     },
     "inventory_rules_full": {
       "message": "There are already {count} minimum stock rules – please remove one first."
+    },
+    "portions_invalid": {
+      "message": "How many portions? Up to {count} are possible."
+    },
+    "portions_not_enough": {
+      "message": "There is not enough of “{title}” left – free: {left}."
+    },
+    "portions_expired": {
+      "message": "“{title}” is only good until {date}"
+    },
+    "meal_slot_taken": {
+      "message": "Something is already planned for {meal} on {date}"
+    },
+    "move_to_past": {
+      "message": "A meal can only be moved to today or a later day."
+    },
+    "no_free_slot": {
+      "message": "There is no free slot in the plan in the next {days} days."
     },
     "inventory_rule_not_found": {
       "message": "This minimum stock rule does not exist (any more)."
@@ -917,6 +941,18 @@
         "meal": {
           "name": "Meal",
           "description": "Breakfast, lunch, snack or dinner."
+        },
+        "cooked": {
+          "name": "Cooked",
+          "description": "Off: the meal was not cooked after all – its ingredients go back into the stock."
+        },
+        "leftover_portions": {
+          "name": "Portions left over",
+          "description": "Cooked portions that go into the stock (they can be planned later)."
+        },
+        "leftover_location": {
+          "name": "Portions go into",
+          "description": "Fridge (good for 3 days) or freezer (90 days)."
         }
       }
     },

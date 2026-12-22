@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 from .const import AI_FEATURE_SEASON, CONF_SEASON_AWARE, DEFAULT_SEASON_AWARE, STRATEGY_SEASONAL
 from .dates import WEEKDAY_NAMES, advent_start, easter
 from .ingredients import fold
+from .leftovers import STOCK_REASON
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -1194,6 +1195,10 @@ def add_reasons(
     if isinstance(entry.get("leftover_of"), dict):
         # 1.5.1: a day without cooking gets the leftovers of the cooking day before
         entry["reasons"] = ["🍲 Kein Kochtag – Reste mitkochen"]
+    elif isinstance(entry.get("from_stock"), dict):
+        # 1.9.0: cooked portions of the stock
+        hint = entry["from_stock"].get("hint")
+        entry["reasons"] = [STOCK_REASON, *([hint] if hint else [])]
     elif recipe is not None:
         entry["reasons"] = suggest_reasons(
             manager,
