@@ -939,6 +939,8 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
             result["reason"] = "no_recipes" if not manager.recipes else "no_match"
             if all(r["state"] != NONE for r in rows):
                 result["reason"] = "no_cooking"
+        elif rows and all(r["state"] == OVER for r in rows):
+            result["reason"] = "over"
         elif not any(r["state"] == FREE for r in rows):
             result["reason"] = "all_planned"
     return result

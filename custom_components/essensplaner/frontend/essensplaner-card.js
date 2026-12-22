@@ -186,12 +186,17 @@ class EssensplanerCard extends HTMLElement {
     return (this._data.occasions || []).filter((o) => o.date === iso);
   }
 
+  /** A recipe of the book, else one on trial (1.9). */
+  _recipe(id) {
+    return id ? this._data.recipes.find((r) => r.id === id) || (this._data.trial_recipes || []).find((r) => r.id === id) : undefined;
+  }
+
   _thumb(entry, mealId) {
-    const recipe = this._data.recipes.find((r) => r.id === entry?.recipe_id);
+    const recipe = this._recipe(entry?.recipe_id);
     const url = this._config.show_images && recipe && safeUrl(recipe.image);
     if (url) return `<span class="thumb" style="background-image:url('${url}')"></span>`;
     const fallback = MEAL_STYLE[mealId]?.icon || "🍽️";
-    return `<span class="thumb">${entry?.cooked ? "✅" : recipe ? dishEmoji(recipe.name) : entry ? "📝" : fallback}</span>`;
+    return `<span class="thumb">${entry?.cooked ? "✅" : entry?.from_stock ? "🍲" : recipe ? dishEmoji(recipe.name) : entry ? "📝" : fallback}</span>`;
   }
 
   _render() {
@@ -231,8 +236,8 @@ class EssensplanerCard extends HTMLElement {
       .map((id) => {
         const entry = plan[id];
         const color = MEAL_STYLE[id]?.color || "var(--primary-color)";
-        const recipe = this._data.recipes.find((r) => r.id === entry?.recipe_id);
-        const sub = entry ? [entry.servings ? `${entry.servings} Portionen` : "", recipe?.total_time ? `${recipe.total_time} min` : "", entry.note || ""].filter(Boolean).join(" · ") : "";
+        const recipe = this._recipe(entry?.recipe_id);
+        const sub = entry ? [entry.servings ? `${entry.servings} Portionen` : "", recipe?.total_time && !entry.from_stock && !entry.leftover_of ? `${recipe.total_time} min` : "", entry.note || ""].filter(Boolean).join(" · ") : "";
         return `<div class="meal ${entry ? "" : "empty"}" style="--meal-color:${color}" data-open>
             ${this._thumb(entry, id)}
             <div><div class="lbl">${esc(this._label(id))}</div><div class="t">${entry ? esc(entryTitle(entry, today)) : "noch nichts geplant"}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ""}</div>
@@ -256,12 +261,12 @@ class EssensplanerCard extends HTMLElement {
     if (!up) {
       return `<div class="wrap">${this._head("Nächste Mahlzeit")}<div class="msg" data-open>Es ist nichts geplant. Tippe, um den Essensplaner zu öffnen.</div></div>`;
     }
-    const recipe = this._data.recipes.find((r) => r.id === up.entry.recipe_id);
+    const recipe = this._recipe(up.entry.recipe_id);
     const url = this._config.show_images && recipe && safeUrl(recipe.image);
     const color = MEAL_STYLE[up.meal]?.color || "var(--primary-color)";
-    const sub = [up.time ? `${up.time} Uhr` : "", up.entry.servings ? `${up.entry.servings} Portionen` : "", recipe?.total_time ? `⏱ ${recipe.total_time} min` : ""].filter(Boolean).join(" · ");
+    const sub = [up.time ? `${up.time} Uhr` : "", up.entry.servings ? `${up.entry.servings} Portionen` : "", recipe?.total_time && !up.entry.from_stock && !up.entry.leftover_of ? `⏱ ${recipe.total_time} min` : ""].filter(Boolean).join(" · ");
     let ingredients = "";
-    if (this._config.show_ingredients && recipe?.ingredients?.length) {
+    if (this._config.show_ingredients && recipe?.ingredients?.length && !up.entry.from_stock && !up.entry.leftover_of) {
       // nicely formatted (scaled) lines from the "next meal" sensor, if it shows the same meal
       const sensor = this._hass?.states?.[this._data.entities?.next_meal];
       let lines = sensor?.attributes?.date === up.date && sensor?.attributes?.meal === up.meal ? sensor.attributes.ingredients : null;

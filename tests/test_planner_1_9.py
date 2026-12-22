@@ -587,3 +587,13 @@ async def test_a_variant_is_kept_on_trial(
     assert set(manager.trial_recipes) == {"draft1"}
     assert manager.plan[slot[0]][DINNER]["recipe_id"] == "draft1"
     assert manager.recipe("draft1")["trial"]["base_name"] == base["name"]
+
+
+async def test_a_week_that_is_over_says_so(
+    hass: HomeAssistant, manager: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing is planned, but the day is over: that is not "alles geplant"."""
+    monkeypatch.setattr(type(manager), "meal_over", lambda self, day, meal: True)
+    manager.plan.clear()
+    view = await proposals.async_propose(hass, manager, "u", manager.today(), 1, {})
+    assert view["count"] == 0 and view["reason"] == "over"
