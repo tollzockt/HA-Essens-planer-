@@ -1519,8 +1519,11 @@ def person_texts(person: Person) -> dict[str, Any]:
 
 
 def people_texts(profile: Profile) -> list[dict[str, Any]]:
-    """Who eats along, for the AI: the short name and the preferences – nothing else."""
-    return [{"name": person.name, **person_texts(person)} for person in profile.people]
+    """Who eats along, for the AI: "Person 1" and the preferences – never a name (1.9.0)."""
+    return [
+        {"name": f"Person {number}", **person_texts(person)}
+        for number, person in enumerate(profile.people, 1)
+    ]
 
 
 __all__ = [

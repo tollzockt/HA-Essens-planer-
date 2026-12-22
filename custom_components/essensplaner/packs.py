@@ -348,7 +348,8 @@ def pack_of(
 ) -> tuple[float, str] | None:
     """The pack an ingredient is bought in, (amount, unit) in g / ml / Stück: the product of
     its shopping item, the main store's product (product database), a real price of it,
-    else the usual pack of a fresh thing, else the estimate's pack."""
+    else the estimate's pack (1.9.0: the one the shopping list is priced with), else the
+    usual pack of a fresh thing."""
     if ("pack", key) in memo:
         return memo[("pack", key)]
     found: tuple[float, str] | None = None
@@ -372,9 +373,14 @@ def pack_of(
         if entry is not None and entry.real:
             found = _base_pack(entry.amount, entry.unit)
     if found is None:
-        found = shelf(name, category).pack
-    if found is None and entry is not None:
-        found = _base_pack(entry.amount, entry.unit)
+        usual = shelf(name, category).pack
+        if entry is not None:
+            found = _base_pack(entry.amount, entry.unit)
+            if found and usual and (found[1] == "Stück") != (usual[1] == "Stück"):
+                found = None  # a price per piece says nothing about the pack
+            elif found and usual and found[1] != usual[1]:
+                found = (found[0], usual[1])  # 200 ml cream are told as 200 g
+        found = found or usual
     memo[("pack", key)] = found
     return found
 
@@ -391,6 +397,9 @@ class Use:
     days: int
     freeze: bool
     art: str = ""
+    # the first ingredient's own key and aisle (to find it in the stock, 1.9.0)
+    raw: str = ""
+    category: str | None = None
 
 
 @dataclass
@@ -410,6 +419,9 @@ class Rest:
     freeze: bool
     art: str = ""
     used_by: list[tuple[date, str]] = field(default_factory=list)
+    # 1.9.0: it is a row of the stock (which counts it itself, inventory.context())
+    stock: bool = False
+    raw: str = ""
 
     @property
     def text(self) -> str:
@@ -477,6 +489,8 @@ def ingredient_uses(
                 found.days,
                 found.freeze,
                 found.art if found.label else "",
+                key,
+                category,
             )
     return list(merged.values())
 
@@ -502,30 +516,50 @@ def plan_packs(
     days: int,
     skip: tuple[str, str] | None = None,
     memo: dict[Any, Any] | None = None,
+    cooking: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     """Follow the opened packs of fresh food through the planned meals of these days (in
     the order they are cooked; skip: one slot (ISO date, meal) left out).
 
     Returns {"slots": {(ISO date, meal): {"uses": [texts "♻️ …"], "whole": [texts "ganze
-    Packung verwenden: …"], "rests": [Rest]}}, "rests": [Rest still open at the end – the
-    big ones]}. A rest of at most WHOLE_SHARE of the pack that no later meal uses is cooked
-    with its meal (whole); a bigger one stays a rest."""
+    Packung verwenden: …"], "whole_keys": {keys of these packs that are in stock}, "rests":
+    [Rest]}}, "rests": [Rest still open at the end – the big ones]}. A rest of at most
+    WHOLE_SHARE of the pack that no later meal uses is cooked with its meal (whole); a
+    bigger one stays a rest.
+
+    1.9.0, one count with the stock: a coming meal opens a new pack only for what the stock
+    does not have; the rest of a stock row is a Rest with stock True (the hints show it, the
+    suggestions leave it to inventory.context()). A cooked meal leaves no rest of its own
+    when the stock follows the thing. cooking: a slot that is being cooked right now (it
+    counts as not cooked yet)."""
+    from . import inventory
+
     memo = memo if memo is not None else {}
     slots: dict[tuple[str, str], dict[str, Any]] = {}
     state: dict[str, Rest] = {}
+    in_stock: dict[str, Rest] = {}
+    pools = inventory.pools(manager, memo) if manager.inventory else []
+    today = manager.today()
+
+    def slot_of(iso: str, meal: str) -> dict[str, Any]:
+        return slots.setdefault(
+            (iso, meal), {"uses": [], "whole": [], "whole_keys": set(), "rests": []}
+        )
+
     for offset in range(max(1, days)):
         day = start + timedelta(days=offset)
         iso = day.isoformat()
         meals = manager.plan.get(iso, {})
         for meal in sorted(meals, key=manager._meal_rank):
             entry = meals[meal]
-            if skip == (iso, meal):
+            if skip == (iso, meal) or entry.get("not_cooked"):
                 continue
             found, _without, _counted = manager.entry_ingredients(day, meal, entry)
             if not found:
                 continue
-            slot = slots.setdefault((iso, meal), {"uses": [], "whole": [], "rests": []})
+            slot = slot_of(iso, meal)
             title = str(entry.get("title") or "")
+            done = cooking != (iso, meal) and (bool(entry.get("cooked")) or day < today)
             for use in ingredient_uses(manager, [i for i, _ in found], day, memo):
                 rest = state.get(use.key)
                 available = rest.amount if rest is not None and day <= rest.until else 0.0
@@ -540,6 +574,39 @@ def plan_packs(
                 remaining = use.need - taken
                 if _tiny(remaining, use.pack, use.unit):
                     continue
+                if pools and done:
+                    row = next(
+                        (
+                            p
+                            for p in pools
+                            if p.amount > 0 and inventory.same_thing(p.item["key"], use.raw)
+                        ),
+                        None,
+                    )
+                    if row is not None:
+                        # cooked: the stock says what is left of it
+                        in_stock[use.key] = _stock_rest(row, use, day, meal, title, remaining)
+                        continue
+                if done and _was_in_stock(entry, use):
+                    continue  # it came out of the stock and is used up
+                if pools and not done:
+                    missing, used = inventory._take(
+                        pools, use.raw, use.category, {use.unit: remaining}, day
+                    )
+                    if used:
+                        opened = in_stock.get(use.key)
+                        if (
+                            opened is not None
+                            and opened.day != day
+                            and day <= opened.until
+                            and not _tiny(opened.amount, opened.pack, opened.unit)
+                        ):
+                            slot["uses"].append(use_text(opened, day))
+                        need = remaining - missing.get(use.unit, 0.0)
+                        in_stock[use.key] = _stock_rest(used[-1][0], use, day, meal, title, need)
+                        remaining = missing.get(use.unit, 0.0)
+                        if _tiny(remaining, use.pack, use.unit):
+                            continue
                 packs = max(1, math.ceil(remaining / use.pack - 1e-6))
                 left = packs * use.pack - remaining
                 kept = rest.amount if rest is not None and day <= rest.until and taken else 0.0
@@ -558,24 +625,76 @@ def plan_packs(
                     use.art,
                 )
     open_rests: list[Rest] = []
-    for rest in state.values():
+    for rest in [*state.values(), *in_stock.values()]:
         if _tiny(rest.amount, rest.pack, rest.unit):
             continue
-        slot = slots.setdefault(
-            (rest.day.isoformat(), rest.meal), {"uses": [], "whole": [], "rests": []}
-        )
+        slot = slot_of(rest.day.isoformat(), rest.meal)
         if rest.amount <= WHOLE_SHARE * rest.pack + 1e-6:
             bought = rest.need + rest.amount
             slot["whole"].append(
                 f"ganze Packung verwenden: {_exact(bought, rest.unit)} "
                 f"statt {_exact(rest.need, rest.unit)} {rest.label}"
             )
+            if rest.stock:
+                slot["whole_keys"].add(rest.raw)
             continue
         if rest.amount < REST_MIN.get(rest.unit, 0.0):
             continue  # half a leek: no hint
         slot["rests"].append(rest)
         open_rests.append(rest)
     return {"slots": slots, "rests": open_rests}
+
+
+def _stock_rest(pool: Any, use: Use, day: date, meal: str, title: str, need: float) -> Rest:
+    """The rest of the opened pack of a stock row after a meal took from it (amount 0: the
+    row holds whole packs, is frozen or counted in another unit)."""
+    from . import inventory
+
+    size = pool.pack_size or pool.pack or use.pack
+    same = pool.unit == use.unit or {pool.unit, use.unit} <= {"g", "ml"}
+    rest = 0.0
+    if same and size and not inventory.is_frozen(pool.item):
+        _full, rest = inventory.split_packs(pool.amount, size)
+    until = day + timedelta(days=use.days)
+    if pool.until is not None:
+        until = min(until, pool.until)
+    return Rest(
+        use.key,
+        use.label,
+        rest,
+        size or use.pack,
+        use.unit,
+        day,
+        until,
+        meal,
+        title,
+        need,
+        use.freeze,
+        use.art,
+        stock=True,
+        raw=use.raw,
+    )
+
+
+def _was_in_stock(entry: dict[str, Any], use: Use) -> bool:
+    """Did a cooked meal take this thing out of the stock (1.9.0)?"""
+    from . import inventory
+
+    return any(
+        inventory.same_thing(str((record.get("row") or {}).get("key") or ""), use.raw)
+        for record in entry.get("stock_taken") or []
+        if isinstance(record, dict)
+    )
+
+
+def whole_keys(manager: EssensplanerManager, day: date, meal: str) -> set[str]:
+    """The things in stock of which a meal that is being cooked uses up the whole pack (its
+    hint said so: the small rest is cooked with it, no later meal needs it; 1.9.0)."""
+    if not enabled(manager) or not manager.inventory:
+        return set()
+    slot = (day.isoformat(), meal)
+    found = plan_packs(manager, day, WINDOW_DAYS + 1, cooking=slot)
+    return set((found["slots"].get(slot) or {}).get("whole_keys") or ())
 
 
 def use_text(rest: Rest, day: date) -> str:
@@ -600,6 +719,8 @@ def context(
     found = plan_packs(manager, start, 2 * WINDOW_DAYS + 1, skip, memo)
     rests: dict[str, Rest] = {}
     for rest in found["rests"]:
+        if rest.stock:
+            continue  # counted by inventory.context()
         days = (rest.until - rest.day).days
         if rest.day <= day <= rest.until or (rest.day > day and (rest.day - day).days <= days):
             rests[rest.key] = rest
@@ -753,5 +874,5 @@ def open_rests(manager: EssensplanerManager, start: date, days: int) -> list[dic
             "use_until": rest.until.isoformat(),
         }
         for rest in found["rests"]
-        if rest.until >= start
+        if rest.until >= start and not rest.stock
     ]

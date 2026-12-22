@@ -2428,7 +2428,7 @@ def ai_payload(
         ],
         "ausgeschlossen": list(manager.profile.excluded),
         # 1.5.1: diet and allergies (preferences only, no personal data; with personal
-        # tastes: first names and what they like or do not eat)
+        # tastes: "Person 1" and what they like or do not eat – no names, 1.9.0)
         "profil": {
             k: v
             for k, v in summary_texts(manager.profile).items()

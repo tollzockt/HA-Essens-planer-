@@ -122,7 +122,80 @@ _PIECE_WEIGHTS = {
     "birne": 170,
     "pfirsich": 150,
     "kiwi": 80,
+    # 1.9.0: a whole cabbage is no 120-g piece (half a white cabbage was 18 €)
+    "weisskohl": 1200,
+    "rotkohl": 1200,
+    "wirsing": 1000,
+    "spitzkohl": 800,
+    "chinakohl": 800,
+    "blumenkohl": 900,
+    "knollensellerie": 700,
+    "sellerie": 700,
+    "staudensellerie": 40,
+    "fenchel": 250,
+    "fenchelknolle": 250,
+    "porree": 250,
+    "bete": 150,
+    "pastinake": 120,
+    "petersilienwurzel": 80,
+    "maiskolbe": 250,
+    "eisbergsalat": 400,
+    "kopfsalat": 300,
+    "romanasalat": 300,
+    "salatherz": 150,
+    "paprikaschote": 160,
+    "jalapeno": 15,
+    "pfirsiche": 150,
+    "nektarine": 130,
+    "pflaume": 40,
+    "zwetschge": 40,
+    "aprikose": 45,
+    "feige": 50,
+    "granatapfel": 300,
+    "ananas": 1200,
+    "baguette": 250,
+    "ciabatta": 300,
+    "fladenbrot": 400,
+    "pitabrote": 80,
+    "pitabrot": 80,
+    "broetchen": 60,
+    "burgerbroetchen": 60,
+    "wrap": 60,
+    "tortilla": 60,
+    "weizentortilla": 60,
+    "lasagneplatte": 18,
+    "kotelett": 180,
+    "rumpsteak": 200,
+    "gaensekeule": 350,
+    "entenkeule": 300,
+    "entenbrust": 300,
+    "haehnchenfluegel": 80,
+    "rostbratwuerste": 100,
+    "forelle": 300,
+    "fischfilet": 125,
+    "cocktailkirschen": 5,
+    "zimtstange": 4,
+    "vanilleschote": 3,
+    "sternani": 1,
+    "eigelb": 20,
+    "eiweiss": 35,
 }
+# 1.9.0: things that are one portion whatever they are filled with: a "Pizza Snack Salami" is
+# no slice of salami (the longest match first; whole words, or the end of one: "Steinofenpizza")
+_READY_PIECES: tuple[tuple[str, float], ...] = (
+    ("pizza snack", 150.0),
+    ("pizzasnack", 150.0),
+    ("flammkuchen", 250.0),
+    ("sandwich", 180.0),
+    ("croissant", 60.0),
+    ("baguette", 250.0),
+    ("doener", 350.0),
+    ("burger", 180.0),
+    ("brezel", 85.0),
+    ("breze", 85.0),
+    ("pizza", 350.0),
+    ("snack", 120.0),
+)
 
 _NOTE_AMOUNT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l)\b", re.IGNORECASE)
 _NOTE_COUNT_RE = re.compile(r"(\d+)\s*(?:Stück|Stk\.?|St\.)", re.IGNORECASE)
@@ -139,6 +212,15 @@ _CATEGORY_PIECE = {
     "Milchprodukte & Eier": 60.0,
     "Gewürze, Öle & Saucen": 0.5,
 }
+
+
+def _ready_piece(key: str) -> float | None:
+    """The weight of one piece of a filled or baked snack ("Pizza Snack Salami": 150 g)."""
+    padded = f" {key} "
+    for words, weight in _READY_PIECES:
+        if f"{words} " in padded:
+            return weight
+    return None
 
 
 def _full_key(name: str) -> str:
@@ -247,6 +329,8 @@ def convert(
         size = _BUND_WEIGHTS.get(last, 30.0) if target == "Bund" else _PCK_WEIGHTS.get(last, 15.0)
         return grams / size
     weight = _PIECE_WEIGHTS.get(key.replace(" ", "")) or _PIECE_WEIGHTS.get(_last_word(key))
+    if not weight and (unit == "Stück" or target == "Stück"):
+        weight = _ready_piece(key)
     if not weight and (unit == "Stück" or target == "Stück"):
         weight = 0.5 if spice else _CATEGORY_PIECE.get(category or "", 60.0)
     if unit == "Stück" and target in ("g", "ml") and weight:

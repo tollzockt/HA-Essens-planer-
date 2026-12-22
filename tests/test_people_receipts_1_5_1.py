@@ -161,19 +161,19 @@ def test_boosts_add_up_and_favourites_win() -> None:
     assert profile_likes({"id": "n", "name": "Brokkoli-Nudelauflauf"}, fan) == [
         "⭐ Lieblingsessen von Kim"
     ]
-    # the AI gets short names and preferences, nothing else
+    # the AI gets "Person 1" and the preferences, never a name (1.9.0)
     texts = summary_texts(profile_from_options(HOUSEHOLD, ["Pilze"], (SAM, ALEX)))
     assert texts["ernaehrung"] == "Vegetarisch" and texts["allergien"] == ["Gluten", "Nüsse"]
     assert texts["personen"] == [
         {
-            "name": "Sam",
+            "name": "Person 1",
             "ernaehrung": "Vegetarisch",
             "allergien": ["Nüsse"],
             "mag_nicht": ["Oliven"],
             "lieblingsessen": ["Lasagne"],
             "kuechen": ["Asiatisch"],
         },
-        {"name": "Alex", "kuechen": ["Italienisch"], "aromen": ["scharf"]},
+        {"name": "Person 2", "kuechen": ["Italienisch"], "aromen": ["scharf"]},
     ]
 
 

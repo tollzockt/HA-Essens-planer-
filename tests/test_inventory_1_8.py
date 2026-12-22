@@ -218,6 +218,10 @@ async def test_group_view(hass: HomeAssistant, manager: Any) -> None:
         "note": "Vom Wochenmarkt",
         "category": early["category"],
         "product_id": None,
+        # 1.9.0
+        "check": False,
+        "unusable": 0,
+        "dish": None,
     }
     assert group["lots"] == [
         {
@@ -229,6 +233,10 @@ async def test_group_view(hass: HomeAssistant, manager: Any) -> None:
             "best_before": "2026-11-06",
             "days_left": 2,
             "state": "urgent",
+            "added": early["added"],
+            "estimated_until": None,
+            "usable": True,
+            "check": False,
         },
         {
             "id": late["id"],
@@ -239,6 +247,10 @@ async def test_group_view(hass: HomeAssistant, manager: Any) -> None:
             "best_before": "2026-11-20",
             "days_left": 16,
             "state": "ok",
+            "added": late["added"],
+            "estimated_until": None,
+            "usable": True,
+            "check": False,
         },
     ]
     assert group["rule"] is None and group["product"] is None
@@ -1112,19 +1124,19 @@ async def test_needs_of_packs(hass: HomeAssistant, manager: Any) -> None:
 
     powder = bought("Backpulver", "3 x 16 g")
     sugar = bought("Zucker", "1 kg")
-    wraps = bought("Tortillas", "370 g")
+    wraps = bought("Kartoffelpuffer", "370 g")
     assert (powder["amount"], sugar["pack"], wraps["pack"]) == (48.0, 1000.0, 370.0)
     cake = manager.add_recipe(
         {
             "name": "Rührkuchen Test",
             "servings": 2,
-            "ingredients": "1 Pck. Backpulver\n1 Pck. Vanillin-Zucker\n4 Tortillas",
+            "ingredients": "1 Pck. Backpulver\n1 Pck. Vanillin-Zucker\n4 Kartoffelpuffer",
         }
     )
     manager.mark_cooked(cake)
     assert _total(manager, "Backpulver") == 33.0  # one sachet
     assert _total(manager, "Zucker") > 900.0  # not the whole kilo
-    assert _total(manager, "Tortillas") == 370.0
+    assert _total(manager, "Kartoffelpuffer") == 370.0
 
 
 async def test_rule_follows_another_unit(hass: HomeAssistant, manager: Any) -> None:

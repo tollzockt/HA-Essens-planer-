@@ -466,6 +466,7 @@ _ADJECTIVES = {
 _UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
 
 
+@functools.lru_cache(maxsize=16384)
 def fold(text: str) -> str:
     """Lower case + umlaut folding + whitespace cleanup ('Crème fraîche' -> 'creme fraiche')."""
     text = text.lower().translate(_UMLAUTS)
@@ -651,6 +652,7 @@ def strip_article(text: str) -> str:
 _PRODUCT_ADJECTIVES = {"gehackt": "tomate", "gehackte": "tomate", "gehackter": "tomate"}
 
 
+@functools.lru_cache(maxsize=16384)
 def ingredient_key(name: str) -> str:
     """Return a key used to merge equal ingredients."""
     raw = name.lower().split()
@@ -666,6 +668,30 @@ def ingredient_key(name: str) -> str:
     ]
     folded = fold(" ".join(words)) or fold(name)
     return " ".join(_singular(w) for w in folded.split())
+
+
+_EGG_PARTS = ("eigelb", "eiweiss", "eiklar")
+
+
+@functools.lru_cache(maxsize=16384)
+def related_keys(wanted: str, key: str) -> bool:
+    """Is an ingredient (its key) what somebody has at home ("Hack" – "Rinderhack",
+    "Tomaten" – "gehackte Tomaten")? Whole words or the start or end of a word, short names
+    only as whole words: "Eier" are no "Reis" and no "Weizenmehl" (1.9.0)."""
+    if not wanted or not key:
+        return False
+    if wanted == key:
+        return True
+    short, long = sorted((wanted, key), key=len)
+    parts, words = short.split(), long.split()
+    if all(part in words for part in parts):
+        return True
+    if short == "ei":
+        return any(word in _EGG_PARTS for word in words)
+    return all(
+        len(part) >= 4 and any(w.startswith(part) or w.endswith(part) for w in words)
+        for part in parts
+    )
 
 
 def is_pantry_item(name: str, pantry: list[str]) -> bool:

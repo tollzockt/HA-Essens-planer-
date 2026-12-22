@@ -948,7 +948,16 @@ def ai_payload(
         day = start + timedelta(days=offset)
         for meal, entry in manager.plan.get(day.isoformat(), {}).items():
             if entry.get("title"):
-                planned.append({"date": day.isoformat(), "meal": meal, "name": entry["title"]})
+                # 1.9.0: only names of recipes – a text of one's own may name somebody
+                # ("Essen bei Oma")
+                own = manager.recipes.get(entry.get("recipe_id") or "") is None
+                planned.append(
+                    {
+                        "date": day.isoformat(),
+                        "meal": meal,
+                        "name": "eigenes Essen" if own else entry["title"],
+                    }
+                )
     resolved = strategy or manager.strategy
     payload: dict[str, Any] = {
         "month": info["month_name"],

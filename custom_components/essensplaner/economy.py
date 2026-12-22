@@ -297,9 +297,17 @@ class EconomyMixin:
             price = float(offer["price"])
         except (TypeError, ValueError):
             return None
+        amount = regular.amount
+        if (
+            not regular.real
+            and regular.unit in ("g", "ml")
+            and amount < 1000
+            and regular.price <= price < regular.price / amount * 1000
+        ):
+            amount = 1000.0  # an offer above the usual pack's price is one for a kilo (1.9.0)
         return PriceEntry(
             name=str(offer.get("product") or offer.get("title") or name),
-            amount=regular.amount,
+            amount=amount,
             unit=regular.unit,
             price=price,
             source="offer",
@@ -574,8 +582,13 @@ class EconomyMixin:
         values = [v for v in values if v > 0]
         return statistics.median(values) if values else None
 
-    def budget_target(self: EssensplanerManager, day: date, meals_per_day: int = 1) -> float | None:
-        """Target cost for one more meal in the week of `day`, given the budget."""
+    def budget_target(
+        self: EssensplanerManager, day: date, meals: int | list[str] = 1
+    ) -> float | None:
+        """Target cost for one more meal in the week of `day`, given the budget: what is
+        left of it for the meals that are still free. meals: the meals that are planned
+        (1.9.0: a planned breakfast does not fill the dinner, days without cooking and
+        meals that are over cost nothing) or how many a day."""
         budget = self.weekly_budget
         if not budget:
             return None
@@ -586,8 +599,17 @@ class EconomyMixin:
             current = start + timedelta(days=offset)
             if current < self.today():
                 continue
-            planned = len(self.plan.get(current.isoformat(), {}))
-            free += max(0, meals_per_day - planned)
+            planned = self.plan.get(current.isoformat(), {})
+            if isinstance(meals, int):
+                free += max(0, meals - len(planned))
+                continue
+            free += sum(
+                1
+                for meal in meals
+                if meal not in planned
+                and self.cooks_on(current, meal)
+                and not self.meal_over(current, meal)
+            )
         remaining = budget - week["budget_total"]
         return max(remaining, 0.5) / max(free, 1)
 

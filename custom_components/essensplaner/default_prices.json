@@ -304,9 +304,9 @@
  },
  {
   "name": "Hähnchenbrust",
-  "amount": 1000,
+  "amount": 400,
   "unit": "g",
-  "price": 9.99,
+  "price": 3.99,
   "aliases": [
    "Hähnchenbrustfilet",
    "Hähnchenfilet",
@@ -326,9 +326,9 @@
  },
  {
   "name": "Putenbrust",
-  "amount": 1000,
+  "amount": 400,
   "unit": "g",
-  "price": 11.99,
+  "price": 4.79,
   "aliases": [
    "Putenschnitzel",
    "Putenfilet",
@@ -338,9 +338,9 @@
  },
  {
   "name": "Schweineschnitzel",
-  "amount": 1000,
+  "amount": 500,
   "unit": "g",
-  "price": 8.99,
+  "price": 4.49,
   "aliases": [
    "Schnitzel",
    "Schweinelachs",
@@ -355,15 +355,15 @@
  },
  {
   "name": "Schweinegulasch",
-  "amount": 1000,
+  "amount": 500,
   "unit": "g",
-  "price": 7.99
+  "price": 3.99
  },
  {
   "name": "Rindergulasch",
-  "amount": 1000,
+  "amount": 500,
   "unit": "g",
-  "price": 11.99,
+  "price": 5.99,
   "aliases": [
    "Gulaschfleisch",
    "Rindfleisch"
@@ -371,9 +371,9 @@
  },
  {
   "name": "Rinderrouladen",
-  "amount": 1000,
+  "amount": 500,
   "unit": "g",
-  "price": 14.99,
+  "price": 7.49,
   "aliases": [
    "Rouladen"
   ]
@@ -401,9 +401,9 @@
  },
  {
   "name": "Speck",
-  "amount": 200,
+  "amount": 125,
   "unit": "g",
-  "price": 1.79,
+  "price": 1.19,
   "aliases": [
    "Bacon",
    "Schinkenwürfel",

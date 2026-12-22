@@ -65,7 +65,7 @@ from .ingredients import (
     singularize,
     to_base,
 )
-from .packs import FRESH, pack_of, shelf
+from .packs import FRESH, MEDIUM, STABLE, WHOLE_SHARE, pack_of, shelf
 from .pricing import (
     _PACKAGE_UNITS,
     _PCK_WEIGHTS,
@@ -128,9 +128,25 @@ MAX_AMOUNT = 100000.0
 # best before within these days: "bald" (the chip turns orange) / "muss weg" (red)
 SOON_DAYS = 7
 URGENT_DAYS = 3
-# a fresh thing (packs.shelf) lying this long without a date counts as "soon" / "urgent"
-FRESH_SOON = 3
-FRESH_URGENT = 6
+# 1.9.0, a perishable thing without a date: the days left until its estimated end
+# (estimated_until()) that count as "bald" / "muss weg"
+ESTIMATE_SOON = 3
+ESTIMATE_URGENT = 1
+# sealed chilled food (cream, yoghurt, cheese …) keeps about this long after buying it
+SEALED_DAYS = 14
+_SEALED_CATEGORIES = frozenset({"Milchprodukte & Eier", "Käse & Aufschnitt"})
+_SEALED_LABELS = frozenset({"Tofu", "Speckwürfel", "Räucherlachs", "Kochschinken"})
+# rows of a thing that keeps at most this long are not added up over several days
+FRESH_ROW_DAYS = 14
+# days after its best-before date a thing still counts for planned meals and the shopping
+# list: fresh food none, milk, bread and vegetables a few, dry food and cans long
+_GRACE = {FRESH: 0, MEDIUM: 3, STABLE: 90}
+# meat and fish without a date are not counted this many days over their estimate: the panel
+# asks "Noch gut?"
+DOUBT_DAYS = 3
+_DOUBT_CATEGORY = "Fleisch & Fisch"
+# "Noch gut" keeps a thing in the plans for this many days
+CHECKED_DAYS = 2
 # suggestions: per ingredient from the stock, more when it has to go; at most this much
 STOCK_BONUS = 0.12
 STOCK_SOON = 4.0
@@ -345,8 +361,22 @@ def load(data: Any) -> list[dict[str, Any]]:
             "note": str(raw.get("note") or "")[:NOTE_MAX],
             "pack": _pack_value(raw.get("pack")),
         }
+        if checked := _day(raw.get("checked")):
+            item["checked"] = checked  # "Noch gut" was said on this day (1.9.0)
+        if dish := _dish_value(raw.get("dish")):
+            item["dish"] = dish  # cooked portions (1.9.0, leftovers.py)
         result.append(item)
     return result[:MAX_ITEMS]
+
+
+def _dish_value(raw: Any) -> dict[str, Any] | None:
+    """The cooked dish a row of portions is: {recipe_id | None, title} (1.9.0)."""
+    if not isinstance(raw, dict) or not str(raw.get("title") or "").strip():
+        return None
+    return {
+        "recipe_id": str(raw["recipe_id"]) if raw.get("recipe_id") else None,
+        "title": str(raw["title"]).strip()[:NAME_MAX],
+    }
 
 
 def parse_text(text: str) -> tuple[str, float | None, str]:
@@ -597,7 +627,16 @@ def _prepare(
 
 def _same_row(item: dict[str, Any], spec: dict[str, Any]) -> bool:
     """Does a prepared row add up with a stock row (the same thing at the same place in the
-    same unit with the same date, product and pack)?"""
+    same unit with the same date, product and pack)? 1.9.0: fresh food without a date only
+    with what was bought the same day – else the new mince would be as old as the last."""
+    if item.get("dish") or spec.get("dish"):
+        return False
+    if not item.get("best_before") and not spec["best_before"]:
+        keeps = _keep_days(item)
+        if keeps is not None and keeps <= FRESH_ROW_DAYS:
+            bought = _local_day(spec.get("added")) or dt_util.now().date()
+            if _local_day(item.get("added")) != bought:
+                return False
     return (
         item["key"] == spec["key"]
         and fold(item["name"]) == fold(spec["name"])
@@ -773,10 +812,114 @@ def _nice(amount: float, unit: str) -> float:
     return round(amount, 2)
 
 
+def _local_day(stamp: Any) -> date | None:
+    """The local day of a stored time ("added", "updated") or date."""
+    text = str(stamp or "")
+    if not text:
+        return None
+    try:
+        if len(text) == 10:
+            return date.fromisoformat(text)
+        return dt_util.as_local(dt_util.parse_datetime(text)).date()  # type: ignore[arg-type]
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def is_frozen(item: dict[str, Any]) -> bool:
+    """In the freezer (or frozen food by its aisle)."""
+    return item.get("location") == LOCATION_FREEZER or item.get("category") == "Tiefkühl"
+
+
+def _kind_of(item: dict[str, Any]) -> str:
+    """fresh | medium | stable of a stock item: cans and jars are stable whatever is in
+    them ("1 Dose Champignons"), dry food kept in the fridge (fresh pasta) is not."""
+    if item.get("dish"):
+        return FRESH  # cooked portions
+    if item.get("unit") in _CANNED:
+        return STABLE
+    kind = shelf(item["name"], item.get("category")).kind
+    if kind == STABLE and item.get("location") == LOCATION_FRIDGE:
+        return MEDIUM
+    return kind
+
+
+def _opened(item: dict[str, Any]) -> bool:
+    """Something was taken out of its only pack: less than one pack is left."""
+    pack = item.get("pack")
+    if not pack:
+        usual = shelf(item["name"], item.get("category")).pack
+        unit = item.get("unit") or "Stück"
+        if usual is None or not (unit == usual[1] or {unit, usual[1]} <= set(_WEIGHTS)):
+            return False
+        if (item.get("updated") or "") <= (item.get("added") or ""):
+            return False  # a smaller pack than usual
+        pack = usual[0]
+    return 0 < float(item.get("amount") or 0.0) < 0.95 * float(pack)
+
+
+def _keep_days(item: dict[str, Any], opened: bool = False) -> int | None:
+    """How many days a perishable thing keeps after buying (opened: after opening) it –
+    None: it keeps (dry, canned, frozen) or it is a cooked dish (it has its date)."""
+    if is_frozen(item) or item.get("dish") or item.get("unit") in _CANNED:
+        return None
+    found = shelf(item["name"], item.get("category"))
+    if found.kind == STABLE:
+        return None
+    if not opened and (item.get("category") in _SEALED_CATEGORIES or found.label in _SEALED_LABELS):
+        return max(found.days, SEALED_DAYS)
+    return found.days
+
+
+def estimated_until(item: dict[str, Any]) -> date | None:
+    """How long a perishable thing without a best-before date is probably good (1.9.0) –
+    never stored, never treated as a date: it only says what has to go first. None for
+    dated, dry, canned and frozen things."""
+    if item.get("best_before"):
+        return None
+    opened = _opened(item)
+    days = _keep_days(item, opened)
+    if days is None:
+        return None
+    start = _local_day(item.get("updated") if opened else item.get("added"))
+    checked = _local_day(item.get("checked"))
+    if checked is not None:
+        start = max(start, checked) if start is not None else checked
+    return start + timedelta(days=days) if start is not None else None
+
+
+def usable_until(item: dict[str, Any]) -> date | None:
+    """The last day a thing counts for a meal and the shopping list (1.9.0; None: no end).
+    Frozen food always counts, dry food long after its date, fresh food only until its
+    date. Meat and fish without a date end a few days after their estimate."""
+    if is_frozen(item):
+        return None
+    until: date | None = _local_day(item.get("best_before"))
+    if until is not None:
+        until += timedelta(days=_GRACE[_kind_of(item)])
+    elif item.get("category") == _DOUBT_CATEGORY and (guess := estimated_until(item)):
+        until = guess + timedelta(days=DOUBT_DAYS)
+    if until is not None and (checked := _local_day(item.get("checked"))) is not None:
+        until = max(until, checked + timedelta(days=CHECKED_DAYS))
+    return until
+
+
+def usable(item: dict[str, Any], day: date) -> bool:
+    """Can a thing still be planned for a meal on this day (usable_until())?"""
+    until = usable_until(item)
+    return until is None or day <= until
+
+
+def _estimate_level(until: date | None, day: date) -> int:
+    if until is None:
+        return 0
+    left = (until - day).days
+    return 2 if left <= ESTIMATE_URGENT else 1 if left <= ESTIMATE_SOON else 0
+
+
 def urgency(item: dict[str, Any], day: date) -> tuple[int, int | None]:
     """How soon a stock item has to go on a day: (0 fine | 1 soon | 2 has to go, days until
-    its best-before date | None without one). A fresh thing without a date counts by how
-    long it has been lying."""
+    its best-before date | None without one). A perishable thing without a date counts by
+    its estimate (estimated_until())."""
     until = item.get("best_before")
     if until:
         try:
@@ -785,15 +928,7 @@ def urgency(item: dict[str, Any], day: date) -> tuple[int, int | None]:
             left = None
         if left is not None:
             return (2 if left <= URGENT_DAYS else 1 if left <= SOON_DAYS else 0), left
-    if item.get("location") == LOCATION_FREEZER:
-        return 0, None
-    if shelf(item["name"], item.get("category")).kind != FRESH:
-        return 0, None
-    try:
-        age = (day - dt_util.as_local(dt_util.parse_datetime(item["added"])).date()).days  # type: ignore[arg-type]
-    except (TypeError, ValueError, AttributeError):
-        return 0, None
-    return (2 if age >= FRESH_URGENT else 1 if age >= FRESH_SOON else 0), None
+    return _estimate_level(estimated_until(item), day), None
 
 
 def item_view(
@@ -801,10 +936,14 @@ def item_view(
 ) -> dict[str, Any]:
     """A stock item for the panel and the assistant: its fields plus text ("2 Dosen
     Tomaten"), amount_text, location_label, days_left, state ("ok" | "soon" | "urgent" |
-    "expired"), step (what − / + change) and its product's title and picture."""
+    "expired"), step (what − / + change) and its product's title and picture. 1.9.0:
+    estimated_until (a perishable thing without a date), usable (False: no longer counted
+    for meals and the shopping list) and check (meat without a date: "Noch gut?")."""
     day = day or manager.today()
     level, left = urgency(item, day)
     state = "expired" if left is not None and left < 0 else ("ok", "soon", "urgent")[level]
+    guess = estimated_until(item)
+    good = usable(item, day)
     view = {
         **item,
         "text": item_text(item),
@@ -812,6 +951,9 @@ def item_view(
         "location_label": LOCATION_LABELS[item["location"]],
         "days_left": left,
         "state": state,
+        "estimated_until": guess.isoformat() if guess else None,
+        "usable": good,
+        "check": not good and left is None,
         "step": item.get("pack") or step_of(item),
         "pack_text": pack_text(item.get("pack"), item["unit"]),
     }
@@ -966,6 +1108,10 @@ def _group_view(
                 "best_before": row.get("best_before"),
                 "days_left": row.get("days_left"),
                 "state": row["state"],
+                "added": row.get("added") or None,
+                "estimated_until": row.get("estimated_until"),
+                "usable": row.get("usable", True),
+                "check": row.get("check", False),
             }
         )
     rest = round(rest, 3)
@@ -1001,6 +1147,9 @@ def _group_view(
         "best_before": min(dated) if dated else None,
         "days_left": min(left) if left else None,
         "state": max((r["state"] for r in rows), key=_STATES.index),
+        "check": any(r.get("check") for r in rows),
+        "unusable": sum(1 for r in rows if not r.get("usable", True)),
+        "dish": first.get("dish"),
         "lots": lots,
         "product": next((r["product"] for r in rows if r.get("product")), None),
         "product_id": next((r["product_id"] for r in rows if r.get("product_id")), None),
@@ -1100,6 +1249,12 @@ class Pool:
     taken: float = 0.0
     # 1.8.0: the row's own pack ("pack") in the pool's unit – what "1 Packung" of it is
     pack_size: float | None = None
+    # 1.9.0: the last day it counts (usable_until(); None: no end)
+    until: date | None = None
+
+    def good_on(self, day: date) -> bool:
+        """Can it be used for a meal on this day?"""
+        return self.until is None or day <= self.until
 
 
 def _stock_pack(
@@ -1121,6 +1276,7 @@ def _stock_pack(
 
 def _pool(manager: EssensplanerManager, item: dict[str, Any], memo: dict[Any, Any]) -> Pool:
     pool = _measure(manager, item, memo)
+    pool.until = usable_until(item)
     size = item.get("pack")
     if size:
         own = item.get("unit") or ""
@@ -1164,10 +1320,24 @@ def _measure(manager: EssensplanerManager, item: dict[str, Any], memo: dict[Any,
     return Pool(item, amount * size, target, size, amount * size)
 
 
+def _hand_out_order(item: dict[str, Any]) -> tuple[bool, str, str]:
+    """What is used first: the fresh before the frozen, then the earliest date (a thing
+    without one: its estimate), then what was bought first."""
+    until = item.get("best_before") or None
+    if until is None and (guess := estimated_until(item)) is not None:
+        until = guess.isoformat()
+    return (is_frozen(item), until or "9999", item.get("added") or "")
+
+
 def pools(manager: EssensplanerManager, memo: dict[Any, Any] | None = None) -> list[Pool]:
-    """The stock to hand out, what has to go first first."""
+    """The stock to hand out, what has to go first first (cooked portions are no
+    ingredient)."""
     memo = memo if memo is not None else {}
-    return [_pool(manager, item, memo) for item in sorted(manager.inventory, key=_use_first)]
+    return [
+        _pool(manager, item, memo)
+        for item in sorted(manager.inventory, key=_hand_out_order)
+        if not item.get("dish")
+    ]
 
 
 def _own_pack(unit: str, pool: Pool, key: str) -> float | None:
@@ -1209,13 +1379,25 @@ def _need_in(amount: float, unit: str, pool: Pool, key: str, category: str | Non
 
 
 def _take(
-    found: list[Pool], key: str, category: str | None, amounts: dict[str, float]
+    found: list[Pool],
+    key: str,
+    category: str | None,
+    amounts: dict[str, float],
+    on: date | None = None,
+    spoiled: bool = False,
 ) -> tuple[dict[str, float], list[tuple[Pool, float]]]:
     """Hand out the stock for what is needed of one ingredient ({base unit: amount}).
     Returns (what is still missing, [(pool, taken of it)]). A stock item whose size is
-    unknown ("1 Senf") covers the need with one of it."""
+    unknown ("1 Senf") covers the need with one of it. on (1.9.0): the day it is cooked –
+    only what is still good that day; spoiled True: the rest after that (a meal that was
+    cooked took something)."""
     left = {unit: amount for unit, amount in amounts.items() if amount and amount > 0}
     used: dict[int, tuple[Pool, float]] = {}
+    if on is not None:
+        good = [p for p in found if p.good_on(on)]
+        if spoiled and len(good) < len(found):
+            good += [p for p in found if not p.good_on(on)]
+        found = good
     for pool in found:
         if pool.amount <= _EPS or not _fits(pool.item, key, set(amounts)):
             continue
@@ -1306,7 +1488,8 @@ def reserve(
     days: int,
     skip: tuple[str, str] | None = None,
 ) -> None:
-    """Take what the planned meals of these days still have to cook out of the pools."""
+    """Take what the planned meals of these days still have to cook out of the pools (each
+    only what is still good on its day, 1.9.0)."""
     for offset in range(max(0, days)):
         day = start + timedelta(days=offset)
         iso = day.isoformat()
@@ -1316,7 +1499,7 @@ def reserve(
             needed, _without, _counted = manager.entry_ingredients(day, meal, entry)
             for need in _needs(manager, needed):
                 if need["amounts"]:
-                    _take(found, need["key"], need.get("category"), need["amounts"])
+                    _take(found, need["key"], need.get("category"), need["amounts"], day)
 
 
 # ----------------------------------------------------------------------
@@ -1330,6 +1513,7 @@ def subtract(
     start: date,
     bought: list[dict[str, Any]] | None = None,
     skip: set[str] | None = None,
+    by_day: list[tuple[date, list[dict[str, Any]]]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """What a shopping list for the days from start does not have to buy: (the aggregated
     items that are still needed – a partly covered one with the difference and "stock_note"
@@ -1337,7 +1521,9 @@ def subtract(
     stock ("1 kg Reis"), recipes}]). Every stock item is handed out once; the meals planned
     before the list starts come first. bought: what ticked-off items of this list put
     into the stock ([{id, amount, unit}]) – it was bought for them and is not handed out;
-    skip: keys that are bought anyway (the items of occasions)."""
+    skip: keys that are bought anyway (the items of occasions); by_day (1.9.0): the same
+    needs per cooking day – the mince that is good until Wednesday serves Tuesday's meal,
+    not Sunday's (without it everything counts for the first day)."""
     if not manager.inventory:
         return aggregated, []
     memo: dict[Any, Any] = {}
@@ -1358,6 +1544,35 @@ def subtract(
     today = manager.today()
     if start > today:
         reserve(manager, found, today, min((start - today).days, 28))
+    missing: dict[str, dict[str, float]] = {}
+    given: dict[str, dict[int, tuple[Pool, float]]] = {}
+    some: dict[str, Pool] = {}
+    for day, needs in by_day if by_day is not None else [(start, aggregated)]:
+        for need in needs:
+            key = need["key"]
+            if skip and key in skip:
+                continue
+            amounts = need.get("amounts") or {}
+            if not amounts:
+                # "Petersilie" without an amount: there is some
+                pool = next(
+                    (
+                        p
+                        for p in found
+                        if p.amount > _EPS and p.good_on(day) and _fits(p.item, key, set())
+                    ),
+                    None,
+                )
+                if pool is not None:
+                    some.setdefault(key, pool)
+                continue
+            left, used = _take(found, key, need.get("category"), amounts, day)
+            lacking = missing.setdefault(key, {})
+            for unit, amount in left.items():
+                lacking[unit] = lacking.get(unit, 0.0) + amount
+            parts = given.setdefault(key, {})
+            for pool, taken in used:
+                parts[id(pool)] = (pool, parts.get(id(pool), (pool, 0.0))[1] + taken)
     kept: list[dict[str, Any]] = []
     covered: list[dict[str, Any]] = []
     for item in aggregated:
@@ -1365,16 +1580,14 @@ def subtract(
         if skip and key in skip:
             kept.append(item)
             continue
-        amounts = item.get("amounts") or {}
-        if not amounts:
-            # "Petersilie" without an amount: there is some
-            pool = next((p for p in found if p.amount > _EPS and _fits(p.item, key, set())), None)
-            if pool is None:
+        if not item.get("amounts"):
+            if (pool := some.get(key)) is None:
                 kept.append(item)
             else:
                 covered.append(_covered(item, item_text(pool.item)))
             continue
-        left, used = _take(found, key, item.get("category"), amounts)
+        left = missing.get(key, {})
+        used = list(given.get(key, {}).values())
         if not used:
             kept.append(item)
             continue
@@ -1823,14 +2036,25 @@ def shopping_apply(manager: EssensplanerManager, rows: list[dict[str, Any]]) -> 
 
 
 def cooked(
-    manager: EssensplanerManager, entries: list[tuple[dict[str, Any], str]]
+    manager: EssensplanerManager,
+    entries: list[tuple[dict[str, Any], str]],
+    day: date | None = None,
+    whole: set[str] | None = None,
+    records: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """A meal was cooked: its (scaled) ingredients leave the stock – as far as they are
     there, never below zero; what is used up disappears. Staples and things whose amount
-    cannot be compared stay. Returns [{name, text}] of what was taken."""
+    cannot be compared stay. Returns [{name, text}] of what was taken.
+
+    1.9.0: what was still good on the day (default today) is taken first, spoiled food only
+    when there is nothing else. whole: the things of which the whole pack was cooked
+    (packs.whole_keys()) – the small rest of their opened pack goes, too. records: filled
+    with what uncooked() needs to put everything back."""
     if not stock_from_cooking(manager) or not manager.inventory or not entries:
         return []
+    day = day or manager.today()
     found = pools(manager)
+    before = {id(p): dict(p.item) for p in found} if records is not None else {}
     taken: list[dict[str, Any]] = []
     for need in _needs(manager, entries):
         if not need["amounts"]:
@@ -1840,10 +2064,104 @@ def cooked(
             for p in found
             if p.unit in ("g", "ml", "Stück") and (p.pack or p.unit != "Stück" or _counted(p, need))
         ]
-        _left, used = _take(fitting, need["key"], need.get("category"), need["amounts"])
+        _left, used = _take(
+            fitting, need["key"], need.get("category"), need["amounts"], day, spoiled=True
+        )
         taken.extend({"name": p.item["name"], "text": _taken_text(p, part)} for p, part in used)
+        if whole and used and any(same_thing(need["key"], key) for key in whole):
+            _finish_pack(used[-1][0])
     _write_back(manager, found)
+    if records is not None:
+        left = {id(i) for i in manager.inventory}
+        for pool in found:
+            if pool.taken <= _EPS:
+                continue
+            after = (
+                {k: pool.item.get(k) for k in ("amount", "unit", "pack")}
+                if id(pool.item) in left
+                else None
+            )
+            records.append(
+                {
+                    "row": before[id(pool)],
+                    "after": after,
+                    "amount": round(pool.taken, 3),
+                    "unit": "" if pool.unit == "Stück" else pool.unit,
+                }
+            )
     return taken
+
+
+def _finish_pack(pool: Pool) -> None:
+    """The small rest of the opened pack was cooked with the meal ("ganze Packung
+    verwenden")."""
+    size = pool.pack_size or pool.pack
+    if not size:
+        usual = shelf(pool.item["name"], pool.item.get("category")).pack
+        size = usual[0] if usual else None
+    if not size:
+        return
+    _full, rest = split_packs(pool.amount, size)
+    if 0 < rest <= WHOLE_SHARE * size + _EPS:
+        pool.amount -= rest
+        pool.taken += rest
+
+
+def uncooked(manager: EssensplanerManager, records: Any) -> int:
+    """A meal was not cooked after all (1.9.0): what cooked() took goes back – a row that
+    was used up comes back as it was, a changed one gets its amount again (as long as it is
+    still counted in the same unit). Returns the number of rows put back."""
+    if not isinstance(records, list):
+        return 0
+    now = dt_util.utcnow().isoformat()
+    restored = 0
+    for record in records:
+        if not isinstance(record, dict) or not isinstance(record.get("row"), dict):
+            continue
+        loaded = load([record["row"]])
+        if not loaded:
+            continue
+        row = loaded[0]
+        after = record.get("after") if isinstance(record.get("after"), dict) else None
+        same_unit = after is None or after.get("unit") == row["unit"]
+        taken = row["amount"] - (float(after.get("amount") or 0.0) if after else 0.0)
+        current = next((i for i in manager.inventory if i["id"] == row["id"]), None)
+        if current is None:
+            if len(manager.inventory) >= MAX_ITEMS:
+                continue
+            if after is not None:
+                # some was left after cooking and is gone since: only what the meal took
+                if same_unit:
+                    row["amount"] = _amount(taken)
+                else:
+                    row["amount"] = _amount(float(record.get("amount") or 0.0))
+                    row["unit"], row["pack"] = str(record.get("unit") or ""), None
+            if row["amount"] <= _EPS:
+                continue
+            manager.inventory.append(row)
+        elif after is not None and all(
+            current.get(k) == after.get(k) for k in ("amount", "unit", "pack")
+        ):
+            current.update({k: row[k] for k in ("amount", "unit", "pack")})
+            current["updated"] = row["updated"]
+        elif same_unit and current["unit"] == row["unit"]:
+            current["amount"] = _amount(current["amount"] + max(taken, 0.0))
+            current["updated"] = now
+        elif current["unit"] == record.get("unit"):
+            current["amount"] = _amount(current["amount"] + float(record.get("amount") or 0.0))
+            current["updated"] = now
+        else:
+            continue
+        restored += 1
+    return restored
+
+
+def still_good(manager: EssensplanerManager, item_id: Any) -> dict[str, Any]:
+    """ "Noch gut" (1.9.0): somebody looked at it – it counts again for CHECKED_DAYS."""
+    item = require(manager, item_id)
+    item["checked"] = manager.today().isoformat()
+    manager._changed("inventory")
+    return item
 
 
 def _counted(pool: Pool, need: dict[str, Any]) -> bool:
@@ -1864,22 +2182,41 @@ def context(
     out). None without a stock."""
     if not manager.inventory:
         return None
-    food = [i for i in manager.inventory if not is_nonfood_category(i.get("category"))]
+    food = [
+        i
+        for i in manager.inventory
+        if not is_nonfood_category(i.get("category")) and not i.get("dish")
+    ]
     if not food:
         return None
     memo: dict[Any, Any] = {}
-    found = [_pool(manager, item, memo) for item in sorted(food, key=_use_first)]
+    found = [_pool(manager, item, memo) for item in sorted(food, key=_hand_out_order)]
     today = manager.today()
     first = min(today, day)
     reserve(manager, found, first, (day - first).days + RESERVE_DAYS, skip)
-    free = [p for p in found if p.amount > max(0.05 * p.total, _EPS)]
+    # 1.9.0: what is spoiled by then is no reason for a dish
+    free = [p for p in found if p.amount > max(0.05 * p.total, _EPS) and p.good_on(day)]
     return {
         "day": day,
         "pools": free,
         "keys": {p.item["key"] for p in free},
-        "urgency": {id(p): urgency(p.item, day) for p in free},
+        "urgency": {id(p): _pool_urgency(p, day) for p in free},
         "cache": {},
     }
+
+
+def _pool_urgency(pool: Pool, day: date) -> tuple[int, int | None]:
+    """urgency() of what the planned meals leave: the rest of a pack of fresh food that one
+    of them opens has to go (1.9.0; plan_packs() leaves these rests to the stock)."""
+    level, left = urgency(pool.item, day)
+    if level < 2 and pool.taken > _EPS and not is_frozen(pool.item):
+        found = shelf(pool.item["name"], pool.item.get("category"))
+        size = pool.pack_size or pool.pack or (found.pack[0] if found.pack else None)
+        if found.kind == FRESH and size and pool.unit in ("g", "ml", "Stück"):
+            _full, rest = split_packs(pool.amount, size)
+            if rest > 0.04 * size:
+                return 2, left
+    return level, left
 
 
 def _matches(
@@ -1991,6 +2328,8 @@ def soon_for_ai(manager: EssensplanerManager, day: date) -> list[dict[str, Any]]
         if is_nonfood_category(item.get("category")) or is_pantry_item(
             item["name"], manager.pantry
         ):
+            continue
+        if item.get("dish") or not usable(item, day):
             continue
         level, _left = urgency(item, day)
         row: dict[str, Any] = {"ingredient": item["name"], "amount": amount_text(item)}
@@ -2123,7 +2462,11 @@ def rule_have(
     rows = {id(i): i for i in names.get(fold(rule["name"]), [])}
     if rule.get("key"):
         rows.update((id(i), i) for i in keys.get(rule["key"], []))
-    return round(sum(float(i["amount"]) for i in rows.values()), 3)
+    # 1.9.0: spoiled food and cooked portions are no stock to rely on
+    day = manager.today()
+    return round(
+        sum(float(i["amount"]) for i in rows.values() if not i.get("dish") and usable(i, day)), 3
+    )
 
 
 OpenIndex = dict[str, dict[str, dict[str, Any]]]
@@ -2669,6 +3012,11 @@ def save_group(
                 "updated": now,
                 "note": row_note,
                 "pack": lot_pack,
+                **{
+                    field: reuse[field]
+                    for field in ("checked", "dish")
+                    if reuse is not None and reuse.get(field)
+                },
             }
         )
     position = next(
