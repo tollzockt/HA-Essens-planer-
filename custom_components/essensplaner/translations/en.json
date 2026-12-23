@@ -22,12 +22,12 @@
     "step": {
       "init": {
         "title": "Essensplaner panel",
-        "description": "All settings are now in the Essensplaner panel, behind the ⚙️ gear at the top right. There you set meals, budget, offers and price sources (EDEKA, ALDI SÜD, REWE, marktguru), stores and receipts (admins only).\n\nThis dialog only shows or hides the panel in the sidebar, so you can always get back to the settings. All other settings stay unchanged when you save here.",
+        "description": "All settings are now in the Essensplaner panel under “Profil” (in the previous navigation: ⚙️ at the top right). There you set meals, budget, offers and price sources (EDEKA, ALDI SÜD, REWE, marktguru), stores and receipts (admins only).\n\nThis dialog only shows or hides the panel in the sidebar, so you can always get back to the settings. All other settings stay unchanged when you save here.",
         "data": {
           "show_panel": "Show the panel in the sidebar"
         },
         "data_description": {
-          "show_panel": "Shows the Essensplaner app in the sidebar – with the meal plan, shopping list, offers and the settings (⚙️). Switched off, the entry disappears after saving; voice commands, sensors and actions keep working."
+          "show_panel": "Shows the Essensplaner app in the sidebar – with the meal plan, shopping list, offers and the settings. Switched off, the entry disappears after saving; voice commands, sensors and actions keep working."
         }
       }
     }
@@ -268,7 +268,7 @@
       "message": "\"{name}\" is not in stock."
     },
     "inventory_scan_no_ai": {
-      "message": "Photos of the stock need an AI task that reads images – pick one under Essensplaner panel → Settings → 🤖 AI (e.g. Claude). Until then add the stock by hand."
+      "message": "Photos of the stock need an AI task that reads images – pick one under Essensplaner panel → Profil (⚙️) → 🤖 AI (e.g. Claude). Until then add the stock by hand."
     },
     "inventory_scan_no_image": {
       "message": "Please choose a photo (JPG, PNG or WebP)."
@@ -331,7 +331,7 @@
       "message": "The recipe data could not be read."
     },
     "offers_disabled": {
-      "message": "Online offers are not enabled (Essensplaner panel → settings → offers & price sources)."
+      "message": "Online offers are not enabled (Essensplaner panel → Profil (⚙️) → offer sources)."
     },
     "invalid_zip": {
       "message": "Please enter a valid zip code for offers in the settings of the Essensplaner panel or add a branch with a postcode."
@@ -379,7 +379,7 @@
       "message": "No zone with coordinates found – set the home zone in Home Assistant or choose zones."
     },
     "rewe_disabled": {
-      "message": "REWE online prices are not enabled (experimental, Essensplaner panel → settings → offers & price sources)."
+      "message": "REWE online prices are not enabled (experimental, Essensplaner panel → Profil (⚙️) → offer sources)."
     },
     "rewe_no_market": {
       "message": "No REWE branch with a market ID – add a REWE branch and enter its market ID (find it with 'Find REWE markets')."
@@ -394,7 +394,7 @@
       "message": "Please enter a postcode (5 digits)."
     },
     "aldi_disabled": {
-      "message": "ALDI SÜD online prices are not enabled (experimental, Essensplaner panel → settings → offers & price sources)."
+      "message": "ALDI SÜD online prices are not enabled (experimental, Essensplaner panel → Profil (⚙️) → offer sources)."
     },
     "aldi_no_store": {
       "message": "No ALDI SÜD branch – add an ALDI SÜD branch in the panel (best from the map search) or link it with '🔗 Link ALDI store' (action 'Find ALDI SÜD stores')."
@@ -415,7 +415,7 @@
       "message": "\"{value}\" is no valid ALDI SÜD store number (e.g. B402)."
     },
     "edeka_disabled": {
-      "message": "EDEKA offers are not enabled (Essensplaner panel → settings → offers & price sources)."
+      "message": "EDEKA offers are not enabled (Essensplaner panel → Profil (⚙️) → offer sources)."
     },
     "edeka_no_market": {
       "message": "No EDEKA branch with a market ID – add an EDEKA branch and choose its market (find it with 'Find EDEKA markets')."
@@ -448,7 +448,7 @@
       "message": "I found no articles with a price on the receipt."
     },
     "receipt_ai_not_configured": {
-      "message": "Receipt photos need an AI task: choose one under Essensplaner panel → settings → 🤖 AI or → receipts – or paste the text of the receipt."
+      "message": "Receipt photos need an AI task: choose one under Essensplaner panel → Profil (⚙️) → 🤖 AI or → receipts – or paste the text of the receipt."
     },
     "receipt_ai_unavailable": {
       "message": "The AI task {entity} is not available right now – please try again later or paste the text of the receipt."
@@ -481,7 +481,7 @@
       "message": "Only administrators can do this: {action}."
     },
     "ai_not_configured": {
-      "message": "This needs an AI: choose an AI task or a conversation agent of Home Assistant (e.g. Claude, OpenAI or Ollama) under Essensplaner panel → settings → 🤖 AI. Without AI the rule-based suggestions work."
+      "message": "This needs an AI: choose an AI task or a conversation agent of Home Assistant (e.g. Claude, OpenAI or Ollama) under Essensplaner panel → Profil (⚙️) → 🤖 AI. Without AI the rule-based suggestions work."
     },
     "ai_unavailable": {
       "message": "The AI {entity} is not reachable right now – please try again later. The rule-based suggestions keep working."
@@ -499,7 +499,7 @@
       "message": "The AI's recipe does not fit ({reason}) – please try again."
     },
     "ai_feature_off": {
-      "message": "The AI is switched off for “{feature}” (Essensplaner panel → settings → 🤖 AI)."
+      "message": "The AI is switched off for “{feature}” (Essensplaner panel → Profil (⚙️) → 🤖 AI)."
     },
     "ai_busy": {
       "message": "The AI is busy with another Essensplaner request – please try again in a moment."
@@ -1870,7 +1870,7 @@
         },
         "ai": {
           "name": "With AI",
-          "description": "The AI (settings → 🤖 KI) reorders and extends the suggestions; without AI or on an error the rule suggestions stay."
+          "description": "The AI (Profil (⚙️) → 🤖 KI) reorders and extends the suggestions; without AI or on an error the rule suggestions stay."
         },
         "apply": {
           "name": "Apply",
@@ -1908,7 +1908,7 @@
         },
         "ai": {
           "name": "With AI",
-          "description": "The AI (settings → 🤖 KI) extends the suggestions."
+          "description": "The AI (Profil (⚙️) → 🤖 KI) extends the suggestions."
         }
       }
     }

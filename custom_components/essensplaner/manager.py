@@ -258,8 +258,7 @@ ERROR_MESSAGES_DE = {
     "dish_not_planned": "„{name}“ ist in den nächsten Tagen nicht geplant.",
     "invalid_json": "Die Rezeptdaten konnten nicht gelesen werden.",
     "offers_disabled": (
-        "Online-Angebote sind nicht aktiviert (Essensplaner-Panel → Einstellungen → "
-        "Angebote & Preisquellen)."
+        "Online-Angebote sind nicht aktiviert (Essensplaner-Panel → Profil (⚙️) → Angebotsquellen)."
     ),
     "invalid_zip": (
         "Bitte in den Einstellungen des Essensplaner-Panels eine gültige Postleitzahl für "
@@ -298,7 +297,7 @@ ERROR_MESSAGES_DE = {
     ),
     "rewe_disabled": (
         "REWE-Onlinepreise sind nicht aktiviert (experimentell, Essensplaner-Panel → "
-        "Einstellungen → Angebote & Preisquellen)."
+        "Profil (⚙️) → Angebotsquellen)."
     ),
     "rewe_no_market": (
         "Keine REWE-Filiale mit Markt-ID – füge eine REWE-Filiale hinzu und trage ihre "
@@ -309,7 +308,7 @@ ERROR_MESSAGES_DE = {
     "rewe_postcode_required": "Bitte gib eine Postleitzahl an (5 Ziffern).",
     "aldi_disabled": (
         "ALDI-SÜD-Onlinepreise sind nicht aktiviert (experimentell, Essensplaner-Panel → "
-        "Einstellungen → Angebote & Preisquellen)."
+        "Profil (⚙️) → Angebotsquellen)."
     ),
     "aldi_no_store": (
         "Keine ALDI-SÜD-Filiale – füge im Panel eine ALDI-SÜD-Filiale hinzu (am besten aus "
@@ -329,8 +328,7 @@ ERROR_MESSAGES_DE = {
     ),
     "invalid_aldi_store": "„{value}“ ist keine gültige ALDI-SÜD-Filialnummer (z. B. B402).",
     "edeka_disabled": (
-        "EDEKA-Angebote sind nicht aktiviert (Essensplaner-Panel → Einstellungen → Angebote "
-        "& Preisquellen)."
+        "EDEKA-Angebote sind nicht aktiviert (Essensplaner-Panel → Profil (⚙️) → Angebotsquellen)."
     ),
     "edeka_no_market": (
         "Keine EDEKA-Filiale mit Markt-ID – füge eine EDEKA-Filiale hinzu und wähle ihren "
@@ -350,7 +348,7 @@ ERROR_MESSAGES_DE = {
     "receipt_no_items": "Auf dem Kassenzettel habe ich keine Artikel mit Preis gefunden.",
     "receipt_ai_not_configured": (
         "Für Fotos von Kassenzetteln brauche ich eine KI-Aufgabe (AI Task): wähle sie unter "
-        "Essensplaner-Panel → Einstellungen → 🤖 KI oder → Kassenzettel – oder füge den "
+        "Essensplaner-Panel → Profil (⚙️) → 🤖 KI oder → Kassenzettel-KI – oder füge den "
         "Text des Kassenzettels ein."
     ),
     "receipt_ai_unavailable": (
@@ -399,7 +397,7 @@ ERROR_MESSAGES_DE = {
     ),
     # AI via Home Assistant (1.5, ai.py)
     "ai_not_configured": (
-        "Dafür brauche ich eine KI: wähle unter Essensplaner-Panel → Einstellungen → 🤖 KI "
+        "Dafür brauche ich eine KI: wähle unter Essensplaner-Panel → Profil (⚙️) → 🤖 KI "
         "eine KI-Aufgabe oder einen Gesprächsagenten aus Home Assistant (z. B. Claude, "
         "OpenAI oder Ollama). Ohne KI funktionieren die Vorschläge nach Regeln."
     ),
@@ -422,7 +420,7 @@ ERROR_MESSAGES_DE = {
     # the stock (1.5.1, inventory.py)
     "inventory_item_not_found": "„{name}“ ist nicht im Vorrat.",
     "inventory_scan_no_ai": (
-        "Für Fotos vom Vorrat brauche ich eine KI-Aufgabe (AI Task), die Bilder lesen kann – wähle sie unter Essensplaner-Panel → Einstellungen → 🤖 KI (z. B. Claude). Bis dahin kannst du den Vorrat von Hand eintragen."
+        "Für Fotos vom Vorrat brauche ich eine KI-Aufgabe (AI Task), die Bilder lesen kann – wähle sie unter Essensplaner-Panel → Profil (⚙️) → 🤖 KI (z. B. Claude). Bis dahin kannst du den Vorrat von Hand eintragen."
     ),
     "inventory_scan_no_image": ("Bitte ein Foto (JPG, PNG oder WebP) wählen."),
     "inventory_scan_empty": (
@@ -443,7 +441,7 @@ ERROR_MESSAGES_DE = {
     "inventory_rule_not_found": "Diesen Mindestbestand gibt es nicht (mehr).",
     "inventory_rules_full": "Es gibt schon {count} Mindestbestände – bitte erst einen löschen.",
     "ai_feature_off": (
-        "Die KI ist für „{feature}“ ausgeschaltet (Essensplaner-Panel → Einstellungen → 🤖 KI)."
+        "Die KI ist für „{feature}“ ausgeschaltet (Essensplaner-Panel → Profil (⚙️) → 🤖 KI)."
     ),
     "ai_busy": (
         "Die KI arbeitet gerade an einer anderen Essensplaner-Anfrage – bitte gleich noch "

@@ -882,7 +882,7 @@ const STYLE = `
   .seg button { border: none; background: none; color: inherit; font: inherit; font-size: 14px; padding: 8px 14px; min-height: 40px; cursor: pointer; white-space: nowrap; }
   .seg button.on { background: var(--ep-primary); color: var(--ep-on-primary); }
   .stores { max-width: 1100px; margin: 0 auto; }
-  details.sec { margin-bottom: 14px; scroll-margin-top: 112px; }
+  details.sec { margin-bottom: 14px; scroll-margin-top: calc(112px + var(--ep-safe-top)); }
   details.sec > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; padding: 14px 16px; font-size: 17px; font-weight: 500; user-select: none; }
   details.sec > summary::-webkit-details-marker { display: none; }
   details.sec > summary::after { content: "▾"; margin-left: auto; opacity: .55; transition: transform .15s; }
@@ -1000,7 +1000,7 @@ const STYLE = `
   @media (max-width: 600px) { main { padding: 10px; } .grid2 { grid-template-columns: 1fr; } .weeklabel { font-size: 16px; } .btn { padding: 7px 12px; } }
   /* the checkbox of a shopping item: 40 px tap area without changing the row layout */
   .item .chk { flex: none; width: 40px; height: 40px; margin: -9px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
-  .addwrap input { scroll-margin-top: 120px; }
+  .addwrap input { scroll-margin-top: calc(120px + var(--ep-safe-top)); }
   /* 1.4: gear, settings view */
   .toolbar .gear { width: 44px; height: 44px; font-size: 21px; color: inherit; flex: none; }
   .toolbar .gear:hover { background: rgba(255,255,255,.16); }
@@ -1842,7 +1842,7 @@ const STYLE = `
   .nhead .toolbar { height: 64px; padding: 0 16px 0 8px; gap: 4px; max-width: 1440px; margin: 0 auto; }
   .nhead .menu { flex: none; }
   .ntitle { display: none; margin: 0; font-size: 23px; font-weight: 700; letter-spacing: -.01em; line-height: 1.2; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .nhead.sub .ntitle { display: block; font-size: 19px; }
+  .nhead.sub .ntitle { display: block; font-size: 19px; line-height: 1.15; white-space: normal; }
   .nhead.sub .nbar { display: none; }
   .nbar { display: flex; gap: 4px; flex: 1; min-width: 0; }
   .nb { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px 0 12px; border: none; border-radius: 999px; background: none; color: var(--ep-secondary-text); font: inherit; font-size: 15px; font-weight: 500; cursor: pointer; }
@@ -1850,13 +1850,16 @@ const STYLE = `
   .nb.on { color: var(--primary-text-color); background: color-mix(in srgb, var(--ep-primary) 20%, transparent); }
   .nb.on .nic { color: var(--ep-primary); }
   .npill { position: relative; display: inline-flex; align-items: center; justify-content: center; }
-  .nbadge { position: absolute; top: -5px; left: 14px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--ep-primary); color: var(--ep-on-primary); font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
+  .nbadge { position: absolute; top: -5px; left: 14px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: color-mix(in srgb, var(--ep-primary) 55%, #000); color: #fff; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
   /* wide: the number after the name */
+  /* (not on phones: a container would hold the fixed bar) */
+  @media (min-width: 701px) { .nhead .toolbar { container-type: inline-size; } .nbar { overflow-x: auto; scrollbar-width: none; } .nb { flex: none; } }
+  @container (max-width: 840px) { .nbar { gap: 0; } .nbar .nb { padding: 0 12px; } .nbar .nb .nic { display: none; } }
   @media (min-width: 701px) { .nbar .npill { display: contents; } .nbar .nl { order: 1; } .nbar .nbadge { order: 2; position: static; } }
   .nacts { display: flex; align-items: center; gap: 2px; flex: none; }
   .nact { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 44px; height: 44px; flex: none; border: none; border-radius: 50%; background: none; color: inherit; font: inherit; cursor: pointer; }
   .nact:hover { background: var(--ep-accent-bg); }
-  .nact.txt { width: auto; padding: 0 15px; height: 40px; border-radius: 999px; background: color-mix(in srgb, var(--ep-primary) 20%, transparent); font-size: 14.5px; font-weight: 600; white-space: nowrap; }
+  .nact.txt { width: auto; padding: 0 15px; height: 44px; border-radius: 999px; background: color-mix(in srgb, var(--ep-primary) 20%, transparent); font-size: 14.5px; font-weight: 600; white-space: nowrap; }
   .nact.busy .nic { animation: nspin 1s linear infinite; }
   @keyframes nspin { to { transform: rotate(360deg); } }
   .nb:focus-visible, .nact:focus-visible, .nsegs button:focus-visible, .sday:focus-visible, .nfbtn:focus-visible, .wbudget:focus-visible { outline: 2px solid var(--ep-primary); outline-offset: -2px; }
@@ -1870,7 +1873,7 @@ const STYLE = `
   .ntoasts { position: fixed; z-index: 30; left: 12px; right: 12px; bottom: calc(80px + var(--ep-safe-bottom)); display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
   .ntoast { align-self: center; max-width: 100%; padding: 12px 16px; border-radius: 12px; background: #323232; color: #fff; font-size: 14.5px; line-height: 1.4; box-shadow: 0 4px 16px rgba(0,0,0,.35); pointer-events: auto; overflow-wrap: anywhere; }
   :host([newnav]) .ntoasts:empty { display: none; }
-  :host([newnav]) details.sec { scroll-margin-top: 122px; }
+  :host([newnav]) details.sec { scroll-margin-top: calc(122px + var(--ep-safe-top)); }
   /* search + filter */
   .nfind { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
   .nfind input[type=search] { flex: 1; min-width: 0; height: 46px; border-radius: 14px; padding: 0 14px; font-size: 16px; }
@@ -1880,7 +1883,7 @@ const STYLE = `
   .nfbtn .nbadge { top: -6px; left: auto; right: -6px; }
   .nchips { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -10px 10px; padding: 0 10px; }
   .nchips::-webkit-scrollbar, .nsegs::-webkit-scrollbar { display: none; }
-  .nchips .chip { flex: none; font-size: 13.5px; padding: 0 14px; min-height: 38px; display: inline-flex; align-items: center; gap: 6px; }
+  .nchips .chip { flex: none; font-size: 13.5px; padding: 0 14px; min-height: 44px; display: inline-flex; align-items: center; gap: 6px; }
   .nchips .chip .n, .fchips .chip .n { font-size: 12px; opacity: .75; }
   .nactive { display: contents; }
   .nchips:not(:has(.chip)) { display: none; }
@@ -1895,15 +1898,15 @@ const STYLE = `
   .wbar { margin-bottom: 12px; }
   .wnav { display: flex; align-items: center; gap: 2px; }
   .wnav .fwd .nic { transform: scaleX(-1); }
-  .wnav .btn { margin-left: 8px; }
+  .wnav .btn { margin-left: 8px; min-height: 44px; }
   .wstrip { display: none; }
   .winfo { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
   .wplanned { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
   .wplanned .meta { white-space: nowrap; }
   .wplanned .progress { width: 100%; min-width: 0; flex: none; }
-  .wbudget { border: none; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; border-radius: 999px; }
+  .wbudget { border: none; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; border-radius: 999px; min-height: 44px; display: inline-flex; align-items: center; }
   .wbudget .budget { min-height: 34px; white-space: nowrap; }
-  .winfo > .btn { margin-left: auto; min-height: 40px; flex: none; }
+  .winfo > .btn { margin-left: auto; min-height: 44px; flex: none; }
   .wseason { margin-top: 14px; }
   /* as many columns as there is room beside Home Assistant's sidebar */
   .wbox { container-type: inline-size; }
@@ -1913,9 +1916,10 @@ const STYLE = `
   @container (max-width: 1190px) { .wbox .week { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); } }
   @container (max-width: 700px) { .wbox .week { grid-template-columns: 1fr; } }
   /* sheets: at the bottom on phones, below the actions on wide screens */
-  .overlay.sheet { align-items: flex-start; justify-content: flex-end; padding: 68px 20px 20px; background: rgba(0,0,0,.28); }
-  .overlay.sheet .modal { width: min(400px, 100%); max-height: calc(100vh - 90px); border-radius: 18px; }
+  .overlay.sheet { align-items: flex-start; justify-content: flex-end; padding: calc(68px + var(--ep-safe-top)) 20px calc(20px + var(--ep-safe-bottom)); background: rgba(0,0,0,.28); }
+  .overlay.sheet .modal { width: min(400px, 100%); max-height: calc(100vh - 90px - var(--ep-safe-top) - var(--ep-safe-bottom)); border-radius: 18px; }
   .overlay.sheet .mhead { padding: 14px 8px 6px 18px; }
+  .overlay.sheet .mhead .icon { width: 44px; height: 44px; }
   .overlay.sheet .mhead h2 { font-size: 18px; font-weight: 600; }
   .overlay.sheet .mfoot .btn { flex: 1; justify-content: center; min-height: 46px; }
   .nmenu { margin: 0 -16px; }
@@ -1928,19 +1932,20 @@ const STYLE = `
   .fgrp h4 { margin: 6px 0 0; font-size: 14px; font-weight: 600; }
   .fgrp select { width: 100%; min-height: 44px; }
   .fchips { gap: 7px; }
-  .fchips .chip { font-size: 14px; padding: 0 13px; min-height: 40px; display: inline-flex; align-items: center; gap: 6px; }
+  .fchips .chip { font-size: 14px; padding: 0 13px; min-height: 44px; display: inline-flex; align-items: center; gap: 6px; }
   /* the profile: the settings as a page */
   .settingsroot.inline { padding: 0 16px 24px; }
   .sview.inl { position: static; background: none; padding: 0; display: block; animation: none; z-index: auto; }
   .sview.inl .spage { width: min(720px, 100%); height: auto; margin: 0 auto; background: none; box-shadow: none; border-radius: 0; display: block; overflow: visible; }
   .sview.inl .sbody { overflow: visible; padding: 0 0 12px; }
   .sview.inl .sgroup:first-child { margin-top: 6px; }
-  .sview.inl .sfoot { position: sticky; bottom: 12px; z-index: 3; border: 1px solid var(--ep-divider); border-radius: 16px; box-shadow: 0 6px 24px rgba(0,0,0,.25); padding-bottom: 10px; }
+  .sview.inl .sfoot { position: sticky; bottom: calc(12px + var(--ep-safe-bottom)); z-index: 3; border: 1px solid var(--ep-divider); border-radius: 16px; box-shadow: 0 6px 24px rgba(0,0,0,.25); padding-bottom: 10px; }
   .sview.inl .sconfirm { position: fixed; z-index: 12; }
   @media (max-width: 700px) {
     :host([newnav]) { padding-bottom: calc(72px + var(--ep-safe-bottom)); }
     .nhead .toolbar { height: 56px; padding: 0 6px 0 4px; }
     .ntitle { display: block; padding-left: 4px; }
+    .nhead.sub .ntitle { font-size: 17.5px; }
     .nhead .menu:empty { width: 8px; }
     /* the bar */
     .nbar, .nhead.sub .nbar { display: flex; position: fixed; left: 0; right: 0; bottom: 0; gap: 0; padding: 6px 4px calc(6px + var(--ep-safe-bottom)); background: var(--ep-card); border-top: 1px solid var(--ep-divider); }
@@ -1955,7 +1960,8 @@ const STYLE = `
     .nsegs { gap: 0; padding: 0 8px; }
     .nsegs button { flex: 1 1 auto; font-size: 14.5px; padding: 0 6px; }
     .nsegs button.on::after { left: 8px; right: 8px; }
-    :host([newnav]) details.sec { scroll-margin-top: 112px; }
+    :host([newnav]) details.sec { scroll-margin-top: calc(112px + var(--ep-safe-top)); }
+    :host([newnav]) main :is(button, input, select, textarea, a, summary) { scroll-margin-bottom: calc(76px + var(--ep-safe-bottom)); }
     :host([newnav]) .sochips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -10px 10px; padding: 0 10px; }
     :host([newnav]) .sochips > * { flex: none; }
     .settingsroot.inline { padding: 0 10px 16px; }
@@ -1963,21 +1969,22 @@ const STYLE = `
     :host([typing]) .sview.inl .sfoot { bottom: 8px; }
     /* week strip: stays below the title while the days pass by */
     .wbar { position: sticky; top: calc(56px + var(--ep-safe-top)); z-index: 5; margin: 0 -10px 10px; padding: 0 6px 8px; background: var(--primary-background-color, #fafafa); }
-    .wnav .weeklabel { flex: 1; font-size: 15px; font-weight: 600; }
-    .wnav .btn { position: absolute; right: 54px; top: 2px; margin: 0; }
+    .wnav .weeklabel { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; }
+    .wnav .btn { order: 1; margin: 0; }
+    .wnav .fwd { order: 2; }
     .wstrip { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
     .sday { display: flex; flex-direction: column; align-items: center; gap: 1px; min-height: 58px; padding: 6px 0 5px; border: none; border-radius: 14px; background: none; color: inherit; font: inherit; cursor: pointer; }
     .sday .wdn { font-size: 12px; color: var(--ep-secondary-text); }
     .sday .wdd { font-size: 17px; font-weight: 600; line-height: 1.2; }
     .sday .wdots { display: flex; gap: 3px; height: 6px; margin-top: 2px; }
     .sday .wdots i { width: 6px; height: 6px; border-radius: 50%; background: var(--dot); }
-    .sday.past { opacity: .5; }
+    .sday.past .wdd { color: var(--ep-secondary-text); font-weight: 500; }
+    .sday.past .wdots { opacity: .5; }
     .sday.on { background: var(--ep-card); box-shadow: inset 0 0 0 1px var(--ep-divider); }
-    .sday.today .wdd, .sday.today .wdn { color: var(--ep-primary); font-weight: 700; }
+    .sday.today .wdd, .sday.today .wdn { color: color-mix(in srgb, var(--ep-primary) 60%, var(--primary-text-color)); font-weight: 700; }
     :host([newnav]) .day { scroll-margin-top: calc(176px + var(--ep-safe-top)); }
-    :host([newnav]) .day.past .addchips { display: none; }
-    .wplanned { flex: 0 1 104px; }
-    .winfo { gap: 8px; }
+    .wplanned { flex: 0 0 auto; }
+    .winfo { flex-wrap: wrap; gap: 8px 6px; }
     .overlay.sheet { align-items: flex-end; justify-content: center; padding: 0; background: rgba(0,0,0,.45); }
     .overlay.sheet .modal { width: 100%; max-height: 86vh; border-radius: 22px 22px 0 0; animation: nsheet .16s ease-out; }
     .overlay.sheet .modal .mbody { padding-bottom: calc(16px + var(--ep-safe-bottom)); }
@@ -2091,6 +2098,7 @@ class EssensplanerPanel extends HTMLElement {
     // 1.5.1: "Liste | Vorrat" in the shopping tab
     this._shopView = "list";
     this._navKnown = Boolean(this._pref("tab", "")); // used before: the note about the new navigation
+    if (!this._navKnown && this._nav === "new") this._setPref("nav-hello", "off");
     this._navLast = {}; // 1.10: the segment a destination was left at
     this._navScroll = {}; // … and how far each page was scrolled
     this._filter = false; // the open filter sheet
@@ -2580,12 +2588,20 @@ class EssensplanerPanel extends HTMLElement {
     const focusKey = focused?.dataset?.focuskey;
     const caret = focused?.selectionStart;
     if (this._tab !== "shopping") this._suggest.open = false;
+    // 1.10: rows of chips that were swiped stay where they are
+    const page = this._nav === "new" ? this._navPage() : null;
+    const rows = page && page === this._navDrawn ? [".nchips", ".sochips"].map((sel) => [sel, this._content.querySelector(sel)?.scrollLeft || 0]) : [];
+    this._navDrawn = page;
     if (this._tab === "recipes") this._content.innerHTML = this._renderRecipes();
     else if (this._tab === "shopping") this._content.innerHTML = this._renderShopping();
     else if (this._tab === "products") this._content.innerHTML = this._renderProducts();
     else if (this._tab === "offers") this._content.innerHTML = this._renderOffers();
     else if (this._tab === "stores") this._content.innerHTML = this._renderStores();
     else this._content.innerHTML = this._renderPlan();
+    for (const [sel, left] of rows) {
+      const el = left && this._content.querySelector(sel);
+      if (el) el.scrollLeft = left;
+    }
     if (focusKey) {
       const el = this._content.querySelector(`[data-focuskey="${CSS.escape(focusKey)}"]`);
       if (el) {
@@ -2607,8 +2623,12 @@ class EssensplanerPanel extends HTMLElement {
       if (this._settings?.inline && tab !== "profile") return this._profileLeave(() => this._goTab(tab, section));
       if (tab === "stores" && section === "receipts") return this._navGo("shopping", "receipts");
       this._navKeepScroll();
+      if (tab === "shopping") {
+        // a list was just made: from its top (the bar goes through _navGo and keeps the place)
+        this._shopView = "list";
+        this._navScroll["shopping:list"] = 0;
+      }
     } else if (tab === "profile") tab = "plan";
-    if (tab === "shopping") this._shopView = "list";
     this._tab = tab;
     this._setPref("tab", tab);
     if (section) {
@@ -2667,6 +2687,7 @@ class EssensplanerPanel extends HTMLElement {
     const segs = NAV_SEGS[to];
     if (!seg && to === this._navDest()) {
       if (to === "profile" && this._settings?.page) return this._settingsGoPage(null);
+      if (to === "profile" && !this._settings?.data && !this._settings?.people) return this._renderContent();
       if (this._navTop() > 8) return this._navScrollTo(0, true);
       if (!segs || this._navSeg() === segs[0][0]) return;
       seg = segs[0][0];
@@ -2711,7 +2732,13 @@ class EssensplanerPanel extends HTMLElement {
   }
 
   _navKeepScroll() {
-    if (this._data) this._navScroll[this._navPage()] = this._navTop();
+    if (!this._data) return;
+    if (this._tab === "profile") {
+      const st = this._settings;
+      if (st?.inline && st.data !== null) this._navScroll.profile = st.page ? st.top || 0 : this._navTop();
+      return;
+    }
+    this._navScroll[this._navPage()] = this._navTop();
   }
 
   _navRestoreScroll() {
@@ -2726,6 +2753,7 @@ class EssensplanerPanel extends HTMLElement {
     if (profile) {
       this._content.innerHTML = "";
       this._suggest.open = false;
+      if (this._settings && !this._settings.loading && !this._settings.data && !this._settings.people) this._settings = null; // failed: again
       if (!this._settings) this._openSettings();
     } else this._renderView();
     this._renderNav();
@@ -2738,10 +2766,11 @@ class EssensplanerPanel extends HTMLElement {
     if (this._nav !== "new" || !this._data) return;
     const root = this.shadowRoot;
     const put = (el, html) => {
-      if (el && el._html !== html) {
-        el.innerHTML = html;
-        el._html = html;
-      }
+      if (!el || el._html === html) return;
+      const at = [...el.children].indexOf(root.activeElement);
+      el.innerHTML = html;
+      el._html = html;
+      if (at >= 0) el.children[at]?.focus({ preventScroll: true });
     };
     const dest = this._navDest();
     const seg = this._navSeg();
@@ -2964,7 +2993,8 @@ class EssensplanerPanel extends HTMLElement {
   }
 
   _filterButton() {
-    const n = this._activeFilters().length;
+    const toggles = this._navPage() === "recipes" ? [this._favOnly, this._fitsOnly, this._seasonOnly, this._trialOnly && (this._data.trial_recipes || []).length] : [];
+    const n = this._activeFilters().length + toggles.filter(Boolean).length;
     return `<button class="nfbtn ${n ? "on" : ""}" data-action="nav-filter" title="Filtern und sortieren" aria-label="Filtern und sortieren${n ? `, ${n} aktiv` : ""}">${svgIcon("filter")}<span class="nbadge" ${n ? "" : "hidden"}>${n}</span></button>`;
   }
 
@@ -2993,6 +3023,7 @@ class EssensplanerPanel extends HTMLElement {
     }, { sheet: true });
     this._filter = true;
     this._filterRender();
+    this._modalRoot.querySelector(".mbody select, .mbody button")?.focus({ preventScroll: true });
   }
 
   _filterRender() {
@@ -3160,7 +3191,7 @@ class EssensplanerPanel extends HTMLElement {
   _offersPair() {
     const n = (this._data.offers || []).filter((o) => o.current && o.recipe_count).length;
     const one = (mode, label, count) => `<button class="chip ${this._offersMode === mode ? "active" : ""}" data-action="offers-mode" data-mode="${mode}" aria-pressed="${this._offersMode === mode}">${label} <span class="n" ${mode === "stores" ? "data-socount" : ""}>${count}</span></button>`;
-    return one("recipes", "Für meine Rezepte", n) + one("stores", "Alle meiner Läden", this._storeOfferCount());
+    return one("recipes", "Für meine Rezepte", n) + one("stores", "Alle Angebote", this._storeOfferCount());
   }
 
   _recipeOffersPageHtml(list) {
@@ -3194,6 +3225,14 @@ class EssensplanerPanel extends HTMLElement {
     this._navPick = { iso, until: Date.now() + 1200 }; // the tapped day, also when it cannot reach the top
     this._navSpy();
     this._content.querySelector(`.day[data-day="${iso}"]`)?.scrollIntoView({ block: "start", behavior: this._navCalm() ? "auto" : "smooth" });
+  }
+
+  /** Another week: with the strip at the top of the screen (scrolled) from its first day. */
+  _navWeek(iso) {
+    const edge = (sel, side) => this.shadowRoot.querySelector(sel)?.getBoundingClientRect()[side] ?? 0;
+    const stuck = this._nav === "new" && this._narrowQuery?.matches && edge(".wbar", "top") <= edge(".nhead", "bottom") + 1;
+    this._renderContent();
+    if (stuck) this._navToDay(iso);
   }
 
   /** Marks the day that is being read in the week strip. */
@@ -3267,6 +3306,7 @@ class EssensplanerPanel extends HTMLElement {
     if (!st) return then();
     if (st.saving || st.phase === "reloading") return this._toast("⏳ Die Einstellungen werden gerade gespeichert.");
     this._settingsLeave(() => {
+      this._navKeepScroll();
       this._settings = null;
       this._renderSettings();
       then();
@@ -3278,6 +3318,7 @@ class EssensplanerPanel extends HTMLElement {
     const isNew = this._nav === "new";
     if (what === "taste") return isNew ? "unter „Profil“" : "hinter dem ⚙️";
     if (what === "taste-path") return isNew ? "Profil → Dein Geschmack" : "⚙️ → Dein Geschmack";
+    if (what === "stores-button") return isNew ? "🏪 Läden" : "🏪 Läden & Preise";
     return isNew ? "unter „Angebote → Läden“" : "im Tab „🏪 Läden & Preise“";
   }
 
@@ -3842,7 +3883,7 @@ class EssensplanerPanel extends HTMLElement {
     const mode = this._data.store_split?.mode;
     let hint = "";
     if (!split && !branches.length && this._pref("storehint", "on") !== "off") {
-      hint = `<div class="notice hintcard"><span>🏪 <b>Tipp:</b> Wähle unter <button class="btn small" data-action="go-tab" data-tab="stores" data-sec="mine">🏪 Läden & Preise</button> deinen Hauptladen, dann wird die Liste nach Läden sortiert.</span><button class="icon" data-action="hide-storehint" title="Tipp ausblenden" aria-label="Tipp ausblenden">✕</button></div>`;
+      hint = `<div class="notice hintcard"><span>🏪 <b>Tipp:</b> Wähle unter <button class="btn small" data-action="go-tab" data-tab="stores" data-sec="mine">${this._place("stores-button")}</button> deinen Hauptladen, dann wird die Liste nach Läden sortiert.</span><button class="icon" data-action="hide-storehint" title="Tipp ausblenden" aria-label="Tipp ausblenden">✕</button></div>`;
     } else if (!split && mode === "off") {
       hint = `<div class="hint" style="margin-bottom:10px">ℹ️ Die Aufteilung nach Läden ist in den Einstellungen ausgeschaltet. Einschalten: ${this._settingsLink("stores", "⚙️ Aufteilung auf Läden")}</div>`;
     }
@@ -4752,7 +4793,7 @@ class EssensplanerPanel extends HTMLElement {
       const busy = st.busy === "upload" ? "⏳ Foto wird hochgeladen …" : st.busy === "ai" ? "⏳ Die KI schaut sich das Foto an … (bis zu ein paar Minuten)" : "";
       const noAi = ai.available
         ? ""
-        : `<div class="notice warn">${ai.entity ? `Die KI-Aufgabe ${esc(ai.entity)} ist gerade nicht erreichbar.` : `Dafür braucht es eine KI-Aufgabe, die Bilder lesen kann (z. B. Claude) – ${this._isAdmin() ? "⚙️ Einstellungen → KI" : "ein Admin richtet sie in den Einstellungen ein"}.`}</div>`;
+        : `<div class="notice warn">${ai.entity ? `Die KI-Aufgabe ${esc(ai.entity)} ist gerade nicht erreichbar.` : `Dafür braucht es eine KI-Aufgabe, die Bilder lesen kann (z. B. Claude) – ${this._isAdmin() ? `${this._nav === "new" ? "Profil" : "⚙️ Einstellungen"} → KI` : "ein Admin richtet sie in den Einstellungen ein"}.`}</div>`;
       body = `<div class="sphoto">
         <div class="hint">Fotografiere ein Regal, den Kühlschrank oder deinen Einkauf. Die KI listet auf, was sie erkennt – du prüfst die Liste, bevor etwas in den Vorrat kommt. Der KI wird nur das Foto geschickt; es wird danach gelöscht.</div>
         ${noAi}
@@ -5239,7 +5280,8 @@ class EssensplanerPanel extends HTMLElement {
   _fitSuggest(box = this._content.querySelector(".suggest"), input = this._suggestInput(), makeRoom = false) {
     if (!box || box.hidden || !input) return;
     const vv = window.visualViewport;
-    const bottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+    const bar = this.shadowRoot.querySelector(".nbar");
+    const bottom = (vv ? vv.offsetTop + vv.height : window.innerHeight) - (bar && getComputedStyle(bar).position === "fixed" ? bar.offsetHeight : 0);
     let space = bottom - input.getBoundingClientRect().bottom - 12;
     if (makeRoom && space < 240) {
       // too close to the keyboard / bottom: move the field up (below the sticky header)
@@ -5540,7 +5582,7 @@ class EssensplanerPanel extends HTMLElement {
     switch (action) {
       case "week":
         this._weekStart = d.delta === "0" ? mondayOf(fromIso(this._today())) : addDays(this._weekStart, Number(d.delta));
-        this._renderContent();
+        this._navWeek(d.delta === "0" ? this._today() : toIso(this._weekStart));
         break;
       case "add-entry":
         this._openPicker(d.date, d.meal, null, Boolean(d.suggest));
@@ -5683,7 +5725,7 @@ class EssensplanerPanel extends HTMLElement {
         this._filterOff(d.key);
         break;
       case "budget-open":
-        this._showModal("Budget und Kosten", this._budgetCard(), "", (root) =>
+        this._showModal("Budget und Kosten", this._budgetCard(this._weekStart), "", (root) =>
           root.querySelector("[data-action]")?.addEventListener("click", (ev) => {
             this._closeModal();
             this._openSettings(ev.currentTarget.dataset.sec);
@@ -5947,9 +5989,11 @@ class EssensplanerPanel extends HTMLElement {
       case "refresh-offers": {
         if (this._refreshing.has("offers-tab")) return;
         this._refreshing.add("offers-tab");
-        el.disabled = true;
-        if (el.classList.contains("nact")) el.classList.add("busy");
-        else el.textContent = "⏳ Lade Angebote …";
+        if (this._nav === "new") this._renderNav(); // drawn from _refreshing, now and at the end
+        else {
+          el.disabled = true;
+          el.textContent = "⏳ Lade Angebote …";
+        }
         try {
           const res = await this._service("refresh_offers", {}, true);
           this._toast(this._offersRefreshText(res));
@@ -6164,6 +6208,7 @@ class EssensplanerPanel extends HTMLElement {
    *  opts.guard(): false keeps it open when it is closed with ✕, a [data-close] button or
    *  Escape. */
   _showModal(title, body, footer, onMount, opts = {}) {
+    this._sheetFocus(opts.sheet);
     this._modalRoot.innerHTML = `
       <div class="overlay ${opts.full ? "full" : ""} ${opts.sheet ? "sheet" : ""}">
         <div class="modal ${opts.cls || ""}" role="dialog" aria-label="${esc(title)}">
@@ -6179,6 +6224,27 @@ class EssensplanerPanel extends HTMLElement {
     });
     this._modal = { root: overlay, guard: opts.guard || null };
     if (onMount) onMount(overlay);
+    if (opts.sheet) {
+      overlay.querySelector(".modal").setAttribute("aria-modal", "true");
+      if (!overlay.contains(this.shadowRoot.activeElement)) overlay.querySelector("[data-close]").focus({ preventScroll: true });
+    }
+  }
+
+  /** 1.10: a sheet (menu, filter) keeps the keyboard in it – the page behind is inert – and
+   *  gives the focus back to the button that opened it. */
+  _sheetFocus(open) {
+    const behind = [".nhead", "main", ".settingsroot"].map((sel) => this.shadowRoot.querySelector(sel)).filter(Boolean);
+    if (open) {
+      const from = this.shadowRoot.activeElement?.dataset || {};
+      this._sheetFrom = from.nact !== undefined ? `[data-nact="${from.nact}"]` : from.action ? `[data-action="${from.action}"]` : "";
+      this.shadowRoot.querySelector(".ntoasts")?.replaceChildren(); // a message would cover the rows
+      behind.forEach((el) => (el.inert = true));
+    } else if (this._sheetFrom !== undefined) {
+      const back = this._sheetFrom;
+      this._sheetFrom = undefined;
+      behind.forEach((el) => (el.inert = false));
+      if (back) this.shadowRoot.querySelector(back)?.focus({ preventScroll: true });
+    }
   }
 
   _requestCloseModal() {
@@ -6189,6 +6255,7 @@ class EssensplanerPanel extends HTMLElement {
 
   _closeModal() {
     this._modalRoot.innerHTML = "";
+    this._sheetFocus(false);
     this._modal = null;
     this._lfView = null;
     // a closed receipt dialog stays closed when its upload / reading finishes
@@ -6900,11 +6967,13 @@ class EssensplanerPanel extends HTMLElement {
   }
 
   /** What this week costs at the till, against the budget (1.9; 1.10: also from the plan). */
-  _budgetCard() {
+  _budgetCard(start = null) {
     const eco = this._data.economy || {};
-    const week = eco.week || {};
-    const next = eco.next_week || {};
     const budget = eco.budget;
+    // another week than this one (the sheet of the plan, 1.10): its costs as in the pill
+    const other = start && toIso(start) !== toIso(mondayOf(fromIso(this._today()))) ? this._costs?.[toIso(start)] : null;
+    const week = other ? { ...other, remaining: (budget || 0) - (other.till ?? other.total ?? 0) } : eco.week || {};
+    const next = eco.next_week || {};
     const maxDay = Math.max(1, ...(week.days || []).map((d) => d.total || 0));
     // 1.5.1: no empty chart (nothing planned or priced this week)
     const anyDay = (week.days || []).some((d) => (d.total || 0) > 0);
@@ -6914,12 +6983,12 @@ class EssensplanerPanel extends HTMLElement {
     const till = week.till ?? week.total ?? 0;
     const ratio = budget ? till / budget : 0;
     return `<div class="card budgetcard">
-        <div><div class="meta">Diese Woche an der Kasse</div><div class="big">≈ ${eur(till)}</div></div>
+        <div><div class="meta">${other ? `KW ${isoWeek(start)}` : "Diese Woche"} an der Kasse</div><div class="big">≈ ${eur(till)}</div></div>
         <div>
           ${budget ? `<div class="meta">Budget ${eur(budget)} · ${week.remaining >= 0 ? `noch <b>${eur(week.remaining)}</b> frei` : `<b style="color:var(--ep-red)">${eur(-week.remaining)} drüber</b>`}</div>
           <div class="progress" style="height:10px;max-width:none;margin-top:6px"><div style="width:${Math.min(100, Math.round(ratio * 100))}%;background:${ratio > 1 ? "#c62828" : ratio > 0.85 ? "#ef6c00" : "#2e7d32"}"></div></div>` : `<div class="hint">Kein Wochenbudget festgelegt – einstellen unter ${this._settingsLink("planning", "⚙️ Wochenbudget")}.</div>`}
         </div>
-        <div class="meta bsave">${week.savings ? `🏷️ ${eur(week.savings)} durch Angebote gespart · ` : ""}Nächste Woche bisher ≈ ${eur(next.till ?? next.total ?? 0)}</div>
+        <div class="meta bsave">${week.savings ? `🏷️ ${eur(week.savings)} durch Angebote gespart${other ? "" : " · "}` : ""}${other ? "" : `Nächste Woche bisher ≈ ${eur(next.till ?? next.total ?? 0)}`}</div>
         ${anyDay ? `<div class="bars">${bars}</div>` : ""}
       </div>`;
   }
@@ -8360,7 +8429,7 @@ class EssensplanerPanel extends HTMLElement {
   /** Why a store has no offers: which source (option) brings them. */
   _soHowTo(st) {
     const r = st.retailer;
-    if (r === "edeka") return this._data.economy?.price_sources?.edeka?.enabled ? "EDEKA: bitte im Laden den EDEKA-Markt verknüpfen (🏪 Läden & Preise → „EDEKA-Markt suchen“)." : "EDEKA: „EDEKA-Angebote“ einschalten (kommt direkt von edeka.de).";
+    if (r === "edeka") return this._data.economy?.price_sources?.edeka?.enabled ? `EDEKA: bitte im Laden den EDEKA-Markt verknüpfen (${this._place("stores-button")} → „EDEKA-Markt suchen“).` : "EDEKA: „EDEKA-Angebote“ einschalten (kommt direkt von edeka.de).";
     if (r === "aldi-sued") return "ALDI SÜD: „ALDI-SÜD-Preise“ einschalten (Wochenangebote direkt von ALDI SÜD).";
     if (r === "rewe") return "REWE: keine öffentliche Angebotsliste – nur über marktguru (inoffiziell, eigenes Risiko).";
     return `${st.store}: über marktguru (inoffiziell, eigenes Risiko).`;
@@ -8392,7 +8461,7 @@ class EssensplanerPanel extends HTMLElement {
     if (so.error) notes.push(`<div class="notice err">${esc(so.error)}</div>`);
     if (meta.status === "blocked" && meta.errors?.length) notes.push(`<div class="notice err">⛔ ${esc(meta.errors[0])}</div>`);
     if (!stores.length && !(this._data.branches || []).length) {
-      notes.push(`<div class="notice">🏪 Speichere zuerst deine Läden unter ${`<button class="btn small" data-action="go-tab" data-tab="stores" data-sec="mine">🏪 Läden & Preise</button>`} – dann siehst du hier alle Angebote dieser Läden.</div>`);
+      notes.push(`<div class="notice">🏪 Speichere zuerst deine Läden unter ${`<button class="btn small" data-action="go-tab" data-tab="stores" data-sec="mine">${this._place("stores-button")}</button>`} – dann siehst du hier alle Angebote dieser Läden.</div>`);
     }
     const off = shown.filter((st) => st.status === "off" && !st.leaflet_only);
     if (off.length) {
@@ -9302,7 +9371,7 @@ class EssensplanerPanel extends HTMLElement {
     const notes = [];
     if (lf.error) notes.push(`<div class="notice err">${esc(lf.error)}</div>`);
     if (!(res.branches || []).length && !(this._data.branches || []).length) {
-      notes.push(`<div class="notice">🏪 Speichere zuerst deine Läden unter <button class="btn small" data-action="go-tab" data-tab="stores" data-sec="mine">🏪 Läden & Preise</button> – dann siehst du hier die Prospekte dieser Läden.</div>`);
+      notes.push(`<div class="notice">🏪 Speichere zuerst deine Läden unter <button class="btn small" data-action="go-tab" data-tab="stores" data-sec="mine">${this._place("stores-button")}</button> – dann siehst du hier die Prospekte dieser Läden.</div>`);
     }
     if (!meta.marktguru) {
       notes.push(`<div class="notice">📰 Prospekte zum Blättern kommen über marktguru (inoffiziell – ${esc(MG_WARNING)}) ${this._settingsLink("offers", "⚙️ Angebotsquellen")}<br>Ohne marktguru: die Prospektseiten deiner Ketten – sie öffnen im Browser, der Essensplaner fragt dafür nichts ab.</div>`);
@@ -10711,7 +10780,9 @@ class EssensplanerPanel extends HTMLElement {
     await this._settingsLoad();
     if (!this._settings) return;
     this._renderSettings();
-    if (!this._settings.inline) this._settingsRoot.querySelector(this._settings.page ? "[data-sback]" : "[data-sclose]")?.focus();
+    if (this._settings.inline) {
+      if (!this._settings.page) this._navRestoreScroll();
+    } else this._settingsRoot.querySelector(this._settings.page ? "[data-sback]" : "[data-sclose]")?.focus();
   }
 
   _settingsTarget(target) {
@@ -10949,6 +11020,7 @@ class EssensplanerPanel extends HTMLElement {
     const go = t.closest("[data-sgo]");
     if (go) {
       this._settingsLeave(() => {
+        this._navKeepScroll();
         this._closeSettings(true);
         this._goTab(go.dataset.sgo, go.dataset.sec);
       });
@@ -11006,7 +11078,8 @@ class EssensplanerPanel extends HTMLElement {
     if (st.page === "table" && other) {
       this._settingsSetWho(null);
       this._renderSettings();
-      return this._settingsRoot.querySelector("[data-sback]")?.focus();
+      if (st.inline) this._navScrollTo(0);
+      return (st.inline ? this.shadowRoot.querySelector(".nback") : this._settingsRoot.querySelector("[data-sback]"))?.focus({ preventScroll: true });
     }
     if ((PERSON_PAGES.includes(st.page) && other) || (HOUSE_PAGES.includes(st.page) && st.people)) return this._settingsGoPage("table");
     this._settingsGoPage(null);
@@ -11045,10 +11118,10 @@ class EssensplanerPanel extends HTMLElement {
     return hello + this._settingsGroups().map(([title, ids]) => `<section class="sgroup" aria-label="${esc(title)}"><h3>${esc(title)}</h3><div class="slist">${title === "Einkauf" && this._nav === "new" ? this._settingsStoresRow() : ""}${ids.map((id) => this._settingsRowHtml(id)).join("")}</div></section>`).join("");
   }
 
-  /** 1.10: from the profile to "Angebote → Läden" (the tab "Läden & Preise" of 1.9). */
+  /** From the profile to "Angebote → Läden" (the tab "Läden & Preise" of 1.9). */
   _settingsStoresRow() {
     const n = (this._data?.branches || []).length;
-    return `<button class="srow" data-sgo="stores" data-sec="mine"><span class="sico" aria-hidden="true">🏪</span><span class="stitle">Läden & Preise</span><span class="sval">${n ? `${n} gespeichert` : "Noch keine"}</span><span class="schev" aria-hidden="true">›</span></button>`;
+    return `<button class="srow" data-sgo="stores" data-sec="mine"><span class="sico" aria-hidden="true">🏪</span><span class="stitle">Läden</span><span class="sval">${n ? `${n} gespeichert` : "Noch keine"}</span><span class="schev" aria-hidden="true">›</span></button>`;
   }
 
   _settingsRowHtml(id, name = null) {
@@ -11251,7 +11324,7 @@ class EssensplanerPanel extends HTMLElement {
     let before = "";
     let inner = "";
     let after = "";
-    const storesBtn = `<button class="btn small" data-sgo="stores" data-sec="mine">🏪 Läden & Preise</button>`;
+    const storesBtn = `<button class="btn small" data-sgo="stores" data-sec="mine">${this._place("stores-button")}</button>`;
     if (PERSON_PAGES.includes(id) && this._settingsOther()) intro = `Du bearbeitest den Geschmack von <b>${esc(this._person(st.who)?.name || "")}</b>.`;
     else if (HOUSE_PAGES.includes(id) && st.people) intro = "Gilt immer für alle am Tisch – zusätzlich zu dem, was jede Person für sich einträgt (👥 Am Tisch).";
     switch (id) {
@@ -11372,7 +11445,8 @@ class EssensplanerPanel extends HTMLElement {
     this._renderSettings();
     const body = this._settingsRoot.querySelector(".sbody");
     if (body) body.scrollTop = 0;
-    this._settingsRoot.querySelector("[data-sback]")?.focus();
+    if (st.inline) this._navScrollTo(0);
+    (st.inline ? this.shadowRoot.querySelector(".nback") : this._settingsRoot.querySelector("[data-sback]"))?.focus({ preventScroll: true });
   }
 
   /** A people websocket; its answer (the people) goes into the open settings. Returns
@@ -11467,6 +11541,7 @@ class EssensplanerPanel extends HTMLElement {
     if (res) {
       st.errors = {};
       st.page = other ? "table" : null;
+      if (st.deep && !other) this._settings = null;
     }
     this._renderSettings();
     if (res) this._toast(other ? `😋 Geschmack von ${this._person(st.who)?.short || ""} gespeichert` : "😋 Dein Geschmack ist gespeichert");
@@ -11916,6 +11991,7 @@ class EssensplanerPanel extends HTMLElement {
     st.original = JSON.parse(JSON.stringify(st.values));
     if (!res.reload) {
       st.page = st.next || null;
+      if (st.deep && !st.next) this._settings = null; // back to where the ⚙️ button was
       this._renderSettings();
       return this._toast("⚙️ Einstellungen gespeichert");
     }
@@ -11994,7 +12070,7 @@ class EssensplanerPanel extends HTMLElement {
       // 1.5.1: back to the overview with the settings as they are now
       const loaded = await this._settingsLoad();
       if (this._settings === st) {
-        if (loaded) Object.assign(st, { phase: "edit", page: st.next || null, errors: {}, confirm: null });
+        if (loaded && !(st.deep && !st.next)) Object.assign(st, { phase: "edit", page: st.next || null, errors: {}, confirm: null });
         else this._settings = null;
         this._renderSettings();
         if (!this._settings && this._tab === "profile") this._openSettings();
@@ -12150,7 +12226,7 @@ class EssensplanerPanel extends HTMLElement {
     const aiPart = up
       ? ai.available
         ? `<div class="row" style="margin:0"><button class="btn primary rai" ${st.busy ? "disabled" : ""}>${st.busy === "ai" ? "⏳ KI liest den Kassenzettel … (bis zu ein paar Minuten)" : "🤖 Mit KI auslesen"}</button></div>`
-        : `<div class="notice warn">${ai.entity ? `Die KI-Aufgabe ${esc(ai.entity)} ist gerade nicht erreichbar.` : "Für Fotos braucht es eine KI-Aufgabe (⚙️ Einstellungen → Kassenzettel)."} Füge unten den Text ein – das Foto wird mit dem Kassenzettel gespeichert.</div>`
+        : `<div class="notice warn">${ai.entity ? `Die KI-Aufgabe ${esc(ai.entity)} ist gerade nicht erreichbar.` : `Für Fotos braucht es eine KI-Aufgabe (${this._nav === "new" ? "Profil → Kassenzettel-KI" : "⚙️ Einstellungen → Kassenzettel"}).`} Füge unten den Text ein – das Foto wird mit dem Kassenzettel gespeichert.</div>`
       : "";
     const body = `
       <div class="hint">Die geprüften Preise werden die eigenen Preise des Ladens. Der KI-Aufgabe wird nur das Bild geschickt; eingefügter Text wird lokal gelesen.</div>

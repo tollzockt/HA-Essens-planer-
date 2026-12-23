@@ -22,12 +22,12 @@
     "step": {
       "init": {
         "title": "Essensplaner-Panel",
-        "description": "Alle Einstellungen findest du jetzt im Essensplaner-Panel über das ⚙️-Zahnrad oben rechts. Dort stellst du Mahlzeiten, Budget, Angebote und Preisquellen (EDEKA, ALDI SÜD, REWE, marktguru), Läden und Kassenzettel ein (nur für Administratoren).\n\nHier kannst du nur das Panel in der Seitenleiste ein- oder ausblenden – so kommst du jederzeit wieder an die Einstellungen. Alle anderen Einstellungen bleiben beim Speichern unverändert.",
+        "description": "Alle Einstellungen findest du jetzt im Essensplaner-Panel unter „Profil“ (in der bisherigen Menüführung: ⚙️ oben rechts). Dort stellst du Mahlzeiten, Budget, Angebote und Preisquellen (EDEKA, ALDI SÜD, REWE, marktguru), Läden und Kassenzettel ein (nur für Administratoren).\n\nHier kannst du nur das Panel in der Seitenleiste ein- oder ausblenden – so kommst du jederzeit wieder an die Einstellungen. Alle anderen Einstellungen bleiben beim Speichern unverändert.",
         "data": {
           "show_panel": "Panel in der Seitenleiste anzeigen"
         },
         "data_description": {
-          "show_panel": "Zeigt die Essensplaner-App in der Seitenleiste – mit Wochenplan, Einkaufsliste, Angeboten und den Einstellungen (⚙️). Ausgeschaltet verschwindet der Eintrag nach dem Speichern; Sprachbefehle, Sensoren und Dienste laufen weiter."
+          "show_panel": "Zeigt die Essensplaner-App in der Seitenleiste – mit Wochenplan, Einkaufsliste, Angeboten und den Einstellungen. Ausgeschaltet verschwindet der Eintrag nach dem Speichern; Sprachbefehle, Sensoren und Dienste laufen weiter."
         }
       }
     }
@@ -268,7 +268,7 @@
       "message": "„{name}“ ist nicht im Vorrat."
     },
     "inventory_scan_no_ai": {
-      "message": "Für Fotos vom Vorrat brauche ich eine KI-Aufgabe (AI Task), die Bilder lesen kann – wähle sie unter Essensplaner-Panel → Einstellungen → 🤖 KI (z. B. Claude). Bis dahin kannst du den Vorrat von Hand eintragen."
+      "message": "Für Fotos vom Vorrat brauche ich eine KI-Aufgabe (AI Task), die Bilder lesen kann – wähle sie unter Essensplaner-Panel → Profil (⚙️) → 🤖 KI (z. B. Claude). Bis dahin kannst du den Vorrat von Hand eintragen."
     },
     "inventory_scan_no_image": {
       "message": "Bitte ein Foto (JPG, PNG oder WebP) wählen."
@@ -331,7 +331,7 @@
       "message": "Die Rezeptdaten konnten nicht gelesen werden."
     },
     "offers_disabled": {
-      "message": "Online-Angebote sind nicht aktiviert (Essensplaner-Panel → Einstellungen → Angebote & Preisquellen)."
+      "message": "Online-Angebote sind nicht aktiviert (Essensplaner-Panel → Profil (⚙️) → Angebotsquellen)."
     },
     "invalid_zip": {
       "message": "Bitte in den Einstellungen des Essensplaner-Panels eine gültige Postleitzahl für Angebote eintragen oder eine Filiale mit Postleitzahl hinzufügen."
@@ -379,7 +379,7 @@
       "message": "Keine Zone mit Koordinaten gefunden – lege in Home Assistant die Zone „Zuhause“ fest oder wähle Zonen aus."
     },
     "rewe_disabled": {
-      "message": "REWE-Onlinepreise sind nicht aktiviert (experimentell, Essensplaner-Panel → Einstellungen → Angebote & Preisquellen)."
+      "message": "REWE-Onlinepreise sind nicht aktiviert (experimentell, Essensplaner-Panel → Profil (⚙️) → Angebotsquellen)."
     },
     "rewe_no_market": {
       "message": "Keine REWE-Filiale mit Markt-ID – füge eine REWE-Filiale hinzu und trage ihre Markt-ID ein (zu finden mit „REWE-Märkte suchen“)."
@@ -394,7 +394,7 @@
       "message": "Bitte gib eine Postleitzahl an (5 Ziffern)."
     },
     "aldi_disabled": {
-      "message": "ALDI-SÜD-Onlinepreise sind nicht aktiviert (experimentell, Essensplaner-Panel → Einstellungen → Angebote & Preisquellen)."
+      "message": "ALDI-SÜD-Onlinepreise sind nicht aktiviert (experimentell, Essensplaner-Panel → Profil (⚙️) → Angebotsquellen)."
     },
     "aldi_no_store": {
       "message": "Keine ALDI-SÜD-Filiale – füge im Panel eine ALDI-SÜD-Filiale hinzu (am besten aus der Kartensuche) oder verknüpfe sie mit „🔗 ALDI-Filiale verknüpfen“ (Aktion „ALDI-SÜD-Filialen suchen“)."
@@ -415,7 +415,7 @@
       "message": "„{value}“ ist keine gültige ALDI-SÜD-Filialnummer (z. B. B402)."
     },
     "edeka_disabled": {
-      "message": "EDEKA-Angebote sind nicht aktiviert (Essensplaner-Panel → Einstellungen → Angebote & Preisquellen)."
+      "message": "EDEKA-Angebote sind nicht aktiviert (Essensplaner-Panel → Profil (⚙️) → Angebotsquellen)."
     },
     "edeka_no_market": {
       "message": "Keine EDEKA-Filiale mit Markt-ID – füge eine EDEKA-Filiale hinzu und wähle ihren Markt (zu finden mit „EDEKA-Märkte suchen“)."
@@ -448,7 +448,7 @@
       "message": "Auf dem Kassenzettel habe ich keine Artikel mit Preis gefunden."
     },
     "receipt_ai_not_configured": {
-      "message": "Für Fotos von Kassenzetteln brauche ich eine KI-Aufgabe (AI Task): wähle sie unter Essensplaner-Panel → Einstellungen → 🤖 KI oder → Kassenzettel – oder füge den Text des Kassenzettels ein."
+      "message": "Für Fotos von Kassenzetteln brauche ich eine KI-Aufgabe (AI Task): wähle sie unter Essensplaner-Panel → Profil (⚙️) → 🤖 KI oder → Kassenzettel-KI – oder füge den Text des Kassenzettels ein."
     },
     "receipt_ai_unavailable": {
       "message": "Die KI-Aufgabe {entity} ist gerade nicht verfügbar – bitte später erneut versuchen oder den Text des Kassenzettels einfügen."
@@ -481,7 +481,7 @@
       "message": "{action} können nur Administratoren."
     },
     "ai_not_configured": {
-      "message": "Dafür brauche ich eine KI: wähle unter Essensplaner-Panel → Einstellungen → 🤖 KI eine KI-Aufgabe oder einen Gesprächsagenten aus Home Assistant (z. B. Claude, OpenAI oder Ollama). Ohne KI funktionieren die Vorschläge nach Regeln."
+      "message": "Dafür brauche ich eine KI: wähle unter Essensplaner-Panel → Profil (⚙️) → 🤖 KI eine KI-Aufgabe oder einen Gesprächsagenten aus Home Assistant (z. B. Claude, OpenAI oder Ollama). Ohne KI funktionieren die Vorschläge nach Regeln."
     },
     "ai_unavailable": {
       "message": "Die KI {entity} ist gerade nicht erreichbar – bitte später erneut versuchen. Die Vorschläge nach Regeln funktionieren weiter."
@@ -499,7 +499,7 @@
       "message": "Das Rezept der KI passt nicht ({reason}) – bitte noch einmal versuchen."
     },
     "ai_feature_off": {
-      "message": "Die KI ist für „{feature}“ ausgeschaltet (Essensplaner-Panel → Einstellungen → 🤖 KI)."
+      "message": "Die KI ist für „{feature}“ ausgeschaltet (Essensplaner-Panel → Profil (⚙️) → 🤖 KI)."
     },
     "ai_busy": {
       "message": "Die KI arbeitet gerade an einer anderen Essensplaner-Anfrage – bitte gleich noch einmal versuchen."
@@ -1870,7 +1870,7 @@
         },
         "ai": {
           "name": "Mit KI",
-          "description": "Die KI (Einstellungen → 🤖 KI) ordnet und ergänzt die Vorschläge; ohne KI oder bei einem Fehler bleiben die Vorschläge nach Regeln."
+          "description": "Die KI (Profil (⚙️) → 🤖 KI) ordnet und ergänzt die Vorschläge; ohne KI oder bei einem Fehler bleiben die Vorschläge nach Regeln."
         },
         "apply": {
           "name": "Übernehmen",
@@ -1908,7 +1908,7 @@
         },
         "ai": {
           "name": "Mit KI",
-          "description": "Die KI (Einstellungen → 🤖 KI) ergänzt die Vorschläge."
+          "description": "Die KI (Profil (⚙️) → 🤖 KI) ergänzt die Vorschläge."
         }
       }
     }
