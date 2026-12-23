@@ -44,6 +44,7 @@ from .const import (
     CONF_LIKED_CUISINES,
     CONF_LIKED_FLAVORS,
     CONF_MEAL_TIME_PREFIX,
+    CONF_MEAT,
     CONF_OCCASIONS_IN_BUDGET,
     CONF_OFFERS_SOURCE,
     CONF_PANTRY,
@@ -80,6 +81,7 @@ from .const import (
     DEFAULT_ENABLED_MEALS,
     DEFAULT_MEAL,
     DEFAULT_MEAL_TIMES,
+    DEFAULT_MEAT,
     DEFAULT_OCCASIONS_IN_BUDGET,
     DEFAULT_PANTRY,
     DEFAULT_REWE_ONLINE,
@@ -95,6 +97,7 @@ from .const import (
     DEFAULT_STOCK_SHOPPING_ASK,
     DEFAULT_WHOLE_PACKS,
     MEAL_LABELS,
+    MEAT_CHOICES,
     OFFERS_MARKTGURU,
     OFFERS_OFF,
     SPLIT_MODES,
@@ -254,6 +257,8 @@ FIELDS: tuple[Field, ...] = (
     # Budget & Planung
     Field(CONF_BUDGET, SECTION_PLANNING, FLOAT, 0.0, *BUDGET_RANGE, 5),
     Field(CONF_STRATEGY, SECTION_PLANNING, SELECT, STRATEGY_BALANCED, choices=tuple(STRATEGIES)),
+    # 1.10.0: "🥩 Fleisch auf dem Plan"
+    Field(CONF_MEAT, SECTION_PLANNING, SELECT, DEFAULT_MEAT, choices=tuple(MEAT_CHOICES)),
     Field(CONF_SEASON_AWARE, SECTION_PLANNING, BOOL, DEFAULT_SEASON_AWARE),
     Field(CONF_OCCASIONS_IN_BUDGET, SECTION_PLANNING, BOOL, DEFAULT_OCCASIONS_IN_BUDGET),
     Field(CONF_DRINKS_ALCOHOL, SECTION_PLANNING, BOOL, DEFAULT_DRINKS_ALCOHOL),
@@ -309,7 +314,7 @@ FIELDS: tuple[Field, ...] = (
 )
 FIELD_MAP: dict[str, Field] = {f.key: f for f in FIELDS}
 
-# German labels of the choices (meal and strategy: the same texts as the selectors in
+# German labels of the choices (meal, strategy and meat: the same texts as the selectors in
 # translations/de.json, which services.yaml uses)
 CHOICE_LABELS_DE: dict[str, dict[str, str]] = {
     "meal": dict(MEAL_LABELS),
@@ -319,6 +324,12 @@ CHOICE_LABELS_DE: dict[str, dict[str, str]] = {
         "offers": "Angebote nutzen",
         "variety": "Abwechslung",
         "seasonal": "Saisonal",
+    },
+    "meat": {
+        "any": "Egal",
+        "sometimes": "Ab und zu",
+        "often": "Oft",
+        "mostly": "Fast immer",
     },
     "split_mode": {
         "off": "Aus – eine Liste wie bisher",

@@ -187,6 +187,16 @@ STRATEGIES: Final = [
     STRATEGY_SEASONAL,
 ]
 
+# how often the household wants meat (1.10.0, planner.MEAT_SHARE): a wish, no limit; the
+# diets without meat ignore it, for flexitarians their limit wins
+CONF_MEAT: Final = "plan_meat"
+MEAT_ANY: Final = "any"
+MEAT_SOMETIMES: Final = "sometimes"
+MEAT_OFTEN: Final = "often"
+MEAT_MOSTLY: Final = "mostly"
+MEAT_CHOICES: Final = [MEAT_ANY, MEAT_SOMETIMES, MEAT_OFTEN, MEAT_MOSTLY]
+DEFAULT_MEAT: Final = MEAT_OFTEN
+
 DEFAULT_SERVINGS: Final = 2
 DEFAULT_MEAL: Final = MEAL_DINNER
 DEFAULT_ENABLED_MEALS: Final = [MEAL_BREAKFAST, MEAL_LUNCH, MEAL_DINNER]

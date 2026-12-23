@@ -9,8 +9,9 @@ its name or its steps – is dropped. What is left are drafts of recipes on tria
 
 Privacy – what the AI gets: food in the stock (name, amount, date), opened packs, offers
 (product, price), the month, the household's diet / allergies / dislikes / kitchen devices
-/ time ("Person 1", never a name), names of recipes and what the user typed for this request
-(motto, wish). Never notes, own texts of the plan ("Essen bei Oma"), stores or addresses.
+/ time ("Person 1", never a name), how often there is meat, names of recipes and what the user
+typed for this request (motto, wish). Never notes, own texts of the plan ("Essen bei Oma"),
+stores or addresses.
 """
 
 from __future__ import annotations
@@ -271,7 +272,8 @@ INSTRUCTIONS = (
     'Namen). Brauche zuerst auf, was in "muss_weg" und "offene_packungen" steht, dann nutze '
     '"vorrat", "angebote" und "saison"; verbrauche frische Packungen (Sahne, Hackfleisch, '
     'Gemüse) möglichst ganz. Die Gerichte passen zu "mahlzeiten" und, wenn angegeben, zum '
-    '"motto".'
+    '"motto". "fleisch" sagt, wie oft es im Haushalt Fleisch gibt: Richte dich danach, wenn '
+    'weder "motto" noch "muss_weg" etwas anderes nahelegt.'
 )
 _ANSWER = "Antworte nur mit JSON in genau dieser Form, ohne Erklärung: "
 
@@ -419,8 +421,11 @@ def invent_payload(
     motto: str | None = None,
     servings: int | None = None,
     avoid: list[str] | None = None,
+    meat: str | None = None,
 ) -> dict[str, Any]:
     """The data of a request for new dishes."""
+    from .planner import meat_text
+
     payload: dict[str, Any] = {
         "count": count,
         "servings": servings or manager.default_servings,
@@ -430,6 +435,8 @@ def invent_payload(
     }
     if limit := _time_limit(manager, start, days, meals):
         payload["max_minuten"] = limit
+    if wish := meat_text(manager, meals, meat, motto):
+        payload["fleisch"] = wish
     if motto := _clean(motto, 200):
         payload["motto"] = motto
     if avoid := [name for n in avoid or [] if (name := _clean(n, NAME_MAX))]:
@@ -953,6 +960,7 @@ async def async_invent(
     motto: str | None = None,
     servings: int | None = None,
     avoid: list[str] | None = None,
+    meat: str | None = None,
 ) -> list[dict[str, Any]]:
     """Up to count (at most MAX_RECIPES) new dishes as drafts of recipes on trial – with an
     id and their "trial" field, not stored (manager.add_trial(draft) does). Empty when none
@@ -982,7 +990,15 @@ async def async_invent(
                 AI_TASK_NAME,
                 instructions(),
                 invent_payload(
-                    manager, start, days, meals, size, motto, servings, [*(avoid or []), *found]
+                    manager,
+                    start,
+                    days,
+                    meals,
+                    size,
+                    motto,
+                    servings,
+                    [*(avoid or []), *found],
+                    meat,
                 ),
                 timeout=AI_TIMEOUT,
                 limit=AI_PAYLOAD_MAX,

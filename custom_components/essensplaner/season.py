@@ -22,7 +22,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 import copy
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -35,6 +35,7 @@ from .const import AI_FEATURE_SEASON, CONF_SEASON_AWARE, DEFAULT_SEASON_AWARE, S
 from .dates import WEEKDAY_NAMES, advent_start, easter
 from .ingredients import fold
 from .leftovers import STOCK_REASON
+from .profile import has_meat
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -828,6 +829,10 @@ AI_INSTRUCTIONS = (
     "bis 'use_until') und Vorräte ('stock').\n"
     "7. Mische Vertrautes mit Neuem: je Woche ein bis zwei Gerichte mit 'never_cooked' oder "
     "lange nicht gekochte ('cooked_days_ago').\n"
+    "8. Steht 'meat' da, sagt es, wie oft der Haushalt Fleisch auf dem Teller möchte: Halte "
+    "dich über die Woche daran (Rezepte mit 'meat': true; Fisch zählt nicht als Fleisch), "
+    "auch bei kleinem Budget – dann mit günstigen Gerichten – und wechsle zwischen Geflügel, "
+    "Hackfleisch, Schwein, Rind und Wurst ab. Nur 5 und 6 gehen vor.\n"
     'Antworte nur mit JSON: {"plan": [{"date": "JJJJ-MM-TT", "meal": "<id aus meals>", '
     '"id": "<rezept-id>", "reason": "höchstens 10 Wörter"}], "order": ["<id>", …], '
     '"notes": "ein Satz zur Woche"} – "order" sind die übrigen passenden Rezepte, das '
@@ -881,9 +886,11 @@ def ai_candidates(
     strategy: str | None = None,
     servings: int | None = None,
     exclude: set[str] | None = None,
+    meat: str | None = None,
 ) -> list[dict[str, Any]]:
     """What the AI may choose from (1.9.0): the rules' best – but always the dishes that use
-    food that has to go in these days, and some that were not cooked for a while."""
+    food that has to go in these days, some that were not cooked for a while and (1.10.0) as
+    many with meat as the household wants."""
     ranked = rank_candidates(
         manager, start, days, meals, tag, max_time, strategy, servings, exclude, limit=10_000
     )
@@ -913,11 +920,36 @@ def ai_candidates(
         and ((ago := _days_ago(today, r.get("last_cooked"))) is None or ago >= AI_LONG_AGO)
     ]
     chosen.update(rare[:AI_DISCOVER])
-    for recipe in ranked:
+    share = _meat_share(manager, meals, meat)
+    for recipe in _with_meat(ranked, share, CANDIDATES, chosen):
         if len(chosen) >= CANDIDATES:
             break
         chosen.add(recipe["id"])
     return [r for r in ranked if r["id"] in chosen]
+
+
+def _meat_share(manager: EssensplanerManager, meals: list[str], meat: str | None) -> float:
+    """The share of dishes with meat (1.10.0, "Fleisch auf dem Plan"; 0: no wish)."""
+    from .planner import MAIN_MEALS, MEAT_SHARE, meat_wish
+    from .profile import DIET_FLEXI, FLEXI_MEAT_PER_WEEK
+
+    share = MEAT_SHARE[meat_wish(manager, meat)] if MAIN_MEALS & set(meals) else 0.0
+    return min(share, FLEXI_MEAT_PER_WEEK / 7) if manager.profile.diet == DIET_FLEXI else share
+
+
+def _with_meat(
+    ranked: list[dict[str, Any]], share: float, limit: int, chosen: Iterable[str] = ()
+) -> list[dict[str, Any]]:
+    """The recipes in their order, but the best with meat first until they are their share
+    of the limit (chosen: ids that are in already)."""
+    if not share:
+        return ranked
+    known = set(chosen)
+    rest = [r for r in ranked if has_meat(r) and r["id"] not in known]
+    missing = round(share * limit) - sum(1 for r in ranked if r["id"] in known and has_meat(r))
+    first = rest[: max(0, missing)]
+    ids = {r["id"] for r in first}
+    return [*first, *(r for r in ranked if r["id"] not in ids)]
 
 
 def day_candidates(
@@ -928,6 +960,7 @@ def day_candidates(
     strategy: str | None,
     servings: int | None,
     limit: int = AI_DAY_CANDIDATES,
+    meat: str | None = None,
 ) -> list[str]:
     """The ids of the candidates the rules rank best on one day (its own weights: budget,
     offers valid that day, the neighbouring days, the season)."""
@@ -938,7 +971,8 @@ def day_candidates(
         if any(manager._fits_meal(r, m) for m in meals)
     ]
     scored.sort(key=lambda s: (-s[0], fold(s[1]["name"])))
-    return [r["id"] for _, r in scored[: max(1, limit)]]
+    share = _meat_share(manager, meals, meat)
+    return [r["id"] for r in _with_meat([r for _, r in scored], share, limit)[: max(1, limit)]]
 
 
 def ai_payload(
@@ -949,16 +983,20 @@ def ai_payload(
     candidates: list[dict[str, Any]],
     strategy: str | None,
     servings: int | None,
+    meat: str | None = None,
 ) -> dict[str, Any]:
     """What the AI gets (privacy: recipe ids, names, kinds and tags, products in season,
     offers of the recipes' ingredients, costs, the month, the budget and the strategy – no
     notes). 1.5.1: per day the candidates the rules rank best that day, per candidate why
-    (favourite, rating, last cooked, meals it fits) and what is planned around."""
+    (favourite, rating, last cooked, meals it fits) and what is planned around. 1.10.0: how
+    often the household wants meat, and which candidates have it."""
     from .const import MEAL_LABELS
     from .kinds import KIND_LABELS, recipe_kind
     from .options_schema import CHOICE_LABELS_DE
+    from .planner import meat_text
     from .profile import summary_texts
 
+    wish = meat_text(manager, meals, meat)
     around = start + timedelta(days=max(1, days) // 2)
     info = season_info(around)
     servings = servings or manager.default_servings
@@ -970,7 +1008,9 @@ def ai_payload(
             "date": day.isoformat(),
             "weekday": WEEKDAY_NAMES[day.weekday()],
             "meals": list(meals),
-            "candidates": day_candidates(manager, day, meals, candidates, strategy, servings),
+            "candidates": day_candidates(
+                manager, day, meals, candidates, strategy, servings, meat=meat
+            ),
         }
         if times:
             entry["times"] = times
@@ -998,6 +1038,8 @@ def ai_payload(
             "tags": [str(t) for t in (recipe.get("tags") or [])][:6],
             "meals": [m for m in meals if manager._fits_meal(recipe, m)],
         }
+        if wish and has_meat(recipe):
+            row["meat"] = True
         if season["items"] or season["windows"]:
             row["season"] = [
                 *season["items"][:3],
@@ -1052,6 +1094,8 @@ def ai_payload(
         # 1.5.1: preferences only (no personal data)
         "profile": summary_texts(manager.profile),
     }
+    if wish:
+        payload["meat"] = wish
     # 1.5.1: opened packs of fresh food and the stock at home (ingredients only)
     if rests := packs.open_rests(manager, start, days):
         payload["open_rests"] = rests
@@ -1161,6 +1205,7 @@ async def async_ai_plan(
     strategy: str | None = None,
     servings: int | None = None,
     exclude: set[str] | None = None,
+    meat: str | None = None,
 ) -> tuple[list[str], dict[tuple[str, str], dict[str, str]], str]:
     """The AI's plan (feature "season", AI_TIMEOUT seconds): (the candidate order –
     completed with the remaining candidates in the rules' order –, its picks per slot
@@ -1169,7 +1214,7 @@ async def async_ai_plan(
     from .ai import _error, async_ai_json  # the AI module imports the manager
 
     candidates = ai_candidates(
-        manager, start, days, meals, tag, max_time, strategy, servings, exclude
+        manager, start, days, meals, tag, max_time, strategy, servings, exclude, meat
     )
     if not candidates:
         return [], {}, ""
@@ -1179,7 +1224,7 @@ async def async_ai_plan(
         AI_FEATURE_SEASON,
         AI_TASK_NAME,
         AI_INSTRUCTIONS,
-        ai_payload(manager, start, days, meals, candidates, strategy, servings),
+        ai_payload(manager, start, days, meals, candidates, strategy, servings, meat),
         timeout=AI_TIMEOUT,
         limit=AI_PAYLOAD_MAX,
     )
@@ -1216,6 +1261,7 @@ async def async_auto_plan(
     ai: bool = False,
     doubles: int | None = None,
     motto: str | None = None,
+    meat: str | None = None,
 ) -> dict[str, Any]:
     """Fill the free slots with the best week the planner finds (1.9.0: the way of the
     button, voice, the service and the blueprint; the search runs in a thread); with ai the
@@ -1235,7 +1281,17 @@ async def async_auto_plan(
         try:
             nearby = _nearby(manager, start, days, meals, overwrite)
             order, picks, note = await async_ai_plan(
-                hass, manager, start, days, meals, tag, max_time, strategy, servings, nearby
+                hass,
+                manager,
+                start,
+                days,
+                meals,
+                tag,
+                max_time,
+                strategy,
+                servings,
+                nearby,
+                planner.meat_wish(manager, meat, motto),
             )
             ai_result = {"ok": True}
             if note:
@@ -1258,6 +1314,7 @@ async def async_auto_plan(
         picks={slot: pick["id"] for slot, pick in picks.items()} or None,
         doubles=doubles,
         motto=motto,
+        meat=meat,
     )
     problem = planner.build_problem(manager, request, rng)
     solution = await hass.async_add_executor_job(planner.solve, problem, rng)

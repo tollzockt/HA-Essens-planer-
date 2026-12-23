@@ -430,7 +430,7 @@ const SETTINGS_GROUPS = [
   ["Dein Geschmack", ["p_flavors", "p_cuisines", "p_dislikes", "p_favorites", "p_diet", "p_allergies", "table"]],
   ["Für alle", ["flavors", "cuisines", "dislikes", "diet", "allergies"]],
   ["Essen", ["kitchen", "pantry"]],
-  ["Dein Plan", ["household", "meals", "days", "time", "budget", "strategy", "season", "packs", "doubles", "drinks", "cooked"]],
+  ["Dein Plan", ["household", "meals", "days", "time", "budget", "strategy", "meat", "season", "packs", "doubles", "drinks", "cooked"]],
   ["Einkauf", ["mainstore", "split", "branches", "stock", "todo"]],
   ["Angebote & Preise", ["sources", "zip", "chains", "watch"]],
   ["KI", ["ai", "receipts"]],
@@ -457,6 +457,7 @@ const SETTINGS_PAGES = {
   time: { emoji: "⏰", title: "Zeit unter der Woche", fields: ["weekday_time", "weekend_time"] },
   budget: { emoji: "💰", title: "Wochenbudget", fields: ["weekly_budget", "occasions_in_budget"] },
   strategy: { emoji: "⚖️", title: "Planungsart", fields: ["plan_strategy"] },
+  meat: { emoji: "🥩", title: "Fleisch auf dem Plan", fields: ["plan_meat"] },
   season: { emoji: "🍂", title: "Saison", fields: ["season_aware"] },
   packs: { emoji: "📦", title: "Ganze Packungen nutzen", fields: ["whole_packs"] },
   doubles: { emoji: "🍲", title: "Einmal kochen, zweimal essen", fields: ["double_meals"] },
@@ -525,6 +526,7 @@ const SETTING_INFO = {
   show_panel: ["Panel in der Seitenleiste", "Ausgeschaltet verschwindet der Eintrag „Essensplaner“ (und damit diese Einstellungen) nach dem Speichern aus der Seitenleiste – wieder einschalten unter Einstellungen → Geräte & Dienste → Essensplaner → Konfigurieren."],
   weekly_budget: ["Wochenbudget", "Euro pro Woche fürs Essen, 0 = kein Budget.", "€"],
   plan_strategy: ["Planungsart", "Für die automatische Planung und Vorschläge."],
+  plan_meat: ["Fleisch auf dem Plan", "Wie oft es zu den Hauptmahlzeiten Fleisch gibt. Was weg muss, geht vor; danach zählt dieser Wunsch mehr als der Preis – gewählt werden dann eher günstige Fleischgerichte. Fisch zählt nicht als Fleisch. Bei Flexitarisch bleibt es bei höchstens zwei Fleischgerichten pro Woche; isst jemand am Tisch gar kein Fleisch, plant der Essensplaner keins."],
   season_aware: ["Saison berücksichtigen", "Vorschläge und automatische Planung bevorzugen Gerichte mit Zutaten, die gerade Saison haben (z. B. Spargel im Mai, Kürbis im Herbst), und Gerichte zur Zeit des Jahres (Advent, Grillzeit, Ostern). Die Planungsart „Saisonal“ nutzt die Saison immer."],
   occasions_in_budget: ["Anlässe im Wochenbudget", "Die Kosten von Anlässen (Filmabend, Grillen, Weihnachtsessen …) zählen zum Wochenbudget."],
   drinks_alcohol: ["Getränkevorschläge mit Alkohol", "Auch Wein, Bier, Sekt & Co. vorschlagen. Alkoholfreie Getränke sind immer dabei."],
@@ -556,7 +558,7 @@ const ENTITY_CHOICES = {
   receipt_ai_task_entity: { list: "ai_task_entities", none: "– keine (nur Text einfügen) –", empty: "Keine KI-Aufgabe gefunden – richte z. B. Anthropic (Claude), OpenAI, Google Gemini oder Ollama in Home Assistant ein." },
   ai_entity: { list: "ai_entities", none: "– keine KI –", empty: "Keine KI gefunden – richte z. B. Anthropic (Claude), OpenAI, Google Gemini oder Ollama in Home Assistant ein (Einstellungen → Geräte & Dienste).", groups: { ai_task: "🧠 KI-Aufgaben", conversation: "💬 Gesprächsagenten" } },
 };
-const SELECT_CHOICES = { default_meal: "meals", plan_strategy: "strategies", store_split_mode: "split_modes", offers_source: "offers_sources", diet: "diets", p_diet: "diets" };
+const SELECT_CHOICES = { default_meal: "meals", plan_strategy: "strategies", plan_meat: "meat", store_split_mode: "split_modes", offers_source: "offers_sources", diet: "diets", p_diet: "diets" };
 const MULTI_CHOICES = { enabled_meals: "meals", offer_stores: "stores", ai_features: "ai_features", allergies: "allergens", liked_cuisines: "cuisines", liked_flavors: "flavors", kitchen: "devices", shopping_days: "weekdays", cook_days: "weekdays", p_allergies: "allergens", p_cuisines: "cuisines", p_flavors: "flavors" };
 const AI_KIND_LABELS = { ai_task: "KI-Aufgabe", conversation: "Gesprächsagent" };
 // how many articles one "🤖 Artikel sortieren" takes (0: all that are open)
@@ -576,6 +578,12 @@ const DIET_INFO = {
   pescetarisch: "Kein Fleisch – Fisch und Meeresfrüchte ja.",
   vegetarisch: "Kein Fleisch und kein Fisch.",
   vegan: "Keine tierischen Produkte – auch keine Milch, Eier oder Honig.",
+};
+const MEAT_INFO = {
+  any: "Nur Preis, Vorrat und Abwechslung entscheiden.",
+  sometimes: "Etwa jede dritte Hauptmahlzeit.",
+  often: "Etwa zwei von drei Hauptmahlzeiten.",
+  mostly: "Etwa neun von zehn Hauptmahlzeiten.",
 };
 const TAG_FIELDS = {
   p_dislikes: { empty: "Noch nichts eingetragen.", placeholder: "z. B. Pilze, Kokos" },
@@ -1636,6 +1644,7 @@ const STYLE = `
   .planmore .field { margin: 0 0 12px; }
   .planmore .chips, .planmore .seg { margin-top: 5px; font-weight: 400; }
   .planmore .seg { display: flex; width: fit-content; max-width: 100%; }
+  @media (max-width: 355px) { .planmore .seg button { padding: 8px 7px; font-size: 13px; } }
   .planmore select { width: 100%; min-width: 0; }
   .planmoney { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: 12px; background: color-mix(in srgb, #2e7d32 11%, transparent); }
   .planmoney.over { background: color-mix(in srgb, #ef6c00 13%, transparent); }
@@ -7238,6 +7247,7 @@ class EssensplanerPanel extends HTMLElement {
       <div class="field">Mahlzeiten<div class="chips pchips">${this._data.meals.map((m) => `<label class="chip pick2"><input type="checkbox" class="planmeal" value="${m.id}" ${o.meals.includes(m.id) ? "checked" : ""} ${dis}>${esc(m.label)}</label>`).join("")}</div></div>
       <label class="field">Planungsart<select class="planstrategy" ${dis}>${Object.entries(STRATEGY_LABELS).map(([k, [label, desc]]) => `<option value="${k}" ${k === o.strategy ? "selected" : ""}>${label} – ${desc}</option>`).join("")}</select></label>
       <div class="field">Gerichte${seg("discover", o.discover, [["familiar", "Vertraut"], ["balanced", "Gemischt"], ["curious", "Neugierig"]])}</div>
+      ${o.meat && o.motto !== "vegetarisch" ? `<div class="field"><span>Fleisch${st.view.meat ? ` <span class="meta">${st.view.meat.count} von ${st.view.meat.of} Hauptmahlzeiten</span>` : ""}</span>${seg("meat", o.meat, [["any", "Egal"], ["sometimes", "Ab und zu"], ["often", "Oft"], ["mostly", "Fast immer"]])}</div>` : ""}
       <div class="field">Einmal kochen, zweimal essen${seg("double", o.double_meals, [[0, "Nie"], [1, "1×"], [2, "2×"], [3, "3×"]])}</div>
       ${this._aiOn("season") ? `<label class="switch"><input type="checkbox" class="planai" ${o.ai ? "checked" : ""} ${dis}><span>🤖 ${esc(this._aiName())} sucht mit aus <span class="meta">dauert ${AI_WAIT}${this._aiOffline("season") ? ", gerade nicht erreichbar" : ""}</span></span></label>` : ""}
     </details>`;
@@ -7354,6 +7364,7 @@ class EssensplanerPanel extends HTMLElement {
     const row = k ? st.view.rows.find((r) => `${r.date}|${r.meal}` === k) : null;
     if (p === "motto") return this._planOption(st, { motto: v || null });
     if (p === "discover") return this._planOption(st, { discover: v });
+    if (p === "meat") return this._planOption(st, { meat: v });
     if (p === "double") return this._planOption(st, { double_meals: Number(v) });
     if (p === "cheap") return this._planOption(st, { strategy: "cheap" });
     if (p === "all") return this._planDraft(st, "reroll_all", {}, st.view.options.ai ? `🤖 ${this._aiName()} sucht mit aus … (${AI_WAIT})` : "Ich würfle neu …");
@@ -11218,6 +11229,9 @@ class EssensplanerPanel extends HTMLElement {
       case "strategy":
         text = label("strategies", v.plan_strategy);
         break;
+      case "meat":
+        text = ["alles", "flexitarisch"].includes(v.diet) ? label("meat", v.plan_meat) : "Ernährung ohne Fleisch";
+        break;
       case "season":
       case "cooked":
       case "voice":
@@ -11740,6 +11754,12 @@ class EssensplanerPanel extends HTMLElement {
               const [title, desc] = STRATEGY_LABELS[c.value] || [c.label, ""];
               return `<label><input type="radio" name="s-strategy" data-skey="${esc(key)}" value="${esc(c.value)}" ${c.value === value ? "checked" : ""}><span><b>${esc(title)}</b>${desc ? `<br><span class="meta">${esc(desc)}</span>` : ""}</span></label>`;
             })
+            .join("");
+          return wrap(`<div class="choice" role="radiogroup" aria-labelledby="${id}-l">${opts}</div>`, { group: true });
+        }
+        if (key === "plan_meat") {
+          const opts = choice(d.choices?.[SELECT_CHOICES[key]])
+            .map((c) => `<label><input type="radio" name="s-meat" data-skey="${esc(key)}" value="${esc(c.value)}" ${c.value === value ? "checked" : ""}><span><b>${esc(c.label)}</b><br><span class="meta">${esc(MEAT_INFO[c.value] || "")}</span></span></label>`)
             .join("");
           return wrap(`<div class="choice" role="radiogroup" aria-labelledby="${id}-l">${opts}</div>`, { group: true });
         }

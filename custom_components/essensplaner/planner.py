@@ -14,6 +14,8 @@ What a week is worth, in points of about one euro:
 * nothing is thrown away: food that has to go is cooked while it is good (always first),
 * what the shopping costs: whole packs after what is in stock, a share of what stays on the
   shelf counts as still there, more than the budget counts extra,
+* meat as often as the household wants it (1.10.0): a share of the main meals of a week, worth
+  more than the price and less than food that has to go,
 * variety over the whole week: side, protein, cuisine and way of cooking,
 * taste: favourites, stars, not cooked lately, the season, liked cuisines.
 
@@ -36,8 +38,20 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.exceptions import ServiceValidationError
 
 from . import leftovers
-from .const import ALL_MEALS, DOMAIN, STRATEGY_BALANCED, STRATEGY_CHEAP, STRATEGY_SEASONAL
+from .const import (
+    ALL_MEALS,
+    DOMAIN,
+    MEAT_ANY,
+    MEAT_CHOICES,
+    MEAT_MOSTLY,
+    MEAT_OFTEN,
+    MEAT_SOMETIMES,
+    STRATEGY_BALANCED,
+    STRATEGY_CHEAP,
+    STRATEGY_SEASONAL,
+)
 from .ingredients import aggregate, fold, guess_category
+from .profile import DIET_FLEXI, FLEXI_MEAT_PER_WEEK, eats_meat, has_meat
 
 if TYPE_CHECKING:
     from .manager import EssensplanerManager
@@ -54,12 +68,13 @@ DISCOVER = (DISCOVER_FAMILIAR, DISCOVER_BALANCED, DISCOVER_CURIOUS)
 KNOWN_DISHES = 10
 
 MOTTO_LEFTOVERS = "reste"
+MOTTO_VEGGIE = "vegetarisch"
 MOTTOS: dict[str, tuple[str, str]] = {
     "asia": ("🥢", "Asia"),
     "mittelmeer": ("🫒", "Mittelmeer"),
     "ofen": ("🔥", "Ofen"),
     "schnell": ("⏱️", "Schnell"),
-    "vegetarisch": ("🥦", "Vegetarisch"),
+    MOTTO_VEGGIE: ("🥦", "Vegetarisch"),
     MOTTO_LEFTOVERS: ("♻️", "Reste-Woche"),
 }
 MAX_DOUBLES = 3
@@ -71,6 +86,8 @@ READY_PER_WEEK = 1
 SOUPS_PER_WEEK = 2
 SWEET_PER_WEEK = 1
 REPEAT_DAYS = 6
+# "🥩 Fleisch auf dem Plan": the share of the main meals with meat
+MEAT_SHARE = {MEAT_ANY: 0.0, MEAT_SOMETIMES: 1 / 3, MEAT_OFTEN: 2 / 3, MEAT_MOSTLY: 0.9}
 # leftovers are eaten one or two days after cooking
 DOUBLE_DAYS = 2
 # how far from today a plan can start (days)
@@ -91,6 +108,14 @@ KEEP_STABLE = 0.65
 KEEP_MEDIUM = 0.35
 # the money of a fresh rest nobody uses counts a second time: it is thrown away
 WASTE = 0.5
+# "Fleisch auf dem Plan": "fast immer" is the stronger wish, and with a weekly budget it needs
+# more weight, or a small one would quietly mean a week without meat. Food that has to go still
+# comes first (its weight grows along), and fish has its place on the few days without meat
+MEAT_WISH = {MEAT_MOSTLY: 1.4}
+MEAT_BUDGET = 1.4
+MEAT_RESCUE = 1.3
+MEAT_RESCUE_MORE = 0.4
+MEAT_FISH = {MEAT_OFTEN: 3.5, MEAT_MOSTLY: 3.5}
 RESCUED = 0.5  # used by at least this share: "wird gerettet"
 
 # same side / protein / … at a distance of days
@@ -110,13 +135,16 @@ class Weights:
     taste: float = 2.0
     season: float = 1.6
     offers: float = 1.5
+    meat: float = 7.0  # every meal with meat that is missing in a week
     # chance: two weeks with the same food at home look different
     noise: float = 1.7
 
 
 _WEIGHTS = {
     STRATEGY_BALANCED: Weights(),
-    STRATEGY_CHEAP: Weights(price=1.8, over=3.0, variety=0.9, taste=1.3, season=0.8, noise=1.0),
+    STRATEGY_CHEAP: Weights(
+        price=1.8, over=3.0, variety=0.9, taste=1.3, season=0.8, meat=10.0, noise=1.0
+    ),
     "offers": Weights(offers=6.0, variety=1.0, season=0.8),
     "variety": Weights(price=0.45, over=1.2, variety=3.0, taste=1.8, noise=2.2),
     STRATEGY_SEASONAL: Weights(season=4.5, offers=1.5),
@@ -130,6 +158,45 @@ CHEAPEST = Weights(price=6.0, over=6.0, variety=0.3, taste=0.2, season=0.0, offe
 def weights_of(strategy: str | None) -> Weights:
     """The weights of a planning strategy."""
     return _WEIGHTS.get(strategy or STRATEGY_BALANCED, _WEIGHTS[STRATEGY_BALANCED])
+
+
+def meat_wish(manager: EssensplanerManager, wish: str | None, motto: str | None = None) -> str:
+    """How often meat is wanted for a plan (one of MEAT_CHOICES): the choice for it or the
+    household's; the motto "vegetarisch" and the diets without meat want none."""
+    if motto == MOTTO_VEGGIE or not eats_meat(manager.profile):
+        return MEAT_ANY
+    return wish if wish in MEAT_CHOICES else manager.meat_wish
+
+
+def meat_text(
+    manager: EssensplanerManager,
+    meals: Iterable[str],
+    wish: str | None = None,
+    motto: str | None = None,
+) -> str:
+    """The wish in German words for the AI ("" without one and without a main meal)."""
+    wish = meat_wish(manager, wish, motto) if MAIN_MEALS & set(meals) else MEAT_ANY
+    if wish != MEAT_ANY and manager.profile.diet == DIET_FLEXI:
+        return f"{FLEXI_MEAT_PER_WEEK} Gerichte mit Fleisch pro Woche, nicht mehr"
+    return {
+        MEAT_SOMETIMES: "ab und zu: etwa jede dritte Hauptmahlzeit mit Fleisch",
+        MEAT_OFTEN: "oft: etwa zwei von drei Hauptmahlzeiten mit Fleisch",
+        MEAT_MOSTLY: "fast immer: etwa neun von zehn Hauptmahlzeiten mit Fleisch",
+    }.get(wish, "")
+
+
+def meat_goals(share: float, meals: Iterable[int], limit: int | None = None) -> list[int]:
+    """How many main meals with meat the weeks get (meals: the main meals of each week, one
+    week after the other). What rounding takes from one week goes to the next: five and two
+    days are 3 + 2 of 7, not 3 + 1. limit: at most so many a week (flexitarians)."""
+    goals: list[int] = []
+    count = before = 0
+    for number in meals:
+        count += number
+        upto = math.floor(share * count + 0.5)
+        goals.append(upto - before if limit is None else min(upto - before, limit))
+        before = upto
+    return goals
 
 
 def check_start(manager: EssensplanerManager, start: date) -> None:
@@ -202,13 +269,52 @@ _SIDES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
 )
 _PROTEINS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("hack", ("hack", "mett")),
+    ("hack", ("hack", "hackfleisch", "mett", "=gehacktes")),
     ("gefluegel", ("haehnchen", "huhn", "huehner", "pute", "gans", "gaense", "ente", "chicken")),
-    ("fisch", ("fisch", "lachs", "garnele", "thunfisch", "matjes", "kabeljau", "forelle")),
-    ("rind", ("rind", "gulasch", "rouladen", "tafelspitz", "steak")),
+    (
+        "fisch",
+        (
+            "fisch",
+            "lachs",
+            "lachsfilet",
+            "schlemmerfilet",
+            "garnele",
+            "matjes",
+            "hering",
+            "kabeljau",
+            "forelle",
+        ),
+    ),
+    ("rind", ("rind", "gulasch", "=rouladen", "tafelspitz", "steak")),
     ("lamm", ("lamm",)),
-    ("wurst", ("wurst", "wuerst", "leberkaese", "wiener", "cabanossi", "chorizo")),
-    ("schwein", ("schwein", "schnitzel", "speck", "schinken", "kassler", "kotelett", "nacken")),
+    (
+        "wurst",
+        (
+            "wurst",
+            "wuerst",
+            "wuerste",
+            "wuerstchen",
+            "leberkaese",
+            "wiener",
+            "salami",
+            "cabanossi",
+            "chorizo",
+        ),
+    ),
+    (
+        "schwein",
+        (
+            "schwein",
+            "schnitzel",
+            "speck",
+            "bacon",
+            "pancetta",
+            "schinken",
+            "kassler",
+            "kotelett",
+            "nacken",
+        ),
+    ),
 )
 _VEGGIE_PROTEINS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("tofu", ("tofu", "tempeh", "seitan")),
@@ -368,7 +474,9 @@ def _features(
     side = _first(_SIDES, [name]) or _first(_SIDES, listed)
     if not side and tagset & {"pizza", "backen"}:
         side = "brot"
-    protein = _first(_PROTEINS, [name]) or _first(_PROTEINS, listed)
+    # (a broth makes no beef dish)
+    solid = [line for line in listed if not line.endswith(("bruehe", "bouillon", "fond"))]
+    protein = _first(_PROTEINS, [name]) or _first(_PROTEINS, solid)
     if not protein:
         protein = _first(_VEGGIE_PROTEINS, [name]) or _first(_VEGGIE_PROTEINS, listed)
     soup = any(word in name for word in _SOUP) or bool(tagset & set(_SOUP))
@@ -477,7 +585,8 @@ class Dish:
     features: Features
     meals: frozenset[str]
     ready: bool = False
-    meat: bool = False
+    meat: bool = False  # for the limit of flexitarians
+    with_meat: bool = False  # for the wish: not only in the broth; portions, too
     is_meal: bool = True
     points: float = 0.0
     # cooked portions from the stock (the id of their row): no cooking, no cost
@@ -542,6 +651,9 @@ class Problem:
     # leftovers of a meal that is planned already: they need no dish
     doubles: int = 0
     meat_limit: int | None = None
+    # week -> how many of its slots shall get a dish with meat (_meat_goals())
+    meat_goals: dict[int, int] = field(default_factory=dict)
+    meat_points: float = 0.0
     rank: dict[str, int] = field(default_factory=dict)
     rescue: float = 1.0
     kitchen: float = 2.0
@@ -603,6 +715,9 @@ class _Rater:
                 if meal.features is not None:
                     self.base["soup"] += meal.features.soup
                     self.base["sweet"] += meal.features.sweet
+        self.meat_goals = [(week, goal) for week, goal in problem.meat_goals.items() if goal > 0]
+        # of five dishes with meat at most three with mince
+        self.same_meat = 1 + math.ceil(sum(goal for _week, goal in self.meat_goals) / 3)
         # the variety against what is planned already: once per slot and dish
         near = [m for m in problem.planned if m.features is not None]
         self.around: list[dict[int, float]] = [{} for _ in problem.slots]
@@ -782,7 +897,26 @@ class _Rater:
             for count in meat.values():
                 if count > p.meat_limit:
                     score -= TOO_MANY["meat"] * (count - p.meat_limit)
+        if self.meat_goals:
+            score -= p.meat_points * self.meat_missing(chosen, links)
         return score
+
+    def meat_missing(self, chosen: list[int], links: dict[int, int]) -> int:
+        """How many meals with meat the weeks lack (leftovers of a dish with meat are one). A
+        dish too many with the same kind of meat does not help."""
+        found: dict[int, int] = {}
+        kinds: dict[str, int] = {}
+        for index, slot in enumerate(self.p.slots):
+            number = chosen[links.get(index, index)]
+            if number < 0 or not slot.main or not (dish := self.p.dishes[number]).with_meat:
+                continue
+            found[slot.week] = found.get(slot.week, 0) + 1
+            if index not in links:
+                kind = dish.features.protein
+                kinds[kind] = kinds.get(kind, 0) + 1
+        return sum(max(0, goal - found.get(week, 0)) for week, goal in self.meat_goals) + sum(
+            max(0, count - self.same_meat) for count in kinds.values()
+        )
 
 
 # ----------------------------------------------------------------------
@@ -1225,6 +1359,7 @@ class Request:
     motto: str | None = None
     discover: str = DISCOVER_BALANCED
     doubles: int = 0
+    meat: str | None = None  # one of MEAT_CHOICES (None: the household's)
     # {(ISO date, meal): recipe id} that stay (chosen by hand, by the AI)
     locked: dict[tuple[str, str], str] = field(default_factory=dict)
     # {(ISO date, meal): (ISO date, meal)} leftovers chosen by hand
@@ -1432,6 +1567,7 @@ class _Builder:
             frozenset(m for m in self.r.meals if self.m._fits_meal(recipe, m)),
             is_ready_meal(recipe),
             is_meat(recipe),
+            has_meat(recipe),
             recipe_kind(recipe) == KIND_MEAL,
             points,
             gives=leftovers.gives(recipe),
@@ -1464,6 +1600,7 @@ class _Builder:
                     (),
                     features_of(recipe),
                     frozenset(m for m in self.r.meals if m in MAIN_MEALS),
+                    with_meat=has_meat(recipe),
                     points=PORTION_FROZEN if row["frozen"] else PORTION_FRIDGE,
                     portion=row["item_id"],
                     family=f"{PORTION_ID}{row['item_id']}",
@@ -1585,11 +1722,12 @@ def build_problem(
 ) -> Problem:
     """The snapshot for solve() (on the event loop; about 0.1 – 0.3 s)."""
     from .occasions import occasion_meals
-    from .profile import DIET_FLEXI, FLEXI_MEAT_PER_WEEK, is_meat, is_ready_meal, recipe_minutes
+    from .profile import RECIPE_FISH, is_meat, is_ready_meal, recipe_diet, recipe_minutes
     from .season import season_weight
 
     rng = rng or random.Random()
     weights = weights_of(request.strategy or manager.strategy)
+    wish = meat_wish(manager, request.meat, request.motto)
     servings = request.servings or manager.default_servings
     builder = _Builder(manager, request)
     start, days = request.start, max(1, request.days)
@@ -1629,6 +1767,7 @@ def build_problem(
 
     # the meals around: they need their food and count for the variety
     planned: list[Planned] = []
+    eaten: dict[int, list[bool]] = {}  # week -> its planned main meals: with meat?
     history: dict[str, int] = {}
     first = min(manager.today(), start) - timedelta(days=28)
     for offset in range((start - first).days + days + 7):
@@ -1649,6 +1788,8 @@ def build_problem(
                 isinstance(entry.get("leftover_of"), dict)
                 or leftovers.from_stock(entry) is not None
             )
+            if recipe is not None and meal in MAIN_MEALS:
+                eaten.setdefault(week_of(day), []).append(has_meat(recipe))
             needs: tuple[Need, ...] = ()
             if day >= manager.today() and not entry.get("cooked"):
                 found, _without, _counted = manager.entry_ingredients(day, meal, entry)
@@ -1695,6 +1836,8 @@ def build_problem(
     for rid, recipe in recipes.items():
         points = _points(manager, recipe, middle, request, weights, season, know, servings)
         points -= 0.8 * history.get(family_id(recipe), 0)
+        if wish in MEAT_FISH and recipe_diet(recipe) == RECIPE_FISH:
+            points += MEAT_FISH[wish]
         points += rng.gauss(0.0, weights.noise) + request.bonus.get(rid, 0.0)
         index_of[rid] = len(dishes)
         dish = builder.dish(recipe, servings, points)
@@ -1770,7 +1913,32 @@ def build_problem(
     # cooking twice needs days to do it: at most every third meal is leftovers
     main = sum(1 for i, s in enumerate(slots) if s.main and i not in problem.locked)
     problem.doubles = max(0, min(problem.doubles, main // 3) - len(problem.links))
+    if wish != MEAT_ANY:
+        _want_meat(problem, wish, eaten)
     return problem
+
+
+def _want_meat(problem: Problem, wish: str, eaten: dict[int, list[bool]]) -> None:
+    """How many slots of each week shall get a dish with meat (problem.meat_goals): the share
+    of all its main meals, also the planned ones, without what these have already. Days that
+    stay free (nobody cooks, nothing to warm up) are no meals."""
+    factor = MEAT_WISH.get(wish, 1.0) * (1.0 if problem.allowance is None else MEAT_BUDGET)
+    problem.meat_points = problem.weights.meat * factor
+    problem.rescue = max(problem.rescue, MEAT_RESCUE + MEAT_RESCUE_MORE * (factor - 1.0))
+    free: dict[int, int] = {}
+    for index, slot in enumerate(problem.slots):
+        if slot.main and (
+            index in problem.locked
+            or index in problem.links
+            or any(points is not None for points in problem.fit[index])
+        ):
+            free[slot.week] = free.get(slot.week, 0) + 1
+    weeks = sorted(free)
+    meals = [free[week] + len(eaten.get(week, ())) for week in weeks]
+    for week, goal in zip(
+        weeks, meat_goals(MEAT_SHARE[wish], meals, problem.meat_limit), strict=True
+    ):
+        problem.meat_goals[week] = max(0, goal - sum(eaten.get(week, ())))
 
 
 def _keep_pairs(problem: Problem) -> None:

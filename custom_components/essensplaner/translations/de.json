@@ -50,6 +50,14 @@
         "seasonal": "Saisonal"
       }
     },
+    "meat": {
+      "options": {
+        "any": "Egal",
+        "sometimes": "Ab und zu",
+        "often": "Oft",
+        "mostly": "Fast immer"
+      }
+    },
     "clear_mode": {
       "options": {
         "all": "Alle Einträge",
@@ -897,6 +905,10 @@
         "motto": {
           "name": "Motto",
           "description": "Bevorzugt passende Gerichte, z. B. Asia oder schnelle Küche."
+        },
+        "meat": {
+          "name": "Fleisch",
+          "description": "Wie oft es Fleisch gibt: egal, ab und zu (etwa ein Drittel der Hauptmahlzeiten), oft (etwa zwei Drittel) oder fast immer; Standard: deine Einstellung."
         }
       }
     },

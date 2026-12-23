@@ -20,9 +20,20 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.util import dt as dt_util
 
 from . import leftovers, planner
-from .const import CONF_DOUBLE_MEALS, DOMAIN, MEAL_LABELS, STRATEGIES, STRATEGY_CHEAP
+from .const import (
+    CONF_DOUBLE_MEALS,
+    DOMAIN,
+    MEAL_LABELS,
+    MEAT_ANY,
+    MEAT_CHOICES,
+    MEAT_MOSTLY,
+    MEAT_OFTEN,
+    STRATEGIES,
+    STRATEGY_CHEAP,
+)
 from .dates import WEEKDAY_NAMES
 from .ingredients import format_amount
+from .profile import eats_meat, has_meat
 
 if TYPE_CHECKING:
     from .manager import EssensplanerManager
@@ -107,12 +118,13 @@ def _wrong(reason: str) -> ServiceValidationError:
 
 def default_options(manager: EssensplanerManager) -> dict[str, Any]:
     """How a week is proposed when nothing else is chosen: the settings; one dish for two
-    meals unless the settings say something else."""
+    meals unless the settings say something else. meat: None when nobody eats any."""
     return {
         "meals": [manager.default_meal],
         "strategy": manager.strategy,
         "discover": planner.DISCOVER_BALANCED,
         "motto": None,
+        "meat": manager.meat_wish if eats_meat(manager.profile) else None,
         "double_meals": manager.double_meals if CONF_DOUBLE_MEALS in manager.options else 1,
         "servings": None,
         "tag": None,
@@ -135,6 +147,8 @@ def _merge(options: dict[str, Any], new: dict[str, Any] | None) -> dict[str, Any
             result["discover"] = value
         elif name == "motto":
             result["motto"] = value if value in planner.MOTTOS else None
+        elif name == "meat" and value in MEAT_CHOICES and result["meat"] is not None:
+            result["meat"] = value
         elif name == "double_meals":
             result["double_meals"] = min(max(int(value or 0), 0), planner.MAX_DOUBLES)
         elif name in ("servings", "max_time"):
@@ -269,6 +283,7 @@ async def async_invent(
             max(1, min(count, 2)),
             motto=options["motto"],
             servings=options["servings"],
+            meat=options["meat"],
             avoid=[
                 name
                 for rid in known
@@ -392,7 +407,7 @@ async def _async_cheapest(
     if problem.allowance is None or report.till <= problem.allowance * 1.02:
         return None
     request = _request(proposal, _locked(proposal))
-    request.strategy, request.motto = STRATEGY_CHEAP, None
+    request.strategy, request.motto, request.meat = STRATEGY_CHEAP, None, MEAT_ANY
     request.discover, request.avoid = planner.DISCOVER_BALANCED, {}
     # (the same number as long as the meals are the same)
     cheap = planner.build_problem(manager, request, random.Random(0))
@@ -443,6 +458,7 @@ async def _async_ask_ai(
             options["strategy"],
             options["servings"],
             exclude,
+            planner.meat_wish(manager, options["meat"], options["motto"]),
         )
     except HomeAssistantError as err:
         from .occasions import _ai_failure
@@ -608,6 +624,7 @@ def _request(
         options["motto"],
         options["discover"],
         options["double_meals"],
+        options["meat"],
         locked={k: p.recipe_id for k, p in kept.items() if p.source is None},
         links={k: p.source for k, p in kept.items() if p.source is not None},
         avoid={k: seen for k, seen in proposal.seen.items() if k not in kept},
@@ -952,6 +969,7 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
                         row["reasons"].insert(0, f"🤖 {pick.ai}" if pick.ai else "🤖 KI")
             rows.append(row)
     _pair_hints(manager, proposal, rows)
+    wish = planner.meat_wish(manager, proposal.options["meat"], proposal.options["motto"])
     bill = manager.purchase(
         proposal.start,
         proposal.days,
@@ -1002,10 +1020,16 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
         "allowance": allowance,
         "over_budget": bool(allowance is not None and cost > allowance + 0.005),
         "budget_note": _budget_note(
-            cheapest, cost, allowance, len(new), proposal.options["strategy"] == STRATEGY_CHEAP
+            cheapest,
+            cost,
+            allowance,
+            len(new),
+            proposal.options["strategy"] == STRATEGY_CHEAP,
+            wish in (MEAT_OFTEN, MEAT_MOSTLY),
         ),
         "cheapest": cheapest,
         **_food(manager, proposal, today),
+        "meat": None if wish == MEAT_ANY else _with_meat(manager, proposal, rows),
         "relaxed": [
             _RELAXED[name][min(count, 2) - 1].format(n=count)
             for name, count in report.relaxed.items()
@@ -1026,11 +1050,37 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
     return result
 
 
+def _with_meat(
+    manager: EssensplanerManager, proposal: Proposal, rows: list[dict[str, Any]]
+) -> dict[str, int]:
+    """How many of the main meals (with a known dish) have meat – leftovers and cooked
+    portions, too: {count, of}."""
+    found: list[bool] = []
+    for row in rows:
+        if row["meal"] not in planner.MAIN_MEALS or row["state"] not in (NEW, FIXED):
+            continue
+        key = (row["date"], row["meal"])
+        pick = proposal.picks.get(key)
+        if pick is not None and (portion := _portion(proposal, pick)) is not None:
+            found.append(portion.with_meat)
+            continue
+        entry = next((r for r in proposal.rows if (r["date"], r["meal"]) == key), row)
+        if (recipe := _recipe(manager, proposal, entry.get("recipe_id") or "")) is not None:
+            found.append(has_meat(recipe))
+    return {"count": sum(found), "of": len(found)}
+
+
 def _budget_note(
-    cheapest: float | None, till: float, allowance: float | None, count: int, cheap: bool = False
+    cheapest: float | None,
+    till: float,
+    allowance: float | None,
+    count: int,
+    cheap: bool = False,
+    meat: bool = False,
 ) -> str | None:
     """Does the budget last – and if not, could it? cheap: the days are planned cheaply
-    already (food that has to go still comes first)."""
+    already (food that has to go still comes first); meat: they have more meat than the
+    cheapest ones."""
     from .pricing import format_eur
 
     if allowance is None or till <= allowance + 0.005 or not count:
@@ -1047,9 +1097,10 @@ def _budget_note(
     if cheap:
         return (
             f"{over} Ab etwa {format_eur(cheapest)} ginge es auch – dann bleibt mehr übrig oder "
-            "es gibt weniger Abwechslung."
+            f"es gibt weniger Abwechslung{' und Fleisch' if meat else ''}."
         )
-    return f"{over} Günstiger geht es ab etwa {format_eur(cheapest)}."
+    less = ", dann mit weniger Fleisch" if meat else ""
+    return f"{over} Günstiger geht es ab etwa {format_eur(cheapest)}{less}."
 
 
 def _food(manager: EssensplanerManager, proposal: Proposal, today: date) -> dict[str, Any]:

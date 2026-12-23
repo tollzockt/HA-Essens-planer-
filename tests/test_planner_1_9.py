@@ -112,7 +112,7 @@ async def test_better_than_day_by_day(manager: Any, dated: bool) -> None:
     them in time – twice as much as day by day – and the shopping is 15 % cheaper."""
     old: list[tuple[int, float]] = []
     new: list[tuple[int, float]] = []
-    for seed in range(20 if dated else 8):
+    for seed in range(20 if dated else 16):
         draw = random.Random(seed)
         food = [(entry, draw.randint(1, 5)) for entry in draw.sample(FOOD, 4)]
         for result in (old, new):
@@ -363,7 +363,8 @@ async def test_budget_note(
 
 
 async def test_cheap_costs_less(hass: HomeAssistant, manager: Any) -> None:
-    """ "Günstig" is cheaper than "Abwechslung" – also as a setting."""
+    """ "Günstig" is cheaper than "Abwechslung" – also as a setting (1.10.0: both with meat
+    on two days of three)."""
 
     def mean(strategy: str) -> float:
         costs = []
@@ -373,7 +374,7 @@ async def test_cheap_costs_less(hass: HomeAssistant, manager: Any) -> None:
             costs.append(manager.purchase(TODAY, 7)["total_price"])
         return statistics.mean(costs)
 
-    assert mean("cheap") < 0.75 * mean("variety")
+    assert mean("cheap") < 0.8 * mean("variety")
 
 
 async def test_empty_cases(hass: HomeAssistant, manager: Any, freezer: Any) -> None:

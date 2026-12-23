@@ -56,6 +56,7 @@ from .const import (
     ATTR_URL,
     DOMAIN,
     EVENT_UPDATED,
+    MEAT_CHOICES,
     OFFERS_MARKTGURU,
     PRICE_SOURCE_ALDI,
     PRICE_SOURCE_EDEKA,
@@ -259,6 +260,7 @@ AUTO_PLAN_SCHEMA = vol.Schema(
         # 1.9.0: dishes that are cooked for two meals, and what the week is about
         vol.Optional("double_meals"): vol.All(vol.Coerce(int), vol.Range(min=0, max=3)),
         vol.Optional("motto"): vol.In(tuple(planner.MOTTOS)),
+        vol.Optional("meat"): vol.In(tuple(MEAT_CHOICES)),
     }
 )
 SHOPPING_SCHEMA = vol.Schema(
@@ -992,6 +994,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
             ai=call.data["ai"],
             doubles=call.data.get("double_meals"),
             motto=call.data.get("motto"),
+            meat=call.data.get("meat"),
         )
         return {
             "planned": result["planned"],

@@ -16,12 +16,16 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_BUDGET,
+    CONF_MEAT,
     CONF_OFFERS_SOURCE,
     CONF_SHOPPING_DAYS,
     CONF_STORES,
     CONF_STRATEGY,
     CONF_WATCHLIST,
     CONF_ZIP,
+    DEFAULT_MEAT,
+    MEAT_ANY,
+    MEAT_CHOICES,
     OFFERS_OFF,
     STRATEGIES,
     STRATEGY_BALANCED,
@@ -55,7 +59,7 @@ from .pricing import (
     package_cost,
     unit_price,
 )
-from .profile import WEEKDAYS
+from .profile import WEEKDAYS, eats_meat
 from .retailers import DEFAULT_STORES, RETAILERS, STORES, resolve_retailer, retailer_name
 
 if TYPE_CHECKING:
@@ -240,6 +244,15 @@ class EconomyMixin:
         """Default planning strategy."""
         value = self.options.get(CONF_STRATEGY) or STRATEGY_BALANCED
         return value if value in STRATEGIES else STRATEGY_BALANCED
+
+    @property
+    def meat_wish(self: EssensplanerManager) -> str:
+        """How often the household wants meat ("🥩 Fleisch auf dem Plan"); "any" for the
+        diets without meat."""
+        if not eats_meat(self.profile):
+            return MEAT_ANY
+        value = self.options.get(CONF_MEAT)
+        return value if value in MEAT_CHOICES else DEFAULT_MEAT
 
     # ------------------------------------------------------------------
     # Shopping days (1.9.0)

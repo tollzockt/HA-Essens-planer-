@@ -50,6 +50,14 @@
         "seasonal": "Seasonal"
       }
     },
+    "meat": {
+      "options": {
+        "any": "No preference",
+        "sometimes": "Now and then",
+        "often": "Often",
+        "mostly": "Almost always"
+      }
+    },
     "clear_mode": {
       "options": {
         "all": "All items",
@@ -897,6 +905,10 @@
         "motto": {
           "name": "Motto",
           "description": "Prefers matching dishes, e.g. Asian or quick cooking."
+        },
+        "meat": {
+          "name": "Meat",
+          "description": "How often there is meat: any (no preference), sometimes (about a third of the main meals), often (about two thirds) or mostly (almost always); default: your setting."
         }
       }
     },

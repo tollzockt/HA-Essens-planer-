@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.10.0
+
+- **🥩 Fleisch auf dem Plan** (⚙️ → Dein Plan): Egal, Ab und zu, Oft oder Fast immer. „Oft“ ist
+  der Standard – etwa zwei von drei Hauptmahlzeiten sind mit Fleisch, seit 1.9.0 war es wegen
+  des Preises nur noch etwa eine von drei. Was weg muss, geht weiter vor, und auch mit kleinem
+  Budget bleibt Fleisch auf dem Plan: Dann gibt es eher Flammkuchen, Hackfleisch und Hähnchen
+  als Braten. In der Vorschau lässt es sich unter „Anders planen“ für eine Woche ändern; dort
+  steht auch, wie viele Mahlzeiten mit Fleisch sind. 🔄 und die KI halten sich daran.
+  Bei Flexitarisch bleibt es bei höchstens zwei Fleischgerichten pro Woche.
+
 ## 1.9.0
 
 **Der Planer denkt jetzt in Wochen:** zuerst nichts wegwerfen, dann der Preis, dann Abwechslung.
