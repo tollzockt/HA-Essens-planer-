@@ -466,7 +466,7 @@
       "message": "This receipt was added by {name} – only who added it or an administrator can delete it."
     },
     "person_forbidden": {
-      "message": "Only administrators can change the taste of another person – you find your own under ⚙️ → Dein Geschmack."
+      "message": "Only administrators can change the taste of another person – you find your own under “Dein Geschmack” (Profil or ⚙️)."
     },
     "person_not_found": {
       "message": "This person was not found."

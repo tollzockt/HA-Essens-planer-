@@ -390,6 +390,38 @@ const drinkItem = (d) => {
   return item;
 };
 
+/* 1.10: the navigation – five destinations (phones: a bar at the bottom), at most one row
+ * of segments below the title, "⋯" menus instead of rows of buttons, one filter sheet per
+ * page. It is a shell around the same views: _tab, _shopView and _offersMode stay what they
+ * were, so the navigation of 1.9 (header with six tabs) still works; every device chooses
+ * (Profil → Menüführung, remembered as "nav"). */
+const NAV = [
+  ["plan", "Plan"],
+  ["recipes", "Rezepte"],
+  ["shopping", "Einkauf"],
+  ["offers", "Angebote"],
+  ["profile", "Profil"],
+];
+const NAV_SEGS = {
+  shopping: [["list", "Liste"], ["stock", "Vorrat"], ["receipts", "Kassenzettel"]],
+  offers: [["offers", "Angebote"], ["leaflets", "Prospekte"], ["products", "Artikel"], ["stores", "Läden"]],
+};
+/* line icons (24 px grid) */
+const ICONS = {
+  plan: '<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 2.8v4M16 2.8v4"/><path d="M7.5 14h3M7.5 17h6"/>',
+  recipes: '<path d="M12 6.4C10 4.9 7 4.4 3.2 4.6v13.8c3.8-.2 6.8.3 8.8 1.8 2-1.5 5-2 8.8-1.8V4.6C17 4.4 14 4.9 12 6.4z"/><path d="M12 6.4v13.8"/>',
+  shopping: '<path d="M2.8 4h2.4l2.5 11.2h10.4l2.1-8.2H6"/><circle cx="9.2" cy="19.4" r="1.5"/><circle cx="16.8" cy="19.4" r="1.5"/>',
+  offers: '<path d="M4 4.2h7.6a2 2 0 0 1 1.4.6l7.2 7.2a1.8 1.8 0 0 1 0 2.5l-5.5 5.5a1.8 1.8 0 0 1-2.5 0L5 12.8a2 2 0 0 1-.6-1.4z"/><circle cx="8.4" cy="8.4" r="1.3"/>',
+  profile: '<circle cx="12" cy="8.2" r="3.9"/><path d="M4.6 20.2c.7-4 3.5-6 7.4-6s6.7 2 7.4 6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  more: '<circle cx="12" cy="5.5" r="1.1"/><circle cx="12" cy="12" r="1.1"/><circle cx="12" cy="18.5" r="1.1"/>',
+  filter: '<path d="M4 7h9M18 7h2M4 17h2M11 17h9"/><circle cx="15.5" cy="7" r="2.3"/><circle cx="8.5" cy="17" r="2.3"/>',
+  camera: '<path d="M4.5 7.500h3l1.6-2.500h5.800l1.6 2.500h3a1.5 1.5 0 0 1 1.5 1.500v9a1.5 1.5 0 0 1-1.5 1.500h-15A1.5 1.5 0 0 1 3 18V9a1.5 1.5 0 0 1 1.5-1.500z"/><circle cx="12" cy="13" r="3.5"/>',
+  refresh: '<path d="M19.5 12a7.5 7.5 0 1 1-2.3-5.4"/><path d="M19.8 3.500v4.200h-4.2"/>',
+  back: '<path d="M14.5 5l-7 7 7 7"/>',
+};
+const svgIcon = (name) => `<svg class="nic" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${ICONS[name] || ""}</svg>`;
+
 /* settings view (1.4; 1.5.1: a grouped list like a profile page – every row opens a page
  * with only its settings). A short German help per field; ranges, defaults and the
  * validation come from the backend (options_schema.py). Home Assistant's own options
@@ -402,7 +434,7 @@ const SETTINGS_GROUPS = [
   ["Einkauf", ["mainstore", "split", "branches", "stock", "todo"]],
   ["Angebote & Preise", ["sources", "zip", "chains", "watch"]],
   ["KI", ["ai", "receipts"]],
-  ["System & Hilfe", ["voice", "sidebar", "about"]],
+  ["System & Hilfe", ["voice", "sidebar", "nav", "about"]],
 ];
 const SETTINGS_PAGES = {
   p_flavors: { emoji: "😋", title: "Aromen, die du liebst", other: "Aromen", fields: ["p_flavors"] },
@@ -443,6 +475,7 @@ const SETTINGS_PAGES = {
   receipts: { emoji: "🧾", title: "Kassenzettel-KI", fields: ["receipt_ai_task_entity"] },
   voice: { emoji: "🎙️", title: "Sprachbefehle", fields: ["register_intents"] },
   sidebar: { emoji: "📌", title: "In der Seitenleiste", fields: ["show_panel"] },
+  nav: { emoji: "🧭", title: "Menüführung", fields: [] },
   about: { emoji: "ℹ️", title: "Version & Anleitung", fields: [] },
 };
 /* the sections of the deep links of 1.4 (⚙️ buttons all over the panel) -> their page */
@@ -570,6 +603,10 @@ const STYLE = `
     background: var(--primary-background-color, #fafafa);
     color: var(--primary-text-color, #212121);
     font-family: var(--paper-font-body1_-_font-family, Roboto, "Noto Sans", sans-serif);
+    /* status bar and gesture bar: Home Assistant's own values (its Android app reports them
+     * as --app-safe-area-inset-*, not through env()) */
+    --ep-safe-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+    --ep-safe-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
     --ep-radius: var(--ha-card-border-radius, 14px);
     --ep-card: var(--card-background-color, #fff);
     --ep-divider: var(--divider-color, rgba(0,0,0,.12));
@@ -588,6 +625,7 @@ const STYLE = `
   [hidden] { display: none !important; }
   button { font-family: inherit; }
   header {
+    padding-top: var(--ep-safe-top);
     position: sticky; top: 0; z-index: 7; /* above .addrow (4) and its .suggest, below .overlay (10) */
     background: var(--app-header-background-color, var(--ep-primary));
     color: var(--app-header-text-color, #fff);
@@ -800,7 +838,7 @@ const STYLE = `
 
   /* cooking mode */
   .cook { position: fixed; inset: 0; z-index: 20; background: var(--primary-background-color, #fafafa); color: var(--primary-text-color); display: grid; grid-template-rows: auto 1fr auto auto; animation: fade .15s; }
-  .cook-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px; background: var(--ep-card); box-shadow: 0 1px 4px rgba(0,0,0,.1); }
+  .cook-head { display: flex; align-items: center; gap: 12px; padding: calc(12px + var(--ep-safe-top)) 16px 12px; background: var(--ep-card); box-shadow: 0 1px 4px rgba(0,0,0,.1); }
   .cook-head .t { font-size: 19px; font-weight: 600; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .cook-main { display: grid; grid-template-columns: minmax(240px, 320px) 1fr; gap: 16px; padding: 16px; overflow: hidden; min-height: 0; }
   .cook-ing { overflow: auto; padding: 14px; }
@@ -817,7 +855,7 @@ const STYLE = `
   .timer b { font-size: 18px; }
   .timer.done { background: var(--ep-warm); color: #fff; animation: pulse 1s infinite; }
   @keyframes pulse { 50% { transform: scale(1.04); } }
-  .cook-foot { display: flex; align-items: center; gap: 12px; padding: 12px 16px; background: var(--ep-card); box-shadow: 0 -1px 4px rgba(0,0,0,.08); }
+  .cook-foot { display: flex; align-items: center; gap: 12px; padding: 12px 16px calc(12px + var(--ep-safe-bottom)); background: var(--ep-card); box-shadow: 0 -1px 4px rgba(0,0,0,.08); }
   .dots { flex: 1; display: flex; justify-content: center; gap: 6px; flex-wrap: wrap; }
   .dots button { width: 10px; height: 10px; border-radius: 50%; border: none; background: var(--ep-divider); cursor: pointer; padding: 0; }
   .dots button.on { background: var(--ep-primary); transform: scale(1.3); }
@@ -1069,7 +1107,7 @@ const STYLE = `
   .staginput { display: flex; gap: 8px; align-items: center; max-width: 560px; }
   .staginput input { flex: 1; min-width: 0; }
   .staginput .btn { flex: none; }
-  .sfoot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px)); background: var(--ep-card); border-top: 1px solid var(--ep-divider); }
+  .sfoot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px calc(10px + var(--ep-safe-bottom)); background: var(--ep-card); border-top: 1px solid var(--ep-divider); }
   .sfoot .sstate { flex: 1; min-width: 160px; font-size: 13px; color: var(--ep-secondary-text); }
   .sfoot .sstate.err { color: var(--ep-red); font-weight: 500; }
   .sbanner { padding: 14px 16px; margin-top: 12px; display: flex; gap: 10px; align-items: center; }
@@ -1079,6 +1117,7 @@ const STYLE = `
   .sconfirm .row { justify-content: flex-end; margin: 0; flex-wrap: wrap; }
   @media (max-width: 700px) {
     .sview { padding: 0; }
+    .shead { padding-top: calc(6px + var(--ep-safe-top)); }
     .spage { width: 100%; height: 100%; border-radius: 0; }
     .sbody { padding: 4px 12px 24px; }
     .scard { padding: 2px 14px; }
@@ -1416,7 +1455,7 @@ const STYLE = `
   .lftile .lfnext { position: absolute; top: 8px; left: 8px; box-shadow: 0 1px 4px rgba(0,0,0,.2); background: color-mix(in srgb, #2e7d32 22%, var(--ep-card)); }
   .lftile .lfext { position: absolute; top: 8px; right: 8px; background: rgba(0,0,0,.55); color: #fff; border-radius: 999px; padding: 1px 8px; font-size: 13px; }
   .lfoverlay { position: fixed; inset: 0; z-index: 10; background: #121212; color: #fff; display: flex; flex-direction: column; animation: fade .12s ease-out; }
-  .lfvhead { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 14px; padding-top: calc(6px + env(safe-area-inset-top)); background: #000; min-width: 0; }
+  .lfvhead { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 14px; padding-top: calc(6px + var(--ep-safe-top)); background: #000; min-width: 0; }
   .lfvtitle { flex: 1; min-width: 0; display: flex; gap: 8px; align-items: center; }
   .lfvtitle span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .lfvpos { font-variant-numeric: tabular-nums; font-size: 14px; white-space: nowrap; padding: 0 4px; }
@@ -1436,7 +1475,7 @@ const STYLE = `
   .lfnav:hover { background: rgba(0,0,0,.75); }
   .lfnav.prev { left: 8px; }
   .lfnav.next { right: 8px; }
-  .lfvfoot { display: flex; gap: 12px; align-items: center; padding: 4px 14px; padding-bottom: calc(4px + env(safe-area-inset-bottom)); background: #000; min-width: 0; }
+  .lfvfoot { display: flex; gap: 12px; align-items: center; padding: 4px 14px; padding-bottom: calc(4px + var(--ep-safe-bottom)); background: #000; min-width: 0; }
   .lfvfoot .lfslider { flex: 1 1 auto; min-width: 0; min-height: 40px; accent-color: #fff; background: transparent; border: none; padding: 0; }
   .lfvfoot .meta { color: #bbb; flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
   @media (max-width: 600px) {
@@ -1481,8 +1520,8 @@ const STYLE = `
   @media (max-width: 600px) {
     .overlay.full { padding: 0; }
     .overlay.full .modal { width: 100%; height: 100%; max-height: 100%; border-radius: 0; }
-    .overlay.full .modal .mhead { padding-top: calc(12px + env(safe-area-inset-top)); }
-    .overlay.full .modal .mfoot { padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+    .overlay.full .modal .mhead { padding-top: calc(12px + var(--ep-safe-top)); }
+    .overlay.full .modal .mfoot { padding-bottom: calc(12px + var(--ep-safe-bottom)); }
   }
   .ochead { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 12px; align-items: end; }
   .ochead .oname { grid-column: span 2; }
@@ -1797,13 +1836,165 @@ const STYLE = `
     .sowhen { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
     .sowhen > * { flex: none; }
   }
+  /* 1.10: the new navigation – :host([newnav]) */
+  .nic { width: 24px; height: 24px; display: block; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .nhead { background: var(--primary-background-color, #fafafa); color: var(--primary-text-color); box-shadow: none; }
+  .nhead .toolbar { height: 64px; padding: 0 16px 0 8px; gap: 4px; max-width: 1440px; margin: 0 auto; }
+  .nhead .menu { flex: none; }
+  .ntitle { display: none; margin: 0; font-size: 23px; font-weight: 700; letter-spacing: -.01em; line-height: 1.2; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nhead.sub .ntitle { display: block; font-size: 19px; }
+  .nhead.sub .nbar { display: none; }
+  .nbar { display: flex; gap: 4px; flex: 1; min-width: 0; }
+  .nb { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px 0 12px; border: none; border-radius: 999px; background: none; color: var(--ep-secondary-text); font: inherit; font-size: 15px; font-weight: 500; cursor: pointer; }
+  .nb:hover { color: var(--primary-text-color); background: var(--ep-accent-bg); }
+  .nb.on { color: var(--primary-text-color); background: color-mix(in srgb, var(--ep-primary) 20%, transparent); }
+  .nb.on .nic { color: var(--ep-primary); }
+  .npill { position: relative; display: inline-flex; align-items: center; justify-content: center; }
+  .nbadge { position: absolute; top: -5px; left: 14px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--ep-primary); color: var(--ep-on-primary); font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; }
+  /* wide: the number after the name */
+  @media (min-width: 701px) { .nbar .npill { display: contents; } .nbar .nl { order: 1; } .nbar .nbadge { order: 2; position: static; } }
+  .nacts { display: flex; align-items: center; gap: 2px; flex: none; }
+  .nact { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 44px; height: 44px; flex: none; border: none; border-radius: 50%; background: none; color: inherit; font: inherit; cursor: pointer; }
+  .nact:hover { background: var(--ep-accent-bg); }
+  .nact.txt { width: auto; padding: 0 15px; height: 40px; border-radius: 999px; background: color-mix(in srgb, var(--ep-primary) 20%, transparent); font-size: 14.5px; font-weight: 600; white-space: nowrap; }
+  .nact.busy .nic { animation: nspin 1s linear infinite; }
+  @keyframes nspin { to { transform: rotate(360deg); } }
+  .nb:focus-visible, .nact:focus-visible, .nsegs button:focus-visible, .sday:focus-visible, .nfbtn:focus-visible, .wbudget:focus-visible { outline: 2px solid var(--ep-primary); outline-offset: -2px; }
+  /* the views of a destination */
+  .nsegs { display: flex; gap: 24px; max-width: 1440px; margin: 0 auto; padding: 0 20px; border-bottom: 1px solid var(--ep-divider); overflow-x: auto; scrollbar-width: none; }
+  .nsegs button { position: relative; min-height: 44px; padding: 0 2px; border: none; background: none; color: var(--ep-secondary-text); font: inherit; font-size: 15px; font-weight: 500; white-space: nowrap; cursor: pointer; }
+  .nsegs button:hover { color: var(--primary-text-color); }
+  .nsegs button.on { color: var(--primary-text-color); font-weight: 600; }
+  .nsegs button.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 3px; border-radius: 3px 3px 0 0; background: var(--ep-primary); }
+  .nsegs .n { margin-left: 5px; font-size: 12.5px; font-weight: 500; color: var(--ep-secondary-text); }
+  .ntoasts { position: fixed; z-index: 30; left: 12px; right: 12px; bottom: calc(80px + var(--ep-safe-bottom)); display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+  .ntoast { align-self: center; max-width: 100%; padding: 12px 16px; border-radius: 12px; background: #323232; color: #fff; font-size: 14.5px; line-height: 1.4; box-shadow: 0 4px 16px rgba(0,0,0,.35); pointer-events: auto; overflow-wrap: anywhere; }
+  :host([newnav]) .ntoasts:empty { display: none; }
+  :host([newnav]) details.sec { scroll-margin-top: 122px; }
+  /* search + filter */
+  .nfind { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .nfind input[type=search] { flex: 1; min-width: 0; height: 46px; border-radius: 14px; padding: 0 14px; font-size: 16px; }
+  .nfind .btn { min-height: 46px; border-radius: 14px; }
+  .nfbtn { position: relative; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 46px; height: 46px; border-radius: 14px; border: 1px solid var(--ep-divider); background: var(--ep-card); color: inherit; cursor: pointer; }
+  .nfbtn.on { border-color: var(--ep-primary); color: var(--ep-primary); }
+  .nfbtn .nbadge { top: -6px; left: auto; right: -6px; }
+  .nchips { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; margin: 0 -10px 10px; padding: 0 10px; }
+  .nchips::-webkit-scrollbar, .nsegs::-webkit-scrollbar { display: none; }
+  .nchips .chip { flex: none; font-size: 13.5px; padding: 0 14px; min-height: 38px; display: inline-flex; align-items: center; gap: 6px; }
+  .nchips .chip .n, .fchips .chip .n { font-size: 12px; opacity: .75; }
+  .nactive { display: contents; }
+  .nchips:not(:has(.chip)) { display: none; }
+  .ncount { margin: 0 2px 8px; }
+  :host([newnav]) .stockview .stockbar .btn, :host([newnav]) .lftools [data-action="refresh-offers"] { display: none; } /* in the header */
+  :host([newnav]) .doneclr { margin-left: auto; }
+  :host([newnav]) .rcard { padding: 14px 16px; }
+  :host([newnav]) .rcard .rbox { display: flex; flex-direction: column; gap: 12px; }
+  .nhello { padding: 14px 16px; margin-bottom: 14px; line-height: 1.5; font-size: 14.5px; border-left: 4px solid var(--ep-primary); }
+  .nhello .row { margin: 10px 0 0; }
+  /* the week */
+  .wbar { margin-bottom: 12px; }
+  .wnav { display: flex; align-items: center; gap: 2px; }
+  .wnav .fwd .nic { transform: scaleX(-1); }
+  .wnav .btn { margin-left: 8px; }
+  .wstrip { display: none; }
+  .winfo { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+  .wplanned { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+  .wplanned .meta { white-space: nowrap; }
+  .wplanned .progress { width: 100%; min-width: 0; flex: none; }
+  .wbudget { border: none; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; border-radius: 999px; }
+  .wbudget .budget { min-height: 34px; white-space: nowrap; }
+  .winfo > .btn { margin-left: auto; min-height: 40px; flex: none; }
+  .wseason { margin-top: 14px; }
+  /* as many columns as there is room beside Home Assistant's sidebar */
+  .wbox { container-type: inline-size; }
+  .wbox .week { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+  .wbox .meal { overflow-wrap: anywhere; hyphens: auto; }
+  .wbox .meal > * { min-width: 0; }
+  @container (max-width: 1190px) { .wbox .week { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); } }
+  @container (max-width: 700px) { .wbox .week { grid-template-columns: 1fr; } }
+  /* sheets: at the bottom on phones, below the actions on wide screens */
+  .overlay.sheet { align-items: flex-start; justify-content: flex-end; padding: 68px 20px 20px; background: rgba(0,0,0,.28); }
+  .overlay.sheet .modal { width: min(400px, 100%); max-height: calc(100vh - 90px); border-radius: 18px; }
+  .overlay.sheet .mhead { padding: 14px 8px 6px 18px; }
+  .overlay.sheet .mhead h2 { font-size: 18px; font-weight: 600; }
+  .overlay.sheet .mfoot .btn { flex: 1; justify-content: center; min-height: 46px; }
+  .nmenu { margin: 0 -16px; }
+  .nmenu .srow { min-height: 58px; padding: 8px 18px; }
+  .nmenu .srow + .srow::before { left: 58px; }
+  .nmenu .srow.danger { color: var(--ep-red); }
+  .nmtxt { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; font-size: 15.5px; line-height: 1.3; }
+  .nmtxt .psum { font-size: 13px; color: var(--ep-secondary-text); line-height: 1.35; }
+  .fgrp { display: flex; flex-direction: column; gap: 8px; }
+  .fgrp h4 { margin: 6px 0 0; font-size: 14px; font-weight: 600; }
+  .fgrp select { width: 100%; min-height: 44px; }
+  .fchips { gap: 7px; }
+  .fchips .chip { font-size: 14px; padding: 0 13px; min-height: 40px; display: inline-flex; align-items: center; gap: 6px; }
+  /* the profile: the settings as a page */
+  .settingsroot.inline { padding: 0 16px 24px; }
+  .sview.inl { position: static; background: none; padding: 0; display: block; animation: none; z-index: auto; }
+  .sview.inl .spage { width: min(720px, 100%); height: auto; margin: 0 auto; background: none; box-shadow: none; border-radius: 0; display: block; overflow: visible; }
+  .sview.inl .sbody { overflow: visible; padding: 0 0 12px; }
+  .sview.inl .sgroup:first-child { margin-top: 6px; }
+  .sview.inl .sfoot { position: sticky; bottom: 12px; z-index: 3; border: 1px solid var(--ep-divider); border-radius: 16px; box-shadow: 0 6px 24px rgba(0,0,0,.25); padding-bottom: 10px; }
+  .sview.inl .sconfirm { position: fixed; z-index: 12; }
+  @media (max-width: 700px) {
+    :host([newnav]) { padding-bottom: calc(72px + var(--ep-safe-bottom)); }
+    .nhead .toolbar { height: 56px; padding: 0 6px 0 4px; }
+    .ntitle { display: block; padding-left: 4px; }
+    .nhead .menu:empty { width: 8px; }
+    /* the bar */
+    .nbar, .nhead.sub .nbar { display: flex; position: fixed; left: 0; right: 0; bottom: 0; gap: 0; padding: 6px 4px calc(6px + var(--ep-safe-bottom)); background: var(--ep-card); border-top: 1px solid var(--ep-divider); }
+    :host([typing]) .nbar, :host([typing]) .nhead.sub .nbar { display: none; }
+    :host([typing]) .ntoasts { bottom: 12px; }
+    .nb { flex: 1 1 0; min-width: 0; flex-direction: column; justify-content: center; gap: 3px; min-height: 54px; padding: 0; border-radius: 12px; font-size: 12px; letter-spacing: 0; }
+    .nb:hover, .nb.on { background: none; }
+    .npill { width: 58px; height: 30px; border-radius: 15px; transition: background .12s; }
+    .nb.on .npill { background: color-mix(in srgb, var(--ep-primary) 24%, transparent); }
+    .nb.on { font-weight: 700; }
+    .nb .nbadge { top: -3px; left: 32px; }
+    .nsegs { gap: 0; padding: 0 8px; }
+    .nsegs button { flex: 1 1 auto; font-size: 14.5px; padding: 0 6px; }
+    .nsegs button.on::after { left: 8px; right: 8px; }
+    :host([newnav]) details.sec { scroll-margin-top: 112px; }
+    :host([newnav]) .sochips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0 -10px 10px; padding: 0 10px; }
+    :host([newnav]) .sochips > * { flex: none; }
+    .settingsroot.inline { padding: 0 10px 16px; }
+    .sview.inl .sfoot { bottom: calc(76px + var(--ep-safe-bottom)); }
+    :host([typing]) .sview.inl .sfoot { bottom: 8px; }
+    /* week strip: stays below the title while the days pass by */
+    .wbar { position: sticky; top: calc(56px + var(--ep-safe-top)); z-index: 5; margin: 0 -10px 10px; padding: 0 6px 8px; background: var(--primary-background-color, #fafafa); }
+    .wnav .weeklabel { flex: 1; font-size: 15px; font-weight: 600; }
+    .wnav .btn { position: absolute; right: 54px; top: 2px; margin: 0; }
+    .wstrip { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
+    .sday { display: flex; flex-direction: column; align-items: center; gap: 1px; min-height: 58px; padding: 6px 0 5px; border: none; border-radius: 14px; background: none; color: inherit; font: inherit; cursor: pointer; }
+    .sday .wdn { font-size: 12px; color: var(--ep-secondary-text); }
+    .sday .wdd { font-size: 17px; font-weight: 600; line-height: 1.2; }
+    .sday .wdots { display: flex; gap: 3px; height: 6px; margin-top: 2px; }
+    .sday .wdots i { width: 6px; height: 6px; border-radius: 50%; background: var(--dot); }
+    .sday.past { opacity: .5; }
+    .sday.on { background: var(--ep-card); box-shadow: inset 0 0 0 1px var(--ep-divider); }
+    .sday.today .wdd, .sday.today .wdn { color: var(--ep-primary); font-weight: 700; }
+    :host([newnav]) .day { scroll-margin-top: calc(176px + var(--ep-safe-top)); }
+    :host([newnav]) .day.past .addchips { display: none; }
+    .wplanned { flex: 0 1 104px; }
+    .winfo { gap: 8px; }
+    .overlay.sheet { align-items: flex-end; justify-content: center; padding: 0; background: rgba(0,0,0,.45); }
+    .overlay.sheet .modal { width: 100%; max-height: 86vh; border-radius: 22px 22px 0 0; animation: nsheet .16s ease-out; }
+    .overlay.sheet .modal .mbody { padding-bottom: calc(16px + var(--ep-safe-bottom)); }
+    .overlay.sheet .modal .mfoot { padding-bottom: calc(14px + var(--ep-safe-bottom)); }
+    @keyframes nsheet { from { transform: translateY(40px); opacity: .4; } }
+  }
+  @media (max-width: 360px) { .nsegs button { font-size: 14px; padding: 0 4px; } .nact.txt { padding: 0 12px; } }
+  @media (prefers-reduced-motion: reduce) { .overlay, .overlay.sheet .modal, .nact.busy .nic { animation: none; } .npill { transition: none; } }
 `;
 
 class EssensplanerPanel extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
+    this._nav = this._pref("nav", "new") === "old" ? "old" : "new";
     this._tab = this._pref("tab", "plan");
+    if (this._nav === "old" && this._tab === "profile") this._tab = "plan";
     this._sort = this._pref("sort", "fav");
     this._weekStart = null;
     this._data = null;
@@ -1899,6 +2090,10 @@ class EssensplanerPanel extends HTMLElement {
     }
     // 1.5.1: "Liste | Vorrat" in the shopping tab
     this._shopView = "list";
+    this._navKnown = Boolean(this._pref("tab", "")); // used before: the note about the new navigation
+    this._navLast = {}; // 1.10: the segment a destination was left at
+    this._navScroll = {}; // … and how far each page was scrolled
+    this._filter = false; // the open filter sheet
     this._qtyOpen = null;
     this._inStockOpen = false;
     this._stockQuery = "";
@@ -1914,7 +2109,17 @@ class EssensplanerPanel extends HTMLElement {
     };
     this._onKey = (ev) => this._handleKey(ev);
     this._onViewport = () => {
+      this._navKeyboard();
       if (this._suggest.open) this._fitSuggest(undefined, undefined, true);
+    };
+    // the week strip follows the page (capture: the box that scrolls may be Home Assistant's)
+    this._onScroll = () => {
+      if (this._nav !== "new" || this._tab !== "plan" || this._spying) return;
+      this._spying = true;
+      requestAnimationFrame(() => {
+        this._spying = false;
+        if (this.isConnected) this._navSpy();
+      });
     };
     this._onVisibility = () => {
       if (this._cook && document.visibilityState === "visible") this._acquireWakeLock();
@@ -1959,6 +2164,9 @@ class EssensplanerPanel extends HTMLElement {
 
   connectedCallback() {
     window.addEventListener("keydown", this._onKey);
+    window.addEventListener("scroll", this._onScroll, { capture: true, passive: true });
+    // back from another page of Home Assistant: "Profil" was closed on the way out
+    if (this._hass && this._data && this._nav === "new" && this._tab === "profile" && !this._settings) this._renderContent();
     document.addEventListener("visibilitychange", this._onVisibility);
     this._narrowQuery?.addEventListener?.("change", this._onNarrow);
     window.visualViewport?.addEventListener("resize", this._onViewport);
@@ -1973,6 +2181,7 @@ class EssensplanerPanel extends HTMLElement {
 
   disconnectedCallback() {
     window.removeEventListener("keydown", this._onKey);
+    window.removeEventListener("scroll", this._onScroll, { capture: true });
     document.removeEventListener("visibilitychange", this._onVisibility);
     this._narrowQuery?.removeEventListener?.("change", this._onNarrow);
     window.visualViewport?.removeEventListener("resize", this._onViewport);
@@ -2124,6 +2333,7 @@ class EssensplanerPanel extends HTMLElement {
   }
 
   _toast(message) {
+    if (this._navToast(message)) return;
     this.dispatchEvent(new CustomEvent("hass-notification", { detail: { message }, bubbles: true, composed: true }));
   }
 
@@ -2203,9 +2413,11 @@ class EssensplanerPanel extends HTMLElement {
 
   /* ------------------------------------------------------------ shell */
   _renderShell() {
+    const isNew = this._nav === "new";
+    this.toggleAttribute("newnav", isNew);
     this.shadowRoot.innerHTML = `
       <style>${STYLE}</style>
-      <header>
+      ${isNew ? this._navShellHtml() : `<header>
         <div class="toolbar"><span class="menu"></span><div class="title">🍽️ Essensplaner</div><button class="icon gear" data-gear title="Einstellungen" aria-label="Einstellungen">⚙️</button></div>
         <div class="tabs">
           <button class="tab" data-tab="plan"><span class="ti">🗓️</span><span class="tl">Wochenplan</span><span class="ts">Plan</span></button>
@@ -2215,7 +2427,7 @@ class EssensplanerPanel extends HTMLElement {
           <button class="tab" data-tab="offers"><span class="ti">💶</span><span class="tl">Angebote<span class="long"> & Budget</span></span><span class="ts">Angebote</span><span class="count" data-count="offers"></span></button>
           <button class="tab" data-tab="stores"><span class="ti">🏪</span><span class="tl">Läden<span class="long"> & Preise</span></span><span class="ts">Läden</span></button>
         </div>
-      </header>
+      </header>`}
       <main><div class="loading">Lade …</div></main>
       <div class="modalroot"></div>
       <div class="settingsroot"></div>
@@ -2226,12 +2438,18 @@ class EssensplanerPanel extends HTMLElement {
     this._cookRoot = this.shadowRoot.querySelector(".cookroot");
     this._settingsRoot = this.shadowRoot.querySelector(".settingsroot");
     this._gear = this.shadowRoot.querySelector("[data-gear]");
-    this._gear.addEventListener("click", () => this._openSettings());
+    this._gear?.addEventListener("click", () => this._openSettings());
     this._updateGear();
-    // 1.5: a product / leaflet image that cannot be loaded becomes its placeholder (emoji)
-    this.shadowRoot.addEventListener("error", (ev) => this._brokenImage(ev.target), true);
-    // 1.5.1: a picture smaller than its box is shown whole (contain), not blown up
-    this.shadowRoot.addEventListener("load", (ev) => this._imageLoaded(ev.target), true);
+    if (!this._shellOnce) {
+      this._shellOnce = true; // (the shell is drawn again when the navigation changes)
+      // 1.5: a product / leaflet image that cannot be loaded becomes its placeholder (emoji)
+      this.shadowRoot.addEventListener("error", (ev) => this._brokenImage(ev.target), true);
+      // 1.5.1: a picture smaller than its box is shown whole (contain), not blown up
+      this.shadowRoot.addEventListener("load", (ev) => this._imageLoaded(ev.target), true);
+      this.shadowRoot.addEventListener("focusin", () => this._navKeyboard());
+      this.shadowRoot.addEventListener("focusout", () => this._navKeyboard());
+    }
+    if (isNew) this.shadowRoot.querySelector(".nhead").addEventListener("click", (ev) => this._onNavClick(ev));
     const menu = document.createElement("ha-menu-button");
     menu.hass = this._hass;
     menu.narrow = this._narrow;
@@ -2332,6 +2550,7 @@ class EssensplanerPanel extends HTMLElement {
 
   _renderContent() {
     if (!this._data) return;
+    if (this._nav === "new") return this._renderNavContent();
     this.shadowRoot.querySelectorAll(".tab").forEach((tab) => tab.classList.toggle("active", tab.dataset.tab === this._tab));
     if (this._shownTab !== this._tab) {
       // keep the active tab visible in the scrollable tab bar (phones)
@@ -2352,6 +2571,11 @@ class EssensplanerPanel extends HTMLElement {
     const oc = this.shadowRoot.querySelector('[data-count="offers"]');
     oc.textContent = offerCount;
     oc.style.display = offerCount ? "" : "none";
+    this._renderView();
+  }
+
+  /** The view of the tab into <main> (the focused field keeps focus and caret). */
+  _renderView() {
     const focused = this.shadowRoot.activeElement;
     const focusKey = focused?.dataset?.focuskey;
     const caret = focused?.selectionStart;
@@ -2378,6 +2602,13 @@ class EssensplanerPanel extends HTMLElement {
   }
 
   _goTab(tab, section) {
+    if (this._nav === "new") {
+      // unsaved settings first: the page "Profil" is the settings
+      if (this._settings?.inline && tab !== "profile") return this._profileLeave(() => this._goTab(tab, section));
+      if (tab === "stores" && section === "receipts") return this._navGo("shopping", "receipts");
+      this._navKeepScroll();
+    } else if (tab === "profile") tab = "plan";
+    if (tab === "shopping") this._shopView = "list";
     this._tab = tab;
     this._setPref("tab", tab);
     if (section) {
@@ -2390,6 +2621,664 @@ class EssensplanerPanel extends HTMLElement {
     const loading = this._branchSearchLoading || this._storePricesLoading;
     this._pendingScroll = section && tab === "stores" && loading ? section : null;
     if (section) this._content.querySelector(`#sec-${section}`)?.scrollIntoView({ block: "start", behavior: this._pendingScroll ? "auto" : "smooth" });
+    else if (this._nav === "new") this._navRestoreScroll();
+  }
+
+  /* ------------------------------------------------------------ 1.10: the new navigation */
+  _navShellHtml() {
+    const item = ([id, label]) => `<button class="nb" data-nav="${id}"><span class="npill">${svgIcon(id)}<span class="nbadge" hidden></span></span><span class="nl">${label}</span></button>`;
+    return `<header class="nhead">
+        <div class="toolbar">
+          <span class="menu"></span><button class="nact nback" data-nback title="Zurück" aria-label="Zurück" hidden>${svgIcon("back")}</button>
+          <h1 class="ntitle"></h1>
+          <nav class="nbar" aria-label="Bereiche">${NAV.map(item).join("")}</nav>
+          <div class="nacts"></div>
+        </div>
+        <div class="nsegs" role="group" aria-label="Ansicht" hidden></div>
+      </header>
+      <div class="ntoasts" role="status" aria-live="polite"></div>`;
+  }
+
+  /** The destination of the shown tab ("Artikel" and "Läden" belong to "Angebote"). */
+  _navDest() {
+    if (["products", "offers", "stores"].includes(this._tab)) return "offers";
+    return NAV.some(([id]) => id === this._tab) ? this._tab : "plan";
+  }
+
+  _navSeg() {
+    const dest = this._navDest();
+    if (dest === "shopping") return NAV_SEGS.shopping.some(([id]) => id === this._shopView) ? this._shopView : "list";
+    if (dest !== "offers") return "";
+    if (this._tab !== "offers") return this._tab;
+    return this._offersMode === "leaflets" ? "leaflets" : "offers";
+  }
+
+  /** "plan", "shopping:stock", "offers:products" … */
+  _navPage() {
+    const seg = this._navSeg();
+    return seg ? `${this._navDest()}:${seg}` : this._navDest();
+  }
+
+  /** To a destination (null: the shown one) and one of its segments; without one the segment
+   *  it was left at. The shown destination again: to the top, then to its first segment. */
+  _navGo(dest, seg = null) {
+    const to = dest || this._navDest();
+    if (this._settings?.inline && to !== "profile") return this._profileLeave(() => this._navGo(dest, seg));
+    const segs = NAV_SEGS[to];
+    if (!seg && to === this._navDest()) {
+      if (to === "profile" && this._settings?.page) return this._settingsGoPage(null);
+      if (this._navTop() > 8) return this._navScrollTo(0, true);
+      if (!segs || this._navSeg() === segs[0][0]) return;
+      seg = segs[0][0];
+    }
+    this._navKeepScroll();
+    const target = segs ? seg || this._navLast[to] || segs[0][0] : "";
+    if (to === "shopping") {
+      this._tab = "shopping";
+      this._shopView = target;
+    } else if (to === "offers") {
+      this._tab = target === "products" || target === "stores" ? target : "offers";
+      if (target === "leaflets") this._offersMode = "leaflets";
+      else if (target === "offers" && this._offersMode === "leaflets") this._offersMode = this._pref("offers_list", "recipes") === "stores" ? "stores" : "recipes";
+      if (this._tab === "offers") this._setPref("offers_mode", this._offersMode);
+    } else this._tab = to;
+    this._setPref("tab", this._tab);
+    this._renderContent();
+    this._navRestoreScroll();
+  }
+
+  /* ---------- scrolling: every page keeps its place */
+  /** What scrolls the panel: the page, or a box of Home Assistant around it. */
+  _navBox() {
+    const up = (el) => el.assignedSlot || el.parentElement || el.getRootNode()?.host || null;
+    for (let el = up(this); el; el = up(el)) {
+      if (el === document.body || el === document.documentElement) break;
+      if (/(auto|scroll)/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1) return el;
+    }
+    return document.scrollingElement || document.documentElement;
+  }
+
+  _navTop() {
+    return this._navBox().scrollTop;
+  }
+
+  _navCalm() {
+    return Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+  }
+
+  _navScrollTo(top, smooth = false) {
+    this._navBox().scrollTo({ top, behavior: smooth && !this._navCalm() ? "smooth" : "auto" });
+  }
+
+  _navKeepScroll() {
+    if (this._data) this._navScroll[this._navPage()] = this._navTop();
+  }
+
+  _navRestoreScroll() {
+    this._navScrollTo(this._navScroll[this._navPage()] || 0);
+  }
+
+  /* ---------- drawing */
+  _renderNavContent() {
+    const profile = this._tab === "profile";
+    this._content.hidden = profile;
+    this._settingsRoot.classList.toggle("inline", profile);
+    if (profile) {
+      this._content.innerHTML = "";
+      this._suggest.open = false;
+      if (!this._settings) this._openSettings();
+    } else this._renderView();
+    this._renderNav();
+    if (this._filter) this._filterRender();
+    this._navSpy();
+  }
+
+  /** Title, actions, segments and the bar. Only what changed is drawn (keeps the focus). */
+  _renderNav() {
+    if (this._nav !== "new" || !this._data) return;
+    const root = this.shadowRoot;
+    const put = (el, html) => {
+      if (el && el._html !== html) {
+        el.innerHTML = html;
+        el._html = html;
+      }
+    };
+    const dest = this._navDest();
+    const seg = this._navSeg();
+    if (seg) this._navLast[dest] = seg;
+    const st = dest === "profile" ? this._settings : null;
+    const page = st?.page && SETTINGS_PAGES[st.page] ? st.page : null;
+    let title = dest === "plan" ? "Wochenplan" : NAV.find(([id]) => id === dest)[1];
+    if (page) title = `${page === "table" && st.data && this._settingsOther() ? "🧑" : SETTINGS_PAGES[page].emoji} ${st.data ? this._settingsPageTitle(page) : SETTINGS_PAGES[page].title}`;
+    const head = root.querySelector(".nhead");
+    head.classList.toggle("sub", Boolean(page));
+    put(root.querySelector(".ntitle"), esc(title));
+    root.querySelector(".nback").hidden = !page;
+    // the bar: what is open on the list is the only number that helps
+    const open = (this._data.shopping || []).filter((i) => i.status !== "completed").length;
+    root.querySelectorAll(".nb").forEach((b) => {
+      const on = b.dataset.nav === dest;
+      b.classList.toggle("on", on);
+      if (on) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
+      if (b.dataset.nav !== "shopping") return;
+      const badge = b.querySelector(".nbadge");
+      badge.hidden = !open;
+      badge.textContent = open > 99 ? "99+" : open;
+      b.setAttribute("aria-label", open ? `Einkauf, ${open} offen` : "Einkauf");
+    });
+    const segs = root.querySelector(".nsegs");
+    segs.hidden = !NAV_SEGS[dest];
+    const groups = this._data.inventory?.groups;
+    const n = { stock: Array.isArray(groups) ? groups.length : this._data.inventory?.count || 0, list: open };
+    put(segs, (NAV_SEGS[dest] || []).map(([id, label]) => `<button class="${id === seg ? "on" : ""}" data-nseg="${id}" aria-pressed="${id === seg}">${label}${n[id] ? `<span class="n">${n[id]}</span>` : ""}</button>`).join(""));
+    this._navActs = page ? [] : this._navActions();
+    put(root.querySelector(".nacts"), this._navActs.map((a, i) => `<button class="nact ${a.text ? "txt" : ""} ${a.busy ? "busy" : ""}" data-nact="${i}" title="${esc(a.label)}" aria-label="${esc(a.label)}" ${a.busy ? "disabled" : ""}>${a.icon ? svgIcon(a.icon) : ""}${a.text ? `<span>${esc(a.text)}</span>` : ""}</button>`).join(""));
+  }
+
+  /** At most two actions per page; the rest is behind "⋯". */
+  _navActions() {
+    const busy = this._refreshing.has("offers-tab");
+    const eco = this._data.economy || {};
+    const online = eco.offers_source === "marktguru" || eco.price_sources?.edeka?.enabled || eco.price_sources?.aldi?.enabled;
+    const refresh = { icon: "refresh", label: busy ? "Angebote werden geladen" : "Angebote aktualisieren", action: "refresh-offers", busy };
+    switch (this._navPage()) {
+      case "plan":
+        return [{ text: "✨ Planen", label: "Automatisch planen", action: "auto-plan" }, { icon: "more", label: "Mehr", menu: "plan" }];
+      case "recipes":
+        return [{ icon: "plus", label: "Rezept hinzufügen", menu: "recipe-add" }, { icon: "more", label: "Mehr", menu: "recipes" }];
+      case "shopping:list":
+        return [{ text: "🗓️ Aus Plan", label: "Einkaufsliste aus dem Plan der nächsten 7 Tage erstellen", action: "shopping-next-week" }, { icon: "more", label: "Mehr", menu: "shopping" }];
+      case "shopping:stock":
+        return [{ icon: "camera", label: "Vorrat per Foto erfassen", action: "stock-photo" }, { icon: "plus", label: "In den Vorrat legen", action: "stock-add" }];
+      case "offers:offers":
+        return [...(online ? [refresh] : []), { icon: "more", label: "Mehr", menu: "offers" }];
+      case "offers:leaflets":
+        return this._lf.result?.meta?.marktguru ? [refresh] : [];
+      case "offers:products":
+        return [{ icon: "plus", label: "Eigenen Artikel eintragen", action: "pr-new" }, ...(this._aiOn("products") ? [{ icon: "more", label: "Mehr", menu: "products" }] : [])];
+      case "offers:stores":
+        return [{ icon: "plus", label: "Laden hinzufügen", menu: "store-add" }];
+      default:
+        return [];
+    }
+  }
+
+  _onNavClick(ev) {
+    const t = ev.target;
+    const nav = t.closest("[data-nav]");
+    if (nav) return this._navGo(nav.dataset.nav);
+    const seg = t.closest("[data-nseg]");
+    if (seg) return this._navGo(null, seg.dataset.nseg);
+    if (t.closest("[data-nback]")) return this._settingsBack();
+    const el = t.closest("[data-nact]");
+    const act = el && this._navActs?.[Number(el.dataset.nact)];
+    if (!act) return;
+    if (act.menu) this._navMenu(act.menu);
+    else this._run(act.action, el);
+  }
+
+  /* ---------- "⋯" and "＋" */
+  /** [title, rows]; a row: {emoji, label, hint, action, data, on (a choice), danger}. */
+  _navMenuRows(id) {
+    const items = this._data.shopping || [];
+    const done = items.filter((i) => i.status === "completed").length;
+    const split = this._splitActive();
+    const byStore = this._byStore();
+    const sorting = (target) => (this._aiSorting || new Set()).has(target) || this._data?.ai?.sort?.running?.target === target;
+    const sort = (target, label) => this._aiOn(target) && { emoji: "🤖", label: sorting(target) ? "KI sortiert gerade …" : label, hint: `${this._aiName()} prüft, was nur nach Regeln eingeordnet ist`, action: "ai-sort", data: { target }, off: sorting(target) };
+    const menus = {
+      plan: ["Wochenplan", [
+        { emoji: "🎉", label: "Anlass planen", hint: "Filmabend, Grillabend, Weihnachtsessen", action: "occasion-new" },
+        { emoji: "⧉", label: "Letzte Woche übernehmen", hint: "Nur freie Plätze werden gefüllt", action: "copy-week" },
+        { emoji: "💶", label: "Budget und Kosten", action: "budget-open" },
+        { emoji: "🍂", label: "Saisonkalender", action: "season-open" },
+      ]],
+      "recipe-add": ["Rezept hinzufügen", [
+        { emoji: "📝", label: "Selbst eintragen", action: "new-recipe" },
+        { emoji: "🌐", label: "Von einer Internetseite", hint: "Adresse einfügen, Zutaten und Schritte kommen von selbst", action: "import" },
+      ]],
+      recipes: ["Rezepte", [
+        { emoji: "🧊", label: "Was kann ich kochen?", hint: "Zutaten eingeben, passende Rezepte sehen", action: "cook-with" },
+        sort("recipes", "Rezepte sortieren"),
+        { emoji: "💾", label: "Sichern und teilen", action: "backup" },
+      ]],
+      shopping: ["Einkaufsliste", [
+        split && { emoji: "🏪", label: "Nach Laden", action: "shop-mode", data: { mode: "store" }, on: byStore },
+        split && { emoji: "🧺", label: "Nach Abteilung", action: "shop-mode", data: { mode: "aisle" }, on: !byStore },
+        split && items.length > done && { emoji: "🔄", label: "Läden neu zuordnen", hint: "Verteilt alle offenen Artikel neu", action: "assign-stores" },
+        items.length > done && { emoji: "📤", label: "Teilen oder kopieren", action: "share-list" },
+        done && { emoji: "🧹", label: `Erledigte entfernen (${done})`, action: "clear-done" },
+        items.length && { emoji: "🗑", label: "Liste leeren", action: "clear-all", danger: true },
+      ]],
+      offers: ["Angebote", [
+        { emoji: "📝", label: "Angebot eintragen", hint: "Zum Beispiel vom Aushang im Laden", action: "add-offer" },
+        { emoji: "📊", label: "Preise vergleichen", hint: "Was deine Zutaten in welchem Laden kosten", action: "go-tab", data: { tab: "stores", sec: "prices" } },
+      ]],
+      products: ["Artikel", [sort("products", "Artikel sortieren")]],
+      "store-add": ["Laden hinzufügen", [
+        { emoji: "🔍", label: "In der Nähe suchen", action: "open-sec", data: { sec: "near" } },
+        { emoji: "📝", label: "Selbst eintragen", action: "open-sec", data: { sec: "manual" } },
+      ]],
+    };
+    const [title, rows] = menus[id];
+    return [title, rows.filter(Boolean)];
+  }
+
+  _navMenu(id) {
+    const [title, rows] = this._navMenuRows(id);
+    const html = rows
+      .map((r) => {
+        const choice = r.on === undefined ? "" : `role="radio" aria-checked="${r.on}"`;
+        const data = Object.entries(r.data || {}).map(([k, v]) => `data-${k}="${esc(v)}"`).join(" ");
+        return `<button class="srow ${r.danger ? "danger" : ""}" data-action="${r.action}" ${data} ${choice} ${r.off ? "disabled" : ""}><span class="sico" aria-hidden="true">${r.emoji}</span><span class="nmtxt"><span>${esc(r.label)}</span>${r.hint ? `<span class="psum">${esc(r.hint)}</span>` : ""}</span>${r.on ? '<span class="schev on" aria-hidden="true">✓</span>' : ""}</button>`;
+      })
+      .join("");
+    const body = html ? `<div class="nmenu">${html}</div>` : `<div class="hint">Die Liste ist leer.</div>`;
+    this._showModal(title, body, "", (root) => {
+      root.querySelector(".nmenu")?.addEventListener("click", (ev) => {
+        const el = ev.target.closest("[data-action]");
+        if (!el) return;
+        this._closeModal();
+        this._run(el.dataset.action, el);
+      });
+      root.querySelector(".srow:not([disabled])")?.focus({ preventScroll: true });
+    }, { sheet: true });
+  }
+
+  /* ---------- one filter sheet per page */
+  /** What is filtered beside the search: [[key, label]] – shown as chips with ✕. */
+  _activeFilters() {
+    const kindOf = (id) => (OFFER_KINDS.find(([k]) => k === id) || [])[1];
+    const found = [];
+    switch (this._navPage()) {
+      case "recipes":
+        if (this._kind) found.push(["kind", (KIND_FILTERS.find(([k]) => k === this._kind) || [])[1] || this._kind]);
+        if (this._tag) found.push(["tag", this._tag]);
+        break;
+      case "offers:offers":
+        if (this._offersMode === "stores") {
+          if (this._so.when !== "current") found.push(["so-when", this._so.when === "all" ? "Jeder Zeitraum" : "Ab nächster Woche"]);
+          if (this._so.kind !== "all") found.push(["so-kind", kindOf(this._so.kind)]);
+        } else {
+          const when = this._offersWhen || "current";
+          if (when !== "current") found.push(["when", when === "all" ? "Jeder Zeitraum" : "Ab nächster Woche"]);
+          if (this._offersStore) found.push(["store", this._offersStore]);
+          if (this._offersMine === false) found.push(["mine", "Auch ohne Rezept"]);
+        }
+        break;
+      case "offers:products":
+        if (this._pr.only) found.push(["only", (PRODUCT_ONLY.find(([k]) => k === this._pr.only) || [])[1] || this._pr.only]);
+        if (this._pr.category) found.push(["cat", `${CATEGORY_ICONS[this._pr.category] || "🛒"} ${this._pr.category}`]);
+        if (this._pr.kind !== "all") found.push(["pr-kind", kindOf(this._pr.kind)]);
+        break;
+      default:
+    }
+    return found;
+  }
+
+  /** Takes one filter away ("all": every filter of the page). */
+  _filterOff(key) {
+    const off = (name) => key === "all" || key === name;
+    const page = this._navPage();
+    if (page === "recipes") {
+      if (off("kind")) {
+        this._kind = "";
+        this._setPref("kind", "");
+      }
+      if (off("tag")) this._tag = "";
+      if (key === "all") this._favOnly = this._seasonOnly = this._fitsOnly = this._trialOnly = false;
+      return this._renderContent();
+    }
+    if (page === "offers:products") {
+      if (off("only")) this._pr.only = "";
+      if (off("cat")) this._pr.category = "";
+      if (off("pr-kind")) {
+        this._pr.kind = "all";
+        this._setPref("products_kind", "all");
+      }
+      if (key === "all") {
+        this._pr.stores.clear();
+        this._setPref("products_stores", "[]");
+      }
+      return this._fetchProducts();
+    }
+    if (page !== "offers:offers") return;
+    if (this._offersMode === "stores") {
+      if (off("so-when")) this._so.when = "current";
+      if (off("so-kind")) {
+        this._so.kind = "all";
+        this._setPref("offers_kind", "all");
+      }
+      if (key === "all") {
+        this._so.branches = new Set();
+        this._saveSoBranches();
+      }
+      this._renderContent();
+      return this._fetchStoreOffers();
+    }
+    if (off("when")) this._offersWhen = "current";
+    if (off("store")) this._offersStore = "";
+    if (off("mine")) this._offersMine = true;
+    this._renderContent();
+  }
+
+  _filterButton() {
+    const n = this._activeFilters().length;
+    return `<button class="nfbtn ${n ? "on" : ""}" data-action="nav-filter" title="Filtern und sortieren" aria-label="Filtern und sortieren${n ? `, ${n} aktiv` : ""}">${svgIcon("filter")}<span class="nbadge" ${n ? "" : "hidden"}>${n}</span></button>`;
+  }
+
+  _activeChips() {
+    return this._activeFilters().map(([key, label]) => `<button class="chip active" data-action="filter-off" data-key="${key}" aria-label="Filter ${esc(label)} entfernen">${esc(label)} <span aria-hidden="true">✕</span></button>`).join("");
+  }
+
+  /** Filter chips, button and sheet after a change that does not draw the whole page. */
+  _navParts() {
+    if (this._nav !== "new") return;
+    const chips = this._content.querySelector(".nactive");
+    if (chips) chips.innerHTML = this._activeChips();
+    const button = this._content.querySelector(".nfbtn");
+    if (button) button.outerHTML = this._filterButton();
+    if (this._filter) this._filterRender();
+    this._renderNav();
+  }
+
+  _openFilter() {
+    this._showModal("Filtern und sortieren", "", " ", (root) => {
+      root.addEventListener("click", (ev) => {
+        const el = ev.target.closest("[data-action]");
+        if (el) this._run(el.dataset.action, el);
+      });
+      root.addEventListener("change", (ev) => this._onChange(ev));
+    }, { sheet: true });
+    this._filter = true;
+    this._filterRender();
+  }
+
+  _filterRender() {
+    const root = this._modalRoot.querySelector(".overlay.sheet .modal");
+    if (!root) {
+      this._filter = false;
+      return;
+    }
+    const all = () => [...root.querySelectorAll("button, select")];
+    const at = all().indexOf(this.shadowRoot.activeElement);
+    const top = root.scrollTop;
+    const { groups, result } = this._filterGroups();
+    root.querySelector(".mbody").innerHTML = groups.filter(([, html]) => html).map(([title, html]) => `<div class="fgrp"><h4>${title}</h4>${html}</div>`).join("");
+    root.querySelector(".mfoot").innerHTML = `<button class="btn" data-action="filter-off" data-key="all">Zurücksetzen</button><button class="btn primary" data-close>${esc(result)}</button>`;
+    root.scrollTop = top;
+    if (at >= 0) all()[at]?.focus({ preventScroll: true });
+  }
+
+  /** {groups: [[title, html]], result: the text of the closing button} of the shown page. */
+  _filterGroups() {
+    const chips = (html) => (html ? `<div class="chips fchips">${html}</div>` : "");
+    const chip = (on, action, data, label, n = null) => `<button class="chip ${on ? "active" : ""}" data-action="${action}" ${Object.entries(data).map(([k, v]) => `data-${k}="${esc(v)}"`).join(" ")} aria-pressed="${Boolean(on)}">${label}${n != null ? ` <span class="n">${n}</span>` : ""}</button>`;
+    const select = (kind, choices, value) => `<select data-change="${kind}" aria-label="Sortieren">${Object.entries(choices).map(([k, v]) => `<option value="${k}" ${k === value ? "selected" : ""}>${v}</option>`).join("")}</select>`;
+    const page = this._navPage();
+    if (page === "recipes") {
+      const recipes = this._data.recipes;
+      const trials = this._data.trial_recipes || [];
+      const trial = Boolean(this._trialOnly && trials.length);
+      const tags = [...new Set(recipes.flatMap((r) => r.tags || []))].sort((a, b) => a.localeCompare(b, "de"));
+      const count = trial ? trials.length : this._filteredRecipes().length;
+      return {
+        result: `${count} ${count === 1 ? "Rezept" : "Rezepte"} zeigen`,
+        groups: [
+          ["Sortieren", select("sort", SORTS, this._sort)],
+          ["Zeigen", chips(this._recipeToggles())],
+          ["Art", chips(chip(!this._kind, "kind", { kind: "" }, "Alle") + KIND_FILTERS.map(([id, label, kinds]) => {
+            const n = recipes.filter((r) => kinds.includes(recipeKind(r))).length;
+            return n ? chip(this._kind === id, "kind", { kind: id }, label, n) : "";
+          }).join(""))],
+          ["Schlagwort", chips(chip(!this._tag, "tag", { tag: "" }, "Alle") + tags.map((t) => chip(fold(t) === fold(this._tag), "tag", { tag: t }, esc(t))).join(""))],
+        ],
+      };
+    }
+    if (page === "offers:products") {
+      const pr = this._pr;
+      const counts = pr.result?.counts || this._data?.products || {};
+      const only = PRODUCT_ONLY.filter(([k]) => k !== "unsorted" || counts.unsorted || pr.only === k);
+      const total = pr.result?.total;
+      return {
+        result: pr.loading || total == null ? "Fertig" : `${total} Artikel zeigen`,
+        groups: [
+          ["Sortieren", select("pr-sort", PRODUCT_SORTS, pr.sort)],
+          ["Zeigen", chips(only.map(([k, label]) => chip(pr.only === k, "pr-only", { only: k }, label, counts[k] ?? null)).join(""))],
+          ["Art", chips(OFFER_KINDS.map(([k, label]) => chip(pr.kind === k, "pr-kind", { kind: k }, label)).join(""))],
+          ["Abteilung", chips(this._prCatsHtml())],
+        ],
+      };
+    }
+    const whens = [["current", "Aktuell"], ["upcoming", "Ab nächster Woche"], ["all", "Alle"]];
+    if (this._offersMode === "stores") {
+      const so = this._so;
+      const total = so.result?.total;
+      return {
+        result: so.loading || total == null ? "Fertig" : `${total} ${total === 1 ? "Angebot" : "Angebote"} zeigen`,
+        groups: [
+          ["Sortieren", select("so-sort", OFFER_SORTS, so.sort)],
+          ["Zeitraum", chips(whens.map(([k, label]) => chip(so.when === k, "so-when", { when: k }, label)).join(""))],
+          ["Art", chips(OFFER_KINDS.map(([k, label]) => chip(so.kind === k, "so-kind", { kind: k }, label)).join(""))],
+        ],
+      };
+    }
+    const when = this._offersWhen || "current";
+    const stores = [...new Set((this._data.offers || []).map((o) => o.store).filter(Boolean))].sort();
+    const mine = this._offersMine !== false;
+    return {
+      result: "Fertig",
+      groups: [
+        ["Zeitraum", chips(whens.map(([k, label]) => chip(when === k, "offers-when", { when: k }, label)).join(""))],
+        ["Laden", stores.length > 1 ? chips(chip(!this._offersStore, "offers-store", { store: "" }, "Alle") + stores.map((st) => chip(st === this._offersStore, "offers-store", { store: st }, esc(st))).join("")) : ""],
+        ["Zeigen", chips(chip(mine, "offers-mine", {}, "Nur passend zu meinen Rezepten"))],
+      ],
+    };
+  }
+
+  /* ---------- the pages: search and filters instead of rows of chips */
+  _findRow(input, extra = "") {
+    return `<div class="nfind">${input}${extra}${this._filterButton()}</div>`;
+  }
+
+  /** "Heute", "Mo 2" … with a dot per planned meal: a tap goes to the day. */
+  _planPageHtml(label, days, planned, capacity, pct) {
+    const start = this._weekStart;
+    const today = this._today();
+    const strip = Array.from({ length: 7 }, (_, i) => {
+      const day = addDays(start, i);
+      const iso = toIso(day);
+      const meals = Object.entries(this._data.plan[iso] || {}).sort((a, b) => this._mealRank(a[0]) - this._mealRank(b[0]));
+      const names = [...this._occasionsOn(iso).map((o) => o.title || o.label || "Anlass"), ...meals.map(([, e]) => entryTitle(e, iso))];
+      const dots = [...this._occasionsOn(iso).map(() => `<i style="--dot:var(--ep-primary)"></i>`), ...meals.map(([m]) => `<i style="--dot:${this._mealColor(m)}"></i>`)].slice(0, 5).join("");
+      return `<button class="sday ${iso === today ? "today" : iso < today ? "past" : ""}" data-action="nav-day" data-day="${iso}" aria-label="${esc(`${WEEKDAYS[i]}, ${day.getDate()}. ${MONTHS[day.getMonth()]}: ${names.length ? names.join(", ") : "noch frei"}`)}"><span class="wdn">${WEEKDAYS[i].slice(0, 2)}</span><span class="wdd">${day.getDate()}</span><span class="wdots">${dots}</span></button>`;
+    }).join("");
+    const now = toIso(start) === toIso(mondayOf(fromIso(today)));
+    const pill = this._budgetPill(start);
+    return `
+      ${this._navHelloHtml()}
+      ${this._renderHero()}
+      ${this._renderAsks()}
+      <div class="wbar">
+        <div class="wnav">
+          <button class="nact" data-action="week" data-delta="-7" title="Vorherige Woche" aria-label="Vorherige Woche">${svgIcon("back")}</button>
+          <div class="weeklabel">${esc(label)}</div>
+          <button class="nact fwd" data-action="week" data-delta="7" title="Nächste Woche" aria-label="Nächste Woche">${svgIcon("back")}</button>
+          ${now ? "" : `<button class="btn small" data-action="week" data-delta="0">Heute</button>`}
+        </div>
+        <div class="wstrip" role="group" aria-label="Tage">${strip}</div>
+      </div>
+      <div class="winfo">
+        <div class="wplanned"><span class="meta">${planned} von ${capacity} geplant</span><div class="progress"><div style="width:${pct}%"></div></div></div>
+        ${pill ? `<button class="wbudget" data-action="budget-open" aria-label="Budget und Kosten zeigen">${pill}</button>` : ""}
+        <button class="btn small primary" data-action="shopping-from-week" title="Einkaufsliste für diese Woche erstellen">🛒 Auf die Liste</button>
+      </div>
+      <div class="wbox"><div class="week">${days}</div></div>
+      <div class="wseason">${this._renderSeasonRow()}</div>
+      <p class="hint dndtip" style="text-align:center;margin-top:14px">Tipp: Mahlzeiten mit der Maus auf einen anderen Tag ziehen – belegte Plätze werden getauscht.</p>`;
+  }
+
+  /** Once, for everybody who knows the navigation of 1.9. */
+  _navHelloHtml() {
+    if (!this._navKnown || this._pref("nav-hello", "")) return "";
+    return `<div class="card nhello"><b>Die Menüführung ist neu.</b> Es gibt jetzt fünf Bereiche. Artikel und Läden findest du unter Angebote, Kassenzettel unter Einkauf und die Einstellungen unter Profil.
+        <div class="row"><button class="btn small primary" data-action="nav-ok">Alles klar</button><button class="btn small" data-action="nav-old">Zurück zur bisherigen</button></div></div>`;
+  }
+
+  _recipeToggles() {
+    const trials = this._data.trial_recipes || [];
+    const toggle = (on, action, label, title) => `<button class="chip ${on ? "active" : ""}" data-action="${action}" aria-pressed="${Boolean(on)}" title="${title}">${label}</button>`;
+    return [
+      toggle(this._favOnly, "fav-only", "★ Favoriten", "Nur Favoriten"),
+      Object.keys(this._data.recipe_profile || {}).length ? toggle(this._fitsOnly, "fits-only", "💚 Passt zu mir", "Nur Rezepte, die zu Ernährung, Allergien und Küche passen") : "",
+      toggle(this._seasonOnly, "season-only", "🍂 Saison", "Rezepte mit Zutaten der Saison"),
+      trials.length ? toggle(this._trialOnly, "trial-only", `🧪 Auf Probe (${trials.length})`, "Neu erfundene und abgewandelte Gerichte, die noch nicht im Rezeptbuch stehen") : "",
+    ].join("");
+  }
+
+  _recipesPageHtml(recipes, cards, trials, trialOnly) {
+    const input = `<input type="search" placeholder="Rezept oder Zutat suchen" aria-label="Rezept oder Zutat suchen" value="${esc(this._search)}" data-input="search" data-focuskey="search">`;
+    const line = this._aiOn("recipes") ? `<div class="praisort">${this._aiSortLine("recipes")}</div>` : "";
+    const filtered = Boolean(this._search.trim() || this._favOnly || this._seasonOnly || this._fitsOnly || trialOnly || this._activeFilters().length);
+    const reset = filtered ? `<div class="row" style="justify-content:center;margin:12px 0 0"><button class="btn" data-action="recipes-all">Alle Rezepte zeigen</button></div>` : "";
+    return `
+      ${this._findRow(input)}
+      <div class="nchips" role="group" aria-label="Schnellfilter"><span class="nactive">${this._activeChips()}</span>${this._recipeToggles()}</div>
+      <div class="ncount meta">${recipes.length} ${recipes.length === 1 ? "Rezept" : "Rezepte"} · ${esc(SORTS[this._sort] || "")}</div>
+      ${line}
+      ${recipes.length ? `<div class="recipes">${cards}</div>` : `<div class="empty"><div class="big">📖</div>Keine Rezepte gefunden.${reset}</div>`}`;
+  }
+
+  _offersPageHtml(mode) {
+    if (mode === "leaflets") return this._renderLeaflets();
+    this._setPref("offers_list", mode);
+    return mode === "stores" ? this._renderStoreOffers() : this._renderRecipeOffers();
+  }
+
+  /** "Für meine Rezepte" or everything the saved stores offer. */
+  _offersPair() {
+    const n = (this._data.offers || []).filter((o) => o.current && o.recipe_count).length;
+    const one = (mode, label, count) => `<button class="chip ${this._offersMode === mode ? "active" : ""}" data-action="offers-mode" data-mode="${mode}" aria-pressed="${this._offersMode === mode}">${label} <span class="n" ${mode === "stores" ? "data-socount" : ""}>${count}</span></button>`;
+    return one("recipes", "Für meine Rezepte", n) + one("stores", "Alle meiner Läden", this._storeOfferCount());
+  }
+
+  _recipeOffersPageHtml(list) {
+    const input = `<input type="search" placeholder="Preis suchen, z. B. Butter" aria-label="Preis oder Angebot suchen" data-enter="live-search" data-focuskey="livesearch" enterkeyhint="search">`;
+    return `${this._findRow(input, `<button class="btn" data-action="live-search">Suchen</button>`)}
+      <div class="nchips" role="group" aria-label="Angebote">${this._offersPair()}<span class="nactive">${this._activeChips()}</span></div>
+      ${list}`;
+  }
+
+  _storeOffersPageHtml() {
+    const input = `<input type="search" placeholder="In den Angeboten suchen" value="${esc(this._so.query)}" data-input="so-query" data-focuskey="so-query" aria-label="In den Angeboten suchen">`;
+    return `${this._findRow(input)}
+      <div class="nchips" role="group" aria-label="Angebote">${this._offersPair()}<span class="nactive">${this._activeChips()}</span></div>
+      <div class="sochips" role="group" aria-label="Läden">${this._soChipsHtml()}</div>
+      <div class="sobody">${this._soBodyHtml()}</div>`;
+  }
+
+  _productsPageHtml() {
+    const input = `<input type="search" placeholder="Artikel oder Marke suchen" value="${esc(this._pr.query)}" data-input="pr-query" data-focuskey="pr-query" aria-label="Artikel oder Marke suchen">`;
+    return `<div class="products">
+      ${this._findRow(input)}
+      <div class="prchips sochips" role="group" aria-label="Läden">${this._prChipsHtml()}</div>
+      <div class="nchips"><span class="nactive">${this._activeChips()}</span></div>
+      <div class="praisort">${this._aiSortLine("products")}</div>
+      <div class="prbody">${this._prBodyHtml()}</div>
+    </div>`;
+  }
+
+  /* ---------- the week strip */
+  _navToDay(iso) {
+    this._navPick = { iso, until: Date.now() + 1200 }; // the tapped day, also when it cannot reach the top
+    this._navSpy();
+    this._content.querySelector(`.day[data-day="${iso}"]`)?.scrollIntoView({ block: "start", behavior: this._navCalm() ? "auto" : "smooth" });
+  }
+
+  /** Marks the day that is being read in the week strip. */
+  _navSpy() {
+    if (this._nav !== "new" || this._tab !== "plan" || !this._narrowQuery?.matches) return;
+    const bar = this._content.querySelector(".wbar");
+    if (!bar) return;
+    const line = bar.getBoundingClientRect().bottom + 24;
+    let shown = this._navPick?.until > Date.now() ? this._navPick.iso : null;
+    if (!shown) for (const day of this._content.querySelectorAll(".day[data-day]")) if (day.getBoundingClientRect().top <= line) shown = day.dataset.day;
+    bar.querySelectorAll(".sday").forEach((b) => b.classList.toggle("on", b.dataset.day === shown));
+  }
+
+  /* ---------- phones: the bar leaves while the keyboard is open, toasts sit above it */
+  _navKeyboard() {
+    if (this._nav !== "new") return;
+    const el = this.shadowRoot.activeElement;
+    const typing = el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !/^(checkbox|radio|button|file|range)$/.test(el.type)));
+    const height = window.visualViewport?.height || window.innerHeight;
+    if (this._navW !== window.innerWidth) {
+      this._navW = window.innerWidth;
+      this._navH = 0;
+    }
+    this._navH = Math.max(this._navH || 0, height);
+    this.toggleAttribute("typing", Boolean(typing && height < this._navH - 120));
+  }
+
+  /** Home Assistant's toast would cover the bar: phones show it above. */
+  _navToast(message) {
+    if (this._nav !== "new" || !this._narrowQuery?.matches) return false;
+    const box = this.shadowRoot.querySelector(".ntoasts");
+    if (!box) return false;
+    const el = document.createElement("div");
+    el.className = "ntoast";
+    el.textContent = message;
+    el.addEventListener("click", () => el.remove());
+    while (box.children.length > 1) box.firstChild.remove();
+    box.append(el);
+    setTimeout(() => el.remove(), Math.min(9000, 3200 + String(message).length * 45));
+    this.dispatchEvent(new CustomEvent("essensplaner-toast", { detail: { message }, bubbles: true, composed: true }));
+    return true;
+  }
+
+  /* ---------- the choice */
+  _setNav(mode) {
+    if (mode === this._nav) return;
+    const go = () => {
+      this._settings = null;
+      this._nav = mode;
+      this._setPref("nav", mode);
+      this._setPref("nav-hello", "off");
+      if (mode === "old") {
+        if (this._tab === "profile") this._tab = "plan";
+        if (this._shopView === "receipts") this._shopView = "list";
+        this._setPref("tab", this._tab);
+      }
+      this._navScroll = {};
+      this._shownTab = null;
+      this._renderShell();
+      this._renderContent();
+      this._navScrollTo(0);
+      this._toast(mode === "new" ? "🧭 Neue Menüführung an" : "🧭 Bisherige Menüführung an. Zurück geht es über ⚙️ → Menüführung.");
+    };
+    if (this._settings) this._settingsLeave(go);
+    else go();
+  }
+
+  /** Leaves "Profil" – after the question about unsaved changes. */
+  _profileLeave(then) {
+    const st = this._settings;
+    if (!st) return then();
+    if (st.saving || st.phase === "reloading") return this._toast("⏳ Die Einstellungen werden gerade gespeichert.");
+    this._settingsLeave(() => {
+      this._settings = null;
+      this._renderSettings();
+      then();
+    });
+  }
+
+  /** Where something is, in the words of the navigation in use. */
+  _place(what) {
+    const isNew = this._nav === "new";
+    if (what === "taste") return isNew ? "unter „Profil“" : "hinter dem ⚙️";
+    if (what === "taste-path") return isNew ? "Profil → Dein Geschmack" : "⚙️ → Dein Geschmack";
+    return isNew ? "unter „Angebote → Läden“" : "im Tab „🏪 Läden & Preise“";
   }
 
   /** Scroll to the section requested by _goTab again after the stores tab data arrived. */
@@ -2513,13 +3402,14 @@ class EssensplanerPanel extends HTMLElement {
       const cls = iso === today ? "today" : iso < today ? "past" : "";
       // 1.5: occasions of the day ("🎬 Filmabend · 20:00 · 👥 4 · ≈ 23 €")
       const occasions = this._occasionsOn(iso).map((o) => this._occCardHtml(o)).join("");
-      days += `<div class="card day ${cls}">
+      days += `<div class="card day ${cls}" data-day="${iso}">
           <div class="dayhead"><span class="wd">${WEEKDAYS[i]}</span><span class="dt">${day.getDate()}. ${MONTHS[day.getMonth()]}</span>${iso === today ? '<span class="badge">Heute</span>' : ""}</div>
           ${occasions}${slots}${addChips}
         </div>`;
     }
     const capacity = 7 * this._data.meals.length;
     const pct = capacity ? Math.min(100, Math.round((planned / capacity) * 100)) : 0;
+    if (this._nav === "new") return this._planPageHtml(label, days, planned, capacity, pct);
     return `
       ${this._renderHero()}
       ${this._renderAsks()}
@@ -2740,6 +3630,7 @@ class EssensplanerPanel extends HTMLElement {
           </div>`;
       })
       .join("");
+    if (this._nav === "new") return this._recipesPageHtml(recipes, cards, trials, trialOnly);
     return `
       <div class="row recfind">
         <input type="search" placeholder="🔍 Rezepte oder Zutaten suchen …" value="${esc(this._search)}" data-input="search" data-focuskey="search" style="flex:1;min-width:200px">
@@ -2951,7 +3842,7 @@ class EssensplanerPanel extends HTMLElement {
     const mode = this._data.store_split?.mode;
     let hint = "";
     if (!split && !branches.length && this._pref("storehint", "on") !== "off") {
-      hint = `<div class="notice hintcard"><span>🏪 <b>Tipp:</b> Wähle im Tab <button class="btn small" data-action="go-tab" data-tab="stores" data-sec="mine">🏪 Läden & Preise</button> deinen Hauptladen, dann wird die Liste nach Läden sortiert.</span><button class="icon" data-action="hide-storehint" title="Tipp ausblenden" aria-label="Tipp ausblenden">✕</button></div>`;
+      hint = `<div class="notice hintcard"><span>🏪 <b>Tipp:</b> Wähle unter <button class="btn small" data-action="go-tab" data-tab="stores" data-sec="mine">🏪 Läden & Preise</button> deinen Hauptladen, dann wird die Liste nach Läden sortiert.</span><button class="icon" data-action="hide-storehint" title="Tipp ausblenden" aria-label="Tipp ausblenden">✕</button></div>`;
     } else if (!split && mode === "off") {
       hint = `<div class="hint" style="margin-bottom:10px">ℹ️ Die Aufteilung nach Läden ist in den Einstellungen ausgeschaltet. Einschalten: ${this._settingsLink("stores", "⚙️ Aufteilung auf Läden")}</div>`;
     }
@@ -2959,7 +3850,9 @@ class EssensplanerPanel extends HTMLElement {
     const stock = this._data.inventory || { items: [], count: 0 };
     const stockCount = Array.isArray(stock.groups) ? stock.groups.length : stock.count;
     const viewSeg = `<div class="shoptop"><div class="seg" role="group" aria-label="Ansicht"><button class="${this._shopView === "stock" ? "" : "on"}" data-action="shop-view" data-view="list">🛒 Liste${open.length ? `<span class="n">${open.length}</span>` : ""}</button><button class="${this._shopView === "stock" ? "on" : ""}" data-action="shop-view" data-view="stock">🏠 Vorrat${stockCount ? `<span class="n">${stockCount}</span>` : ""}</button></div></div>`;
-    if (this._shopView === "stock") return `<div class="shopping stockview">${viewSeg}${this._renderStock()}</div>`;
+    const newNav = this._nav === "new";
+    if (newNav && this._shopView === "receipts") return `<div class="shopping"><div class="card rcard"><div class="rbox">${this._receiptSectionHtml()}</div></div></div>`;
+    if (this._shopView === "stock") return `<div class="shopping stockview">${newNav ? "" : viewSeg}${this._renderStock()}</div>`;
     // 1.8: ticked-off food into the stock with a choice – waiting things (ask mode) on top,
     // else a small "prüfen" at the done items
     const pending = Number(stock.shopping_pending) || 0;
@@ -2975,7 +3868,7 @@ class EssensplanerPanel extends HTMLElement {
         }</div>`
       : "";
     return `<div class="shopping">
-      ${viewSeg}
+      ${newNav ? "" : viewSeg}
       ${total ? `<div class="card shopstat"><span class="num">${open.length}</span><span class="meta sdone">offen<br>${done.length} erledigt</span><div class="progress"><div style="width:${pct}%"></div></div><span class="meta spct">${pct}%</span>${priced.length ? `<span class="meta" style="text-align:right"><b style="font-size:16px;color:var(--primary-text-color)">≈ ${eur(sum)}</b><br>${offersUsed ? `🏷️ ${offersUsed} im Angebot · ` : ""}ganze Packungen</span>` : ""}</div>` : ""}
       ${stockIn}
       ${hint}
@@ -2986,7 +3879,7 @@ class EssensplanerPanel extends HTMLElement {
         </div>
         <button class="btn primary" data-action="add-item">Hinzufügen</button>
       </div>
-      <div class="row shoptools">
+      ${newNav ? "" : `<div class="row shoptools">
         ${split ? `<div class="seg" role="group" aria-label="Sortierung"><button class="${byStore ? "on" : ""}" data-action="shop-mode" data-mode="store">🏪 Nach Laden</button><button class="${byStore ? "" : "on"}" data-action="shop-mode" data-mode="aisle">🧺 Nach Abteilung</button></div>` : ""}
         <div class="shopacts" role="group" aria-label="Aktionen">
           <button class="btn" data-action="shopping-next-week">🗓️ Aus Plan<span class="wide-only"> (7 Tage) erstellen</span></button>
@@ -2997,10 +3890,10 @@ class EssensplanerPanel extends HTMLElement {
           ${done.length ? `<button class="btn ghost" data-action="clear-done">🧹 Erledigte entfernen (${done.length})</button>` : ""}
           ${total ? `<button class="btn danger" data-action="clear-all">🗑 Liste leeren</button>` : ""}
         </div>
-      </div>
+      </div>`}
       ${coveredHtml}
       ${open.length ? listHtml : `<div class="empty"><div class="big">${done.length ? "🎉" : "🛒"}</div>${done.length ? "Alles erledigt!" : "Die Einkaufsliste ist leer."}<br><span class="hint">Plane Mahlzeiten und erstelle die Liste per Knopfdruck – oder sag „Jarvis, erstelle die Einkaufsliste“.</span></div>`}
-      ${done.length ? `<div class="card group"><h3>✅ Erledigt${stockCheck}</h3>${done.map(renderItem).join("")}</div>` : ""}
+      ${done.length ? `<div class="card group"><h3>✅ Erledigt${stockCheck}${newNav ? `<button class="btn small ghost doneclr" data-action="clear-done">🧹 Entfernen</button>` : ""}</h3>${done.map(renderItem).join("")}</div>` : ""}
     </div>`;
   }
 
@@ -4692,9 +5585,7 @@ class EssensplanerPanel extends HTMLElement {
         if (!days) return this._toast("Diese Woche liegt in der Vergangenheit.");
         const res = await this._service("generate_shopping_list", { start_date: start, days }, true);
         this._toast(`🛒 ${res?.items?.length || 0} Artikel für ${res?.meals || 0} Mahlzeiten`);
-        this._tab = "shopping";
-        this._setPref("tab", "shopping");
-        this._renderContent();
+        this._goTab("shopping");
         break;
       }
       case "shopping-next-week": {
@@ -4769,6 +5660,34 @@ class EssensplanerPanel extends HTMLElement {
         break;
       case "go-tab":
         this._goTab(d.tab, d.sec);
+        break;
+      /* 1.10: the new navigation */
+      case "nav-day":
+        this._navToDay(d.day);
+        break;
+      case "nav-filter":
+        this._openFilter();
+        break;
+      case "nav-ok":
+        this._setPref("nav-hello", "off");
+        this._renderContent();
+        break;
+      case "nav-old":
+        this._setNav("old");
+        break;
+      case "recipes-all":
+        this._search = "";
+        this._filterOff("all");
+        break;
+      case "filter-off":
+        this._filterOff(d.key);
+        break;
+      case "budget-open":
+        this._showModal("Budget und Kosten", this._budgetCard(), "", (root) =>
+          root.querySelector("[data-action]")?.addEventListener("click", (ev) => {
+            this._closeModal();
+            this._openSettings(ev.currentTarget.dataset.sec);
+          }), { sheet: true });
         break;
       case "open-sec":
         this._secOpen[d.sec] = true;
@@ -5029,7 +5948,8 @@ class EssensplanerPanel extends HTMLElement {
         if (this._refreshing.has("offers-tab")) return;
         this._refreshing.add("offers-tab");
         el.disabled = true;
-        el.textContent = "⏳ Lade Angebote …";
+        if (el.classList.contains("nact")) el.classList.add("busy");
+        else el.textContent = "⏳ Lade Angebote …";
         try {
           const res = await this._service("refresh_offers", {}, true);
           this._toast(this._offersRefreshText(res));
@@ -5037,6 +5957,7 @@ class EssensplanerPanel extends HTMLElement {
           this._refreshing.delete("offers-tab");
           this._so.stale = true;
           this._lf.stale = true;
+          if (this._nav === "new") this._renderNav();
           if (this._tab === "offers") this._renderContent();
         }
         break;
@@ -5244,7 +6165,7 @@ class EssensplanerPanel extends HTMLElement {
    *  Escape. */
   _showModal(title, body, footer, onMount, opts = {}) {
     this._modalRoot.innerHTML = `
-      <div class="overlay ${opts.full ? "full" : ""}">
+      <div class="overlay ${opts.full ? "full" : ""} ${opts.sheet ? "sheet" : ""}">
         <div class="modal ${opts.cls || ""}" role="dialog" aria-label="${esc(title)}">
           <div class="mhead"><h2>${esc(title)}</h2><button class="icon" data-close title="Schließen">✕</button></div>
           <div class="mbody">${body}</div>
@@ -5274,6 +6195,7 @@ class EssensplanerPanel extends HTMLElement {
     this._receipt = null;
     // … and so does a closed occasion editor
     this._occ = null;
+    this._filter = false;
   }
 
   _mealOptions(selected) {
@@ -5965,6 +6887,7 @@ class EssensplanerPanel extends HTMLElement {
   /* ------------------------------------------------------------ offers & budget */
   _renderOffers() {
     const mode = OFFERS_MODES.includes(this._offersMode) ? this._offersMode : "recipes";
+    if (this._nav === "new") return this._offersPageHtml(mode);
     const recipeCount = (this._data.offers || []).filter((o) => o.current && o.recipe_count).length;
     const button = (m, html) => `<button class="${mode === m ? "on" : ""}" data-action="offers-mode" data-mode="${m}" aria-pressed="${mode === m}">${html}</button>`;
     const seg = `<div class="seg somode" role="group" aria-label="Angebote anzeigen">
@@ -5976,11 +6899,33 @@ class EssensplanerPanel extends HTMLElement {
     return seg + (mode === "stores" ? this._renderStoreOffers() : this._renderRecipeOffers());
   }
 
-  _renderRecipeOffers() {
+  /** What this week costs at the till, against the budget (1.9; 1.10: also from the plan). */
+  _budgetCard() {
     const eco = this._data.economy || {};
     const week = eco.week || {};
     const next = eco.next_week || {};
     const budget = eco.budget;
+    const maxDay = Math.max(1, ...(week.days || []).map((d) => d.total || 0));
+    // 1.5.1: no empty chart (nothing planned or priced this week)
+    const anyDay = (week.days || []).some((d) => (d.total || 0) > 0);
+    const bars = (week.days || [])
+      .map((d) => `<div style="height:${Math.round(((d.total || 0) / maxDay) * 100)}%" title="${shortDate(d.date)}: ${eur(d.total)}"><span>${shortDate(d.date).split(" ")[0]}</span></div>`)
+      .join("");
+    const till = week.till ?? week.total ?? 0;
+    const ratio = budget ? till / budget : 0;
+    return `<div class="card budgetcard">
+        <div><div class="meta">Diese Woche an der Kasse</div><div class="big">≈ ${eur(till)}</div></div>
+        <div>
+          ${budget ? `<div class="meta">Budget ${eur(budget)} · ${week.remaining >= 0 ? `noch <b>${eur(week.remaining)}</b> frei` : `<b style="color:var(--ep-red)">${eur(-week.remaining)} drüber</b>`}</div>
+          <div class="progress" style="height:10px;max-width:none;margin-top:6px"><div style="width:${Math.min(100, Math.round(ratio * 100))}%;background:${ratio > 1 ? "#c62828" : ratio > 0.85 ? "#ef6c00" : "#2e7d32"}"></div></div>` : `<div class="hint">Kein Wochenbudget festgelegt – einstellen unter ${this._settingsLink("planning", "⚙️ Wochenbudget")}.</div>`}
+        </div>
+        <div class="meta bsave">${week.savings ? `🏷️ ${eur(week.savings)} durch Angebote gespart · ` : ""}Nächste Woche bisher ≈ ${eur(next.till ?? next.total ?? 0)}</div>
+        ${anyDay ? `<div class="bars">${bars}</div>` : ""}
+      </div>`;
+  }
+
+  _renderRecipeOffers() {
+    const eco = this._data.economy || {};
     const meta = eco.offers_meta || {};
     const sources = eco.price_sources || {};
     const marktguru = eco.offers_source === "marktguru";
@@ -5995,23 +6940,6 @@ class EssensplanerPanel extends HTMLElement {
       return true;
     });
     const stores = [...new Set((this._data.offers || []).map((o) => o.store).filter(Boolean))].sort();
-    const maxDay = Math.max(1, ...(week.days || []).map((d) => d.total || 0));
-    // 1.5.1: no empty chart (nothing planned or priced this week)
-    const anyDay = (week.days || []).some((d) => (d.total || 0) > 0);
-    const bars = (week.days || [])
-      .map((d) => `<div style="height:${Math.round(((d.total || 0) / maxDay) * 100)}%" title="${shortDate(d.date)}: ${eur(d.total)}"><span>${shortDate(d.date).split(" ")[0]}</span></div>`)
-      .join("");
-    const till = week.till ?? week.total ?? 0;
-    const ratio = budget ? till / budget : 0;
-    const budgetHtml = `<div class="card budgetcard">
-        <div><div class="meta">Diese Woche an der Kasse</div><div class="big">≈ ${eur(till)}</div></div>
-        <div>
-          ${budget ? `<div class="meta">Budget ${eur(budget)} · ${week.remaining >= 0 ? `noch <b>${eur(week.remaining)}</b> frei` : `<b style="color:var(--ep-red)">${eur(-week.remaining)} drüber</b>`}</div>
-          <div class="progress" style="height:10px;max-width:none;margin-top:6px"><div style="width:${Math.min(100, Math.round(ratio * 100))}%;background:${ratio > 1 ? "#c62828" : ratio > 0.85 ? "#ef6c00" : "#2e7d32"}"></div></div>` : `<div class="hint">Kein Wochenbudget festgelegt – einstellen unter ${this._settingsLink("planning", "⚙️ Wochenbudget")}.</div>`}
-        </div>
-        <div class="meta bsave">${week.savings ? `🏷️ ${eur(week.savings)} durch Angebote gespart · ` : ""}Nächste Woche bisher ≈ ${eur(next.till ?? next.total ?? 0)}</div>
-        ${anyDay ? `<div class="bars">${bars}</div>` : ""}
-      </div>`;
     const targets = this._data.offer_targets || [];
     const zips = targets.length
       ? targets.map((t) => `PLZ ${esc(t.zip_code)}${targets.length > 1 || (t.stores || []).length ? ` (${esc((t.stores || []).join(", "))})` : ""}`).join(" · ")
@@ -6043,7 +6971,7 @@ class EssensplanerPanel extends HTMLElement {
         : `<div class="srclines">${sourceText}</div>`;
     const info = online
       ? sourceBox
-      : `<div class="card infobox"><b>Online-Angebote sind aus.</b> EDEKA- und ALDI-SÜD-Angebote kommen direkt von den Ketten, für andere Ketten gibt es marktguru (inoffiziell, eigenes Risiko). Einschalten: ${this._settingsLink("offers", "⚙️ Angebotsquellen")} – gesucht wird bei deinen Läden aus dem Tab „🏪 Läden & Preise“. Angebote aus dem Prospekt kannst du jederzeit selbst eintragen – oder Jarvis sagen: „Bei Lidl gibt es Hähnchenbrust für 4,99 Euro bis Samstag“.</div>${sourceBox}`;
+      : `<div class="card infobox"><b>Online-Angebote sind aus.</b> EDEKA- und ALDI-SÜD-Angebote kommen direkt von den Ketten, für andere Ketten gibt es marktguru (inoffiziell, eigenes Risiko). Einschalten: ${this._settingsLink("offers", "⚙️ Angebotsquellen")} – gesucht wird bei deinen gespeicherten Läden. Angebote aus dem Prospekt kannst du jederzeit selbst eintragen – oder Jarvis sagen: „Bei Lidl gibt es Hähnchenbrust für 4,99 Euro bis Samstag“.</div>${sourceBox}`;
     const branchLabels = Object.fromEntries((this._data.branches || []).map((b) => [b.id, b]));
     const cards = offers
       .map((o) => {
@@ -6067,7 +6995,11 @@ class EssensplanerPanel extends HTMLElement {
         </div>`;
       })
       .join("");
-    return `${budgetHtml}
+    const list = `${info}
+      <div class="liveresults"></div>
+      ${offers.length ? `<div class="offers" style="margin-top:12px">${cards}</div>` : `<div class="empty"><div class="big">🏷️</div>${online ? "Keine passenden Angebote im gewählten Zeitraum." : "Noch keine Angebote eingetragen."}</div>`}`;
+    if (this._nav === "new") return this._recipeOffersPageHtml(list);
+    return `${this._budgetCard()}
       <div class="row offrow">
         <div class="offchips" role="group" aria-label="Filter">
           <button class="chip ${when === "current" ? "active" : ""}" data-action="offers-when" data-when="current">Aktuell</button>
@@ -6087,9 +7019,7 @@ class EssensplanerPanel extends HTMLElement {
         <input type="search" placeholder="🔍 Preis/Angebot suchen, z. B. „Butter“ (Aldi, Lidl, REWE …)" data-enter="live-search" data-focuskey="livesearch" style="flex:1;min-width:200px">
         <button class="btn" data-action="live-search">Suchen</button>
       </div>
-      ${info}
-      <div class="liveresults"></div>
-      ${offers.length ? `<div class="offers" style="margin-top:12px">${cards}</div>` : `<div class="empty"><div class="big">🏷️</div>${online ? "Keine passenden Angebote im gewählten Zeitraum." : "Noch keine Angebote eingetragen."}</div>`}`;
+      ${list}`;
   }
 
   async _liveSearch() {
@@ -6425,9 +7355,7 @@ class EssensplanerPanel extends HTMLElement {
         }
         this._closeModal();
         this._toast(`🛒 ${list?.items?.length || 0} Artikel für ${list?.meals || 0} Mahlzeiten`);
-        this._tab = "shopping";
-        this._setPref("tab", "shopping");
-        this._renderContent();
+        this._goTab("shopping");
       });
     });
   }
@@ -6645,7 +7573,7 @@ class EssensplanerPanel extends HTMLElement {
       ${this._sec("near", "🔍 In der Nähe suchen", this._renderNearSearch(), "OpenStreetMap", !branches.length)}
       ${this._sec("manual", "＋ Laden manuell hinzufügen", this._renderManualForm(), "", false)}
       ${this._sec("prices", "💶 Preisliste je Laden", this._renderPriceSection())}
-      ${this._sec("receipts", "🧾 Kassenzettel", `<div class="rbox">${this._receiptSectionHtml()}</div>`, this._receiptMeta())}
+      ${this._nav === "new" ? "" : this._sec("receipts", "🧾 Kassenzettel", `<div class="rbox">${this._receiptSectionHtml()}</div>`, this._receiptMeta())}
       ${this._sec("sources", "🔄 Preisquellen", this._renderSources(), "", true)}
     </div>`;
   }
@@ -7376,6 +8304,7 @@ class EssensplanerPanel extends HTMLElement {
   _renderStoreOffers() {
     const so = this._so;
     if ((so.stale || !so.result) && !so.loading) this._fetchStoreOffers();
+    if (this._nav === "new") return this._storeOffersPageHtml();
     const when = so.when;
     const kinds = OFFER_KINDS.map(([k, label]) => `<button class="${so.kind === k ? "on" : ""}" data-action="so-kind" data-kind="${k}" aria-pressed="${so.kind === k}">${label}</button>`).join("");
     const whens = [
@@ -7463,7 +8392,7 @@ class EssensplanerPanel extends HTMLElement {
     if (so.error) notes.push(`<div class="notice err">${esc(so.error)}</div>`);
     if (meta.status === "blocked" && meta.errors?.length) notes.push(`<div class="notice err">⛔ ${esc(meta.errors[0])}</div>`);
     if (!stores.length && !(this._data.branches || []).length) {
-      notes.push(`<div class="notice">🏪 Speichere zuerst deine Läden im Tab ${`<button class="btn small" data-action="go-tab" data-tab="stores" data-sec="mine">🏪 Läden & Preise</button>`} – dann siehst du hier alle Angebote dieser Läden.</div>`);
+      notes.push(`<div class="notice">🏪 Speichere zuerst deine Läden unter ${`<button class="btn small" data-action="go-tab" data-tab="stores" data-sec="mine">🏪 Läden & Preise</button>`} – dann siehst du hier alle Angebote dieser Läden.</div>`);
     }
     const off = shown.filter((st) => st.status === "off" && !st.leaflet_only);
     if (off.length) {
@@ -7631,6 +8560,7 @@ class EssensplanerPanel extends HTMLElement {
     if (body) body.innerHTML = this._soBodyHtml();
     const count = this._content.querySelector("[data-socount]");
     if (count) count.textContent = this._storeOfferCount();
+    this._navParts();
   }
 
   _soOffer(id) {
@@ -7732,6 +8662,7 @@ class EssensplanerPanel extends HTMLElement {
   _renderProducts() {
     const pr = this._pr;
     if ((pr.stale || !pr.result) && !pr.loading) this._fetchProducts(false, Boolean(pr.result));
+    if (this._nav === "new") return this._productsPageHtml();
     const sorts = Object.entries(PRODUCT_SORTS)
       .map(([k, v]) => `<option value="${k}" ${k === pr.sort ? "selected" : ""}>${v}</option>`)
       .join("");
@@ -7864,6 +8795,7 @@ class EssensplanerPanel extends HTMLElement {
     part(".prfilter", this._prFilterHtml());
     part(".prcats", this._prCatsHtml());
     part(".prbody", this._prBodyHtml());
+    this._navParts();
   }
 
   /** ➕: the product on the shopping list (its chain, its offer or regular price). */
@@ -8336,6 +9268,7 @@ class EssensplanerPanel extends HTMLElement {
     if (body) body.innerHTML = this._lfBodyHtml();
     const count = this._content.querySelector("[data-lfcount]");
     if (count) count.textContent = this._lfCount();
+    this._navParts();
   }
 
   _lfTileHtml(l, today) {
@@ -8369,7 +9302,7 @@ class EssensplanerPanel extends HTMLElement {
     const notes = [];
     if (lf.error) notes.push(`<div class="notice err">${esc(lf.error)}</div>`);
     if (!(res.branches || []).length && !(this._data.branches || []).length) {
-      notes.push(`<div class="notice">🏪 Speichere zuerst deine Läden im Tab <button class="btn small" data-action="go-tab" data-tab="stores" data-sec="mine">🏪 Läden & Preise</button> – dann siehst du hier die Prospekte dieser Läden.</div>`);
+      notes.push(`<div class="notice">🏪 Speichere zuerst deine Läden unter <button class="btn small" data-action="go-tab" data-tab="stores" data-sec="mine">🏪 Läden & Preise</button> – dann siehst du hier die Prospekte dieser Läden.</div>`);
     }
     if (!meta.marktguru) {
       notes.push(`<div class="notice">📰 Prospekte zum Blättern kommen über marktguru (inoffiziell – ${esc(MG_WARNING)}) ${this._settingsLink("offers", "⚙️ Angebotsquellen")}<br>Ohne marktguru: die Prospektseiten deiner Ketten – sie öffnen im Browser, der Essensplaner fragt dafür nichts ab.</div>`);
@@ -9768,14 +10701,17 @@ class EssensplanerPanel extends HTMLElement {
     const admin = this._isAdmin();
     const page = this._settingsTarget(target);
     // 1.5.1: everybody has the own taste and "Am Tisch"; the household settings are for admins
-    if (!admin && page && !this._settingsAllowed(page, false)) return this._toast("⚙️ Das stellt bei euch ein Administrator ein – deinen Geschmack findest du hinter dem ⚙️.");
+    if (!admin && page && !this._settingsAllowed(page, false)) return this._toast(`⚙️ Das stellt bei euch ein Administrator ein – deinen Geschmack findest du ${this._place("taste")}.`);
     if (this._settings) return this._settingsGoPage(page);
     this._settings = { loading: true, admin, data: null, people: null, who: null, values: null, original: null, errors: {}, saving: false, phase: "edit", message: null, page, confirm: null };
+    // 1.10: the page "Profil" is the overview; a ⚙️ button elsewhere opens its page on top,
+    // and "Zurück" leads back to where it was
+    if (this._nav === "new") Object.assign(this._settings, this._tab === "profile" ? { inline: true } : { deep: page });
     this._renderSettings();
     await this._settingsLoad();
     if (!this._settings) return;
     this._renderSettings();
-    this._settingsRoot.querySelector(this._settings.page ? "[data-sback]" : "[data-sclose]")?.focus();
+    if (!this._settings.inline) this._settingsRoot.querySelector(this._settings.page ? "[data-sback]" : "[data-sclose]")?.focus();
   }
 
   _settingsTarget(target) {
@@ -9787,7 +10723,7 @@ class EssensplanerPanel extends HTMLElement {
   /** The pages a user may open: everything for admins, else the own taste, the table
    *  and the help. */
   _settingsAllowed(page, admin = this._settings?.admin) {
-    return Boolean(admin) || PERSON_PAGES.includes(page) || page === "table" || page === "about";
+    return Boolean(admin) || PERSON_PAGES.includes(page) || page === "table" || page === "nav" || page === "about";
   }
 
   /** get_settings (admins) and the people (everybody) into the open settings (values
@@ -9936,9 +10872,9 @@ class EssensplanerPanel extends HTMLElement {
           </div>` : "";
     const confirmBox = st.confirm ? `<div class="sconfirm" role="alertdialog" aria-modal="true" aria-labelledby="s-ctext"><div class="card sbox"><p id="s-ctext">${esc(st.confirm.text)}</p><div class="row"><button class="btn" data-sconfno>${esc(st.confirm.cancel || "Weiter bearbeiten")}</button><button class="btn primary" data-sconfyes>${esc(st.confirm.ok || "Verwerfen")}</button></div></div></div>` : "";
     root.innerHTML = `
-      <div class="sview" role="dialog" aria-modal="true" aria-labelledby="s-title" data-page="${esc(viewKey)}">
+      <div class="sview ${st.inline ? "inl" : ""}" ${st.inline ? 'role="region" aria-label="Profil"' : 'role="dialog" aria-modal="true" aria-labelledby="s-title"'} data-page="${esc(viewKey)}">
         <div class="spage">
-          <div class="shead ${page ? "sub" : ""}">${page ? `<button class="icon sback" data-sback title="Zurück" aria-label="Zurück zu den Einstellungen">‹</button>` : ""}<h2 id="s-title">${esc(title)}</h2><button class="icon" data-sclose title="Schließen" aria-label="Schließen">✕</button></div>
+          ${st.inline ? "" : `<div class="shead ${page ? "sub" : ""}">${page ? `<button class="icon sback" data-sback title="Zurück" aria-label="Zurück zu den Einstellungen">‹</button>` : ""}<h2 id="s-title">${esc(title)}</h2><button class="icon" data-sclose title="Schließen" aria-label="Schließen">✕</button></div>`}
           <div class="sbody">${banner}${body}</div>
           ${foot}
           ${confirmBox}
@@ -9966,6 +10902,7 @@ class EssensplanerPanel extends HTMLElement {
       }
     });
     if (st.confirm) root.querySelector("[data-sconfno]")?.focus();
+    if (st.inline) this._renderNav(); // title and "Zurück" are in the header
   }
 
   _onSettingsClick(ev, view) {
@@ -9984,7 +10921,9 @@ class EssensplanerPanel extends HTMLElement {
       }
       return;
     }
-    if (t === view || t.closest("[data-sclose]")) return this._closeSettings();
+    if ((t === view && !st.inline) || t.closest("[data-sclose]")) return this._closeSettings();
+    const nav = t.closest("[data-snav]");
+    if (nav) return this._setNav(nav.dataset.snav);
     if (t.closest("[data-sback]")) return this._settingsBack();
     if (t.closest("[data-sdiscard]")) return this._settingsDiscard();
     if (t.closest("[data-ssave]")) return this._saveSettings();
@@ -10043,6 +10982,7 @@ class EssensplanerPanel extends HTMLElement {
     if (page && !this._settingsAllowed(page)) return;
     this._settingsLeave(() => {
       const from = st.page;
+      if (st.inline && !from) st.top = this._navTop();
       st.page = page || null;
       st.errors = {};
       if (!page && st.values) this._settingsSetWho(null); // the overview is the own one
@@ -10050,7 +10990,8 @@ class EssensplanerPanel extends HTMLElement {
       this._renderSettings();
       const body = this._settingsRoot.querySelector(".sbody");
       if (body) body.scrollTop = 0;
-      if (page) this._settingsRoot.querySelector("[data-sback]")?.focus();
+      if (st.inline) this._navScrollTo(page ? 0 : st.top || 0);
+      if (page) (st.inline ? this.shadowRoot.querySelector(".nback") : this._settingsRoot.querySelector("[data-sback]"))?.focus({ preventScroll: true });
       else this._settingsRoot.querySelector(`[data-spage="${CSS.escape(from || "")}"]`)?.focus();
     });
   }
@@ -10061,6 +11002,7 @@ class EssensplanerPanel extends HTMLElement {
     const st = this._settings;
     if (!st) return;
     const other = this._settingsOther();
+    if (st.deep && st.page === st.deep && !other) return this._closeSettings();
     if (st.page === "table" && other) {
       this._settingsSetWho(null);
       this._renderSettings();
@@ -10093,14 +11035,20 @@ class EssensplanerPanel extends HTMLElement {
       if (me) groups[0][0] = `Dein Geschmack – ${me.short || me.name}`;
       else groups[0] = ["Am Tisch", ["table"]];
     }
-    if (!st.admin) groups = [groups[0], ["Hilfe", ["about"]]];
+    if (!st.admin) groups = [groups[0], ["Hilfe", ["nav", "about"]]];
     return groups;
   }
 
   _settingsOverviewHtml() {
     const st = this._settings;
     const hello = st.admin ? "" : `<div class="hint sintro">Hier trägst du ein, was du magst und was nicht – es zählt, sobald du mitisst. Plan, Läden, Angebote und KI stellt bei euch ein Administrator ein.</div>`;
-    return hello + this._settingsGroups().map(([title, ids]) => `<section class="sgroup" aria-label="${esc(title)}"><h3>${esc(title)}</h3><div class="slist">${ids.map((id) => this._settingsRowHtml(id)).join("")}</div></section>`).join("");
+    return hello + this._settingsGroups().map(([title, ids]) => `<section class="sgroup" aria-label="${esc(title)}"><h3>${esc(title)}</h3><div class="slist">${title === "Einkauf" && this._nav === "new" ? this._settingsStoresRow() : ""}${ids.map((id) => this._settingsRowHtml(id)).join("")}</div></section>`).join("");
+  }
+
+  /** 1.10: from the profile to "Angebote → Läden" (the tab "Läden & Preise" of 1.9). */
+  _settingsStoresRow() {
+    const n = (this._data?.branches || []).length;
+    return `<button class="srow" data-sgo="stores" data-sec="mine"><span class="sico" aria-hidden="true">🏪</span><span class="stitle">Läden & Preise</span><span class="sval">${n ? `${n} gespeichert` : "Noch keine"}</span><span class="schev" aria-hidden="true">›</span></button>`;
   }
 
   _settingsRowHtml(id, name = null) {
@@ -10265,6 +11213,9 @@ class EssensplanerPanel extends HTMLElement {
       case "about":
         text = d.version ? `Version ${d.version}` : "Anleitung";
         break;
+      case "nav":
+        text = this._nav === "new" ? "Neu" : "Bisherig";
+        break;
       default:
         text = "";
     }
@@ -10327,7 +11278,7 @@ class EssensplanerPanel extends HTMLElement {
         break;
       case "branches":
         inner = own.map(f).join("");
-        after = `<div class="hint sintro">Gesucht wird im Tab „🏪 Läden & Preise“ mit „In der Nähe suchen“. ${storesBtn}</div>`;
+        after = `<div class="hint sintro">Gesucht wird ${this._place("stores")} mit „In der Nähe suchen“. ${storesBtn}</div>`;
         break;
       case "sources":
         intro = "Angebote und Preise kommen direkt von den Ketten, wo es eine öffentliche Quelle gibt (EDEKA, ALDI SÜD, REWE-Preise). marktguru ist eine optionale Ergänzung auf eigenes Risiko. Alle Quellen sind aus, bis du sie einschaltest.";
@@ -10354,11 +11305,16 @@ class EssensplanerPanel extends HTMLElement {
       }
       case "receipts":
         inner = f("receipt_ai_task_entity");
-        after = `<div class="hint sintro">Kassenzettel erfasst du im Tab „🏪 Läden & Preise“ oder über „🧾 Kassenzettel“ in der Einkaufsliste.</div>`;
+        after = `<div class="hint sintro">Kassenzettel erfasst du ${this._nav === "new" ? "unter „Einkauf → Kassenzettel“" : "im Tab „🏪 Läden & Preise“ oder über „🧾 Kassenzettel“ in der Einkaufsliste"}.</div>`;
         break;
       case "mainstore":
         intro = "Dein Hauptladen bekommt die Einkaufsliste; Angebote und deutlich günstigere Artikel können in andere Läden wandern (siehe „Aufteilung auf Läden“). Die Wahl gilt sofort.";
         return `${intro ? `<div class="hint sintro">${intro}</div>` : ""}${this._settingsMainHtml()}<div class="hint sintro">Läden hinzufügen, sortieren oder pausieren: ${storesBtn}</div>`;
+      case "nav": {
+        const row = (mode, emoji, title, text) => `<button class="srow" role="radio" aria-checked="${this._nav === mode}" data-snav="${mode}"><span class="sico" aria-hidden="true">${emoji}</span><span class="nmtxt"><span>${title}</span><span class="psum">${text}</span></span><span class="schev on" aria-hidden="true">${this._nav === mode ? "✓" : ""}</span></button>`;
+        return `<div class="hint sintro">Gilt nur auf diesem Gerät und sofort.</div>
+          <div class="card scard slist" role="radiogroup" aria-label="Menüführung">${row("new", "🧭", "Neu", "Fünf Bereiche, am Handy unten. Filter und seltene Aktionen liegen hinter einem Knopf.")}${row("old", "🗂️", "Bisherig", "Sechs Reiter oben, alle Filter und Knöpfe auf der Seite, Einstellungen hinter dem ⚙️.")}</div>`;
+      }
       case "about":
         return `<div class="card sabout"><div class="sver">🍽️ Essensplaner${d.version ? ` ${esc(d.version)}` : ""}</div><div class="hint">Rezepte, Wochenplan, Einkaufsliste, Angebote und Preise für Home Assistant – alle Daten bleiben bei dir.</div><a class="btn" href="${SETTINGS_README}" target="_blank" rel="noopener noreferrer">📖 Anleitung auf GitHub</a><div class="hint">Fragen, Ideen oder Fehler? Auf GitHub unter „Issues“.</div></div>`;
       default:
@@ -10375,7 +11331,7 @@ class EssensplanerPanel extends HTMLElement {
     if (this._settingsOther()) return this._settingsPersonHtml(this._person(st.who));
     const admin = Boolean(pv.is_admin);
     const rows = pv.people.map((x) => this._personRowHtml(x, admin)).join("");
-    const intro = `<div class="hint sintro">Wer mitisst, dessen Geschmack zählt: Was jemand nicht mag oder nicht verträgt, wird nicht vorgeschlagen – was jemand liebt, kommt öfter dran. ${admin ? "Tippe auf eine Person, um ihren Geschmack einzutragen." : "Jede Person trägt ihren Geschmack selbst ein (⚙️ → Dein Geschmack)."}</div>`;
+    const intro = `<div class="hint sintro">Wer mitisst, dessen Geschmack zählt: Was jemand nicht mag oder nicht verträgt, wird nicht vorgeschlagen – was jemand liebt, kommt öfter dran. ${admin ? "Tippe auf eine Person, um ihren Geschmack einzutragen." : `Jede Person trägt ihren Geschmack selbst ein (${this._place("taste-path")}).`}</div>`;
     const add = admin
       ? `<div class="card scard"><div class="sfield"><label class="flabel" for="s-padd">Person ohne Anmeldung</label><div class="staginput"><input id="s-padd" data-paddin autocomplete="off" maxlength="40" enterkeyhint="done" placeholder="z. B. Oma, Kind"><button class="btn" data-padd>＋ Hinzufügen</button></div><div class="fhelp">Für alle, die mitessen, aber kein eigenes Home-Assistant-Konto haben – du trägst ihren Geschmack ein.</div></div></div>`
       : "";
@@ -10403,7 +11359,7 @@ class EssensplanerPanel extends HTMLElement {
     const manual = x.removable
       ? `<div class="sfield"><label class="flabel" for="s-pname">Name</label><div class="staginput"><input id="s-pname" data-pnamein autocomplete="off" maxlength="40" value="${esc(x.name)}"><button class="btn" data-prename>Umbenennen</button></div></div>
          <div class="sfield"><div><button class="btn danger" data-premove>🗑 Person entfernen</button></div></div>`
-      : `<div class="sfield"><div class="fhelp">${esc(x.name)} hat ein eigenes Home-Assistant-Konto und kann den Geschmack auch selbst eintragen (⚙️ → Dein Geschmack).</div></div>`;
+      : `<div class="sfield"><div class="fhelp">${esc(x.name)} hat ein eigenes Home-Assistant-Konto und kann den Geschmack auch selbst eintragen (${this._nav === "new" ? "Profil" : "⚙️"} → Dein Geschmack).</div></div>`;
     return `<section class="sgroup" aria-label="Geschmack"><h3>Geschmack von ${esc(x.short || x.name)}</h3><div class="slist">${rows}</div></section>
       <div class="card scard"><div class="sfield"><label class="switch"><input type="checkbox" data-peats="${esc(x.id)}" ${x.eats ? "checked" : ""}> Isst mit</label><div class="fhelp">Ausgeschaltet zählt der Geschmack gerade nicht (z. B. verreist) – er bleibt gespeichert.</div></div>${manual}</div>`;
   }
@@ -10555,7 +11511,7 @@ class EssensplanerPanel extends HTMLElement {
   _settingsMainHtml() {
     const st = this._settings;
     const branches = (this._data?.branches || []).filter((b) => b.selected !== false);
-    if (!branches.length) return `<div class="card scard"><div class="sfield"><div class="hint">Noch keine Läden gespeichert – füge sie im Tab „🏪 Läden & Preise“ hinzu (In der Nähe suchen oder selbst eintragen).</div></div></div>`;
+    if (!branches.length) return `<div class="card scard"><div class="sfield"><div class="hint">Noch keine Läden gespeichert – füge sie ${this._place("stores")} hinzu (In der Nähe suchen oder selbst eintragen).</div></div></div>`;
     const mainId = st.data.main_branch_id || branches.find((b) => b.main)?.id || null;
     const rows = branches
       .map((b) => {
@@ -10924,6 +11880,7 @@ class EssensplanerPanel extends HTMLElement {
       return this._renderSettings();
     }
     if (st.page) return this._settingsBack();
+    if (st.inline) return;
     this._closeSettings();
   }
 
@@ -11040,6 +11997,7 @@ class EssensplanerPanel extends HTMLElement {
         if (loaded) Object.assign(st, { phase: "edit", page: st.next || null, errors: {}, confirm: null });
         else this._settings = null;
         this._renderSettings();
+        if (!this._settings && this._tab === "profile") this._openSettings();
       }
     }
     this._toast("⚙️ Einstellungen gespeichert – der Essensplaner wurde neu geladen");
@@ -11119,7 +12077,12 @@ class EssensplanerPanel extends HTMLElement {
     } finally {
       this._receiptsLoading = false;
     }
-    if (this._tab === "stores") this._renderReceiptSection();
+    if (this._receiptsShown()) this._renderReceiptSection();
+  }
+
+  /** The list of receipts is on the screen: "Läden" (1.9), "Einkauf › Kassenzettel" (1.10). */
+  _receiptsShown() {
+    return this._nav === "new" ? this._tab === "shopping" && this._shopView === "receipts" : this._tab === "stores";
   }
 
   /** Big phone photos are made smaller (JPEG, at most 2400 px) before the upload. */
@@ -11542,10 +12505,8 @@ class EssensplanerPanel extends HTMLElement {
       this._toast(`🧾 ${res?.saved ?? 0} Preis${res?.saved === 1 ? "" : "e"} für ${label} übernommen${kept}${offers}`);
       this._receiptsStale = true;
       this._storePricesStale = true;
-      if (this._tab === "stores") {
-        this._renderReceiptSection();
-        this._fetchStorePrices();
-      }
+      if (this._receiptsShown()) this._renderReceiptSection();
+      if (this._tab === "stores") this._fetchStorePrices();
     } catch (err) {
       st.busy = null;
       btn.disabled = false;
@@ -11604,10 +12565,8 @@ class EssensplanerPanel extends HTMLElement {
           if (this._receipts) this._receipts.receipts = this._receipts.receipts.filter((x) => x.id !== id);
           this._receiptsStale = true;
           if (removePrices) this._storePricesStale = true;
-          if (this._tab === "stores") {
-            this._renderReceiptSection();
-            if (removePrices) this._fetchStorePrices();
-          }
+          if (this._receiptsShown()) this._renderReceiptSection();
+          if (removePrices && this._tab === "stores") this._fetchStorePrices();
         } catch (err) {
           this._toast(errText(err));
         }

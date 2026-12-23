@@ -372,7 +372,7 @@ ERROR_MESSAGES_DE = {
     # people and their taste (1.5.1, people.py)
     "person_forbidden": (
         "Den Geschmack einer anderen Person können nur Administratoren ändern – deinen "
-        "eigenen findest du unter ⚙️ → Dein Geschmack."
+        "eigenen findest du unter „Dein Geschmack“ (Profil oder ⚙️)."
     ),
     "person_not_found": "Diese Person habe ich nicht gefunden.",
     "person_name_required": "Bitte gib einen Namen für die Person ein.",

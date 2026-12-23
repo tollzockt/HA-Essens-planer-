@@ -466,7 +466,7 @@
       "message": "Diesen Kassenzettel hat {name} erfasst – löschen kann ihn nur, wer ihn erfasst hat, oder ein Administrator."
     },
     "person_forbidden": {
-      "message": "Den Geschmack einer anderen Person können nur Administratoren ändern – deinen eigenen findest du unter ⚙️ → Dein Geschmack."
+      "message": "Den Geschmack einer anderen Person können nur Administratoren ändern – deinen eigenen findest du unter „Dein Geschmack“ (Profil oder ⚙️)."
     },
     "person_not_found": {
       "message": "Diese Person habe ich nicht gefunden."

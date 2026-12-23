@@ -1035,6 +1035,9 @@
         setTimeout(() => el.remove(), 4000);
       });
 
+      // 1.10: phones show the toasts inside the panel (above its bar)
+      window.addEventListener("essensplaner-toast", (ev) => harness.toasts.push(ev.detail?.message || ""));
+
       // exactly like Home Assistant: the module registers <essensplaner-panel>
       await import("../../custom_components/essensplaner/frontend/essensplaner-panel.js");
       const panel = document.createElement("essensplaner-panel");
