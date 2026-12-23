@@ -2,7 +2,14 @@
 
 ## 1.10.0
 
-- **🥩 Fleisch auf dem Plan** (⚙️ → Dein Plan): Egal, Ab und zu, Oft oder Fast immer. „Oft“ ist
+- **🧭 Neue Menüführung:** fünf Bereiche – Plan, Rezepte, Einkauf, Angebote und Profil. Am Handy
+  liegen sie unten in Daumennähe, am PC oben in einer Zeile. Die Woche ist eine Leiste zum
+  Antippen, Filter stecken hinter einem Knopf, Seltenes im Menü ⋮. Vorrat und Kassenzettel
+  gehören jetzt zum Einkauf, Prospekte, Artikel und Läden zu den Angeboten, die Einstellungen
+  zum Profil. Jede Seite merkt sich ihre Stelle.
+  **Lieber wie bisher?** Profil → Menüführung → „Bisherig“ (zurück: ⚙️ → Menüführung). Die alte
+  Ansicht ist unverändert, und die Wahl gilt nur für dieses Gerät.
+- **🥩 Fleisch auf dem Plan** (Profil → Dein Plan): Egal, Ab und zu, Oft oder Fast immer. „Oft“ ist
   der Standard – etwa zwei von drei Hauptmahlzeiten sind mit Fleisch, seit 1.9.0 war es wegen
   des Preises nur noch etwa eine von drei. Was weg muss, geht weiter vor, und auch mit kleinem
   Budget bleibt Fleisch auf dem Plan: Dann gibt es eher Flammkuchen, Hackfleisch und Hähnchen
