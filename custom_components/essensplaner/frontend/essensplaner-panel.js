@@ -2764,6 +2764,11 @@ class EssensplanerPanel extends HTMLElement {
       this._suggest.open = false;
       if (this._settings && !this._settings.loading && !this._settings.data && !this._settings.people) this._settings = null; // failed: again
       if (!this._settings) this._openSettings();
+      else if (!this._settings.inline) {
+        // a ⚙️ page was open on top (the keyboard reaches the bar behind it): now it is a page of the profile
+        Object.assign(this._settings, { inline: true, deep: undefined });
+        this._renderSettings();
+      }
     } else this._renderView();
     this._renderNav();
     if (this._filter) this._filterRender();
@@ -11109,7 +11114,8 @@ class EssensplanerPanel extends HTMLElement {
    *  are in "👥 Am Tisch"; users without admin rights only see their taste and the help. */
   _settingsGroups() {
     const st = this._settings;
-    let groups = SETTINGS_GROUPS.map(([title, ids]) => [title, [...ids]]);
+    // (updated, but not restarted yet: the backend does not know the wish for meat)
+    let groups = SETTINGS_GROUPS.map(([title, ids]) => [title, ids.filter((id) => id !== "meat" || !st.data?.fields || st.data.fields.plan_meat)]);
     if (!st.people) {
       // no people data: the household values as before
       groups = groups.filter(([title]) => title !== "Dein Geschmack").map(([title, ids]) => [title === "Für alle" ? "Dein Geschmack" : title, ids]);
@@ -11340,7 +11346,7 @@ class EssensplanerPanel extends HTMLElement {
     let after = "";
     const storesBtn = `<button class="btn small" data-sgo="stores" data-sec="mine">${this._place("stores-button")}</button>`;
     if (PERSON_PAGES.includes(id) && this._settingsOther()) intro = `Du bearbeitest den Geschmack von <b>${esc(this._person(st.who)?.name || "")}</b>.`;
-    else if (id === "meat" && st.people?.meat === false) intro = "Wirkt gerade nicht: Jemand am Tisch isst kein Fleisch, oder „Fleisch“ steht bei „Nie vorschlagen“.";
+    else if (id === "meat" && st.people?.meat === false) intro = "Wirkt gerade nicht: Jemand am Tisch isst kein Fleisch, oder „Fleisch“ steht unter „👥 Am Tisch → Das isst hier niemand“.";
     else if (HOUSE_PAGES.includes(id) && st.people) intro = "Gilt immer für alle am Tisch – zusätzlich zu dem, was jede Person für sich einträgt (👥 Am Tisch).";
     switch (id) {
       case "table":
@@ -11559,6 +11565,7 @@ class EssensplanerPanel extends HTMLElement {
       if (st.deep && !other) this._settings = null;
     }
     this._renderSettings();
+    if (res) this._settingsBackTop(st);
     if (res) this._toast(other ? `😋 Geschmack von ${this._person(st.who)?.short || ""} gespeichert` : "😋 Dein Geschmack ist gespeichert");
   }
 
@@ -12014,6 +12021,7 @@ class EssensplanerPanel extends HTMLElement {
       st.page = st.next || null;
       if (st.deep && !st.next) this._settings = null; // back to where the ⚙️ button was
       this._renderSettings();
+      this._settingsBackTop(st);
       return this._toast("⚙️ Einstellungen gespeichert");
     }
     st.phase = "reloading";
@@ -12032,6 +12040,11 @@ class EssensplanerPanel extends HTMLElement {
       input.focus({ preventScroll: true });
       if (input.select && input.type !== "checkbox" && input.type !== "radio") input.select();
     }
+  }
+
+  /** After saving a page of the profile: the list where it was left (the row just changed). */
+  _settingsBackTop(st) {
+    if (st?.inline && this._settings === st) this._navScrollTo(st.page ? 0 : st.top || 0);
   }
 
   /** The integration reloads with the new options: its websocket commands answer
@@ -12094,6 +12107,7 @@ class EssensplanerPanel extends HTMLElement {
         if (loaded && !(st.deep && !st.next)) Object.assign(st, { phase: "edit", page: st.next || null, errors: {}, confirm: null });
         else this._settings = null;
         this._renderSettings();
+        if (loaded) this._settingsBackTop(st);
         if (!this._settings && this._tab === "profile") this._openSettings();
       }
     }
