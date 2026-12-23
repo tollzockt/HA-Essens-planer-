@@ -403,9 +403,12 @@ async def test_options_flow_translated(hass: HomeAssistant, setup_integration) -
         options = TRANSLATIONS[lang]["options"]
         assert sorted(options) == ["step"], lang
         assert sorted(options["step"]) == ["init"], lang
+        # 1.10: "Profil" in the new navigation, ⚙️ in the one of 1.9
+        assert "Profil" in options["step"]["init"]["description"], lang
         assert "⚙️" in options["step"]["init"]["description"], lang
     assert TRANSLATIONS["de"]["options"]["step"]["init"]["description"].startswith(
-        "Alle Einstellungen findest du jetzt im Essensplaner-Panel über das ⚙️-Zahnrad oben rechts. "
+        "Alle Einstellungen findest du jetzt im Essensplaner-Panel unter „Profil“ "
+        "(in der bisherigen Menüführung: ⚙️ oben rechts). "
     )
 
 
