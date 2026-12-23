@@ -907,7 +907,7 @@ async def test_voice_offer_hint_names_the_reason(
     speech = await _speech(hass, "essensplaner_get_offers")
     assert speech == (
         "Ich habe keine passenden Angebote gefunden. Online-Angebote sind nicht eingeschaltet "
-        "(im Essensplaner-Panel unter Einstellungen, Angebote und Preisquellen)."
+        "(im Essensplaner-Panel unter Profil, Angebotsquellen)."
     )
     hass.config_entries.async_update_entry(
         entry, options={**entry.options, CONF_EDEKA_OFFERS: True, CONF_ALDI_ONLINE: True}

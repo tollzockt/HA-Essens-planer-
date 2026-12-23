@@ -112,7 +112,7 @@ _SPEAKABLE = (("≈ ", "ungefähr "), ("≈", "ungefähr "), (" → ", ", dort "
 
 
 def _speakable(text: str) -> str:
-    """'Essensplaner-Panel → Läden & Preise' -> 'Essensplaner-Panel, dort Läden und Preise'."""
+    """'Profil → Geräte & Dienste' -> 'Profil, dort Geräte und Dienste'."""
     for symbol, words in _SPEAKABLE:
         text = text.replace(symbol, words)
     return text
@@ -133,11 +133,11 @@ def _split_off_reason(manager: EssensplanerManager) -> str:
     if manager.split_mode == SPLIT_OFF:
         return (
             "Die Aufteilung nach Läden ist ausgeschaltet (im Essensplaner-Panel unter "
-            "Einstellungen, Läden und Einkauf)."
+            "Profil, Aufteilung auf Läden)."
         )
     return (
         "Die Einkaufsliste ist nicht nach Läden aufgeteilt – dafür brauche ich einen "
-        "Hauptladen (im Essensplaner-Panel unter „Läden und Preise“)."
+        "Hauptladen (im Essensplaner-Panel unter „Läden“)."
     )
 
 
@@ -1101,7 +1101,7 @@ def _offers_hint(manager: EssensplanerManager, store: str | None = None) -> str:
             return ""
         return (
             " Online-Angebote sind nicht eingeschaltet (im Essensplaner-Panel unter "
-            "Einstellungen, Angebote und Preisquellen)."
+            "Profil, Angebotsquellen)."
         )
     hints = []
     if (

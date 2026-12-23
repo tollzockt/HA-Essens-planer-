@@ -366,7 +366,7 @@
       "message": "There are several branches for \"{branch}\" – please be more specific, e.g. with the street."
     },
     "store_split_off": {
-      "message": "The shopping list is not split by store right now. That needs a main store (Essensplaner panel, section „Läden und Preise“) and the split by store turned on in the settings (stores & shopping)."
+      "message": "The shopping list is not split by store right now. That needs a main store (Essensplaner panel, section „Läden“) and the split by store turned on in the settings (stores & shopping)."
     },
     "overpass_busy": {
       "message": "OpenStreetMap is busy right now – please try again in a few minutes."

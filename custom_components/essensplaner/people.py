@@ -32,6 +32,7 @@ from .profile import (
     FLAVOR_NAMES,
     FLAVORS,
     Person,
+    eats_meat,
 )
 
 if TYPE_CHECKING:
@@ -345,6 +346,7 @@ def people_view(manager: EssensplanerManager, user: User | None = None) -> dict[
         "is_admin": is_admin,
         "people": people,
         "household": household_view(manager),
+        "meat": eats_meat(manager.profile),  # does "Fleisch auf dem Plan" count (1.10.0)
         # the labels of the ⚙️ settings
         "choices": {
             "diet": choice_list("diet", DIETS),

@@ -295,8 +295,8 @@ ERROR_MESSAGES_DE = {
     ),
     "store_split_off": (
         "Die Einkaufsliste wird gerade nicht nach Läden aufgeteilt. Dafür brauchst du einen "
-        "Hauptladen (im Essensplaner-Panel unter „Läden und Preise“), und die Aufteilung "
-        "nach Läden muss in den Einstellungen (Läden & Einkauf) eingeschaltet sein."
+        "Hauptladen (im Essensplaner-Panel unter „Läden“), und die Aufteilung "
+        "auf Läden muss in den Einstellungen eingeschaltet sein."
     ),
     "rewe_disabled": (
         "REWE-Onlinepreise sind nicht aktiviert (experimentell, Essensplaner-Panel → "

@@ -107,7 +107,7 @@ STORE_PRECISION = 3
 MAX_STORES = 10
 
 MSG_NO_STORE = (
-    "Für ALDI SÜD ist keine Filiale bekannt – füge im Panel unter „🏪 Läden & Preise“ deine "
+    "Für ALDI SÜD ist keine Filiale bekannt – füge im Panel unter „🏪 Läden“ deine "
     "ALDI-SÜD-Filiale hinzu (am besten aus der Kartensuche, dann wird die nächste Filiale "
     "automatisch bestimmt) oder wähle sie mit „ALDI-SÜD-Filiale suchen“."
 )

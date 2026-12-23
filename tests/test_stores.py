@@ -841,7 +841,7 @@ async def test_store_split_intents(hass: HomeAssistant, setup_integration) -> No
     )
     assert await _speech(hass, "essensplaner_get_shopping_list", store="Aldi") == (
         "Die Einkaufsliste ist nicht nach Läden aufgeteilt – dafür brauche ich einen "
-        "Hauptladen (im Essensplaner-Panel unter „Läden und Preise“). Auf der Einkaufsliste "
+        "Hauptladen (im Essensplaner-Panel unter „Läden“). Auf der Einkaufsliste "
         "steht 1 Eintrag. Milchprodukte und Eier: Butter."
     )
     manager.shopping_clear()

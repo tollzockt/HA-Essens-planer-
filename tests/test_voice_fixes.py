@@ -89,13 +89,13 @@ async def test_split_off_reasons(
     speech = await _speech(hass, "essensplaner_get_shopping_list", store="Aldi")
     assert speech.startswith(
         "Die Aufteilung nach Läden ist ausgeschaltet (im Essensplaner-Panel unter "
-        "Einstellungen, Läden und Einkauf). "
+        "Profil, Aufteilung auf Läden). "
     )
     response = await _intent(hass, "essensplaner_set_shopping_store", item="Butter", store="Lidl")
     assert response.response_type == intent.IntentResponseType.ERROR
     assert response.speech["plain"]["speech"] == (
         "Die Aufteilung nach Läden ist ausgeschaltet (im Essensplaner-Panel unter "
-        "Einstellungen, Läden und Einkauf)."
+        "Profil, Aufteilung auf Läden)."
     )
 
 

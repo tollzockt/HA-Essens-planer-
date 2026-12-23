@@ -363,10 +363,11 @@ async def test_meat_that_is_never_cooked(manager: Any, monkeypatch: pytest.Monke
     """ "Fleisch" under "Nie vorschlagen" (or somebody does not like it): the default does not
     fill the week with chicken and sausages instead. One kind of meat is no such wish."""
     _options(monkeypatch, manager, **{CONF_EXCLUDED: "Pilze, Hackfleisch"})
-    assert manager.meat_wish == MEAT_OFTEN
+    assert manager.meat_wish == MEAT_OFTEN and people.people_view(manager)["meat"] is True
     _options(monkeypatch, manager, **{CONF_EXCLUDED: "Pilze, Fleisch"})
     assert manager.meat_wish == MEAT_ANY and planner.meat_text(manager, [DINNER]) == ""
     assert proposals.default_options(manager)["meat"] is None
+    assert people.people_view(manager)["meat"] is False  # the row in the profile says so
     counts = [_meat(week) for week in _weeks(manager, 4)]
     assert statistics.mean(counts) <= 3, counts
     _options(monkeypatch, manager, **{CONF_EXCLUDED: ""})

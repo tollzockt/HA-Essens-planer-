@@ -11230,7 +11230,7 @@ class EssensplanerPanel extends HTMLElement {
         text = label("strategies", v.plan_strategy);
         break;
       case "meat":
-        text = ["alles", "flexitarisch"].includes(v.diet) ? label("meat", v.plan_meat) : "Ernährung ohne Fleisch";
+        text = !["alles", "flexitarisch"].includes(v.diet) ? "Ernährung ohne Fleisch" : this._settings.people?.meat === false ? "wirkt gerade nicht" : label("meat", v.plan_meat);
         break;
       case "season":
       case "cooked":
@@ -11340,6 +11340,7 @@ class EssensplanerPanel extends HTMLElement {
     let after = "";
     const storesBtn = `<button class="btn small" data-sgo="stores" data-sec="mine">${this._place("stores-button")}</button>`;
     if (PERSON_PAGES.includes(id) && this._settingsOther()) intro = `Du bearbeitest den Geschmack von <b>${esc(this._person(st.who)?.name || "")}</b>.`;
+    else if (id === "meat" && st.people?.meat === false) intro = "Wirkt gerade nicht: Jemand am Tisch isst kein Fleisch, oder „Fleisch“ steht bei „Nie vorschlagen“.";
     else if (HOUSE_PAGES.includes(id) && st.people) intro = "Gilt immer für alle am Tisch – zusätzlich zu dem, was jede Person für sich einträgt (👥 Am Tisch).";
     switch (id) {
       case "table":

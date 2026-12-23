@@ -1004,7 +1004,7 @@ def _settings_warnings(
                 {
                     "key": CONF_REWE_ONLINE,
                     "message": "REWE-Onlinepreise brauchen eine REWE-Filiale mit Markt-ID "
-                    "(🏪 Läden & Preise → „Markt suchen“).",
+                    "(unter 🏪 Läden → „Markt suchen“).",
                 }
             )
         if values.get(CONF_ALDI_ONLINE) and not linked("aldi-sued"):
@@ -1012,7 +1012,7 @@ def _settings_warnings(
                 {
                     "key": CONF_ALDI_ONLINE,
                     "message": "ALDI-SÜD-Preise brauchen eine gespeicherte ALDI-SÜD-Filiale "
-                    "(🏪 Läden & Preise).",
+                    "(unter 🏪 Läden).",
                 }
             )
         if values.get(CONF_EDEKA_OFFERS) and not linked("edeka", "edeka_market_id"):
@@ -1020,15 +1020,15 @@ def _settings_warnings(
                 {
                     "key": CONF_EDEKA_OFFERS,
                     "message": "EDEKA-Angebote brauchen eine EDEKA-Filiale mit Markt-ID "
-                    "(🏪 Läden & Preise → „EDEKA-Markt suchen“).",
+                    "(unter 🏪 Läden → „EDEKA-Markt suchen“).",
                 }
             )
         if values.get(CONF_SPLIT_MODE) != SPLIT_OFF and manager.get_main_branch() is None:
             warnings.append(
                 {
                     "key": CONF_SPLIT_MODE,
-                    "message": "Die Aufteilung nach Läden wirkt, sobald du in „🏪 Läden & "
-                    "Preise“ einen Hauptladen gewählt hast.",
+                    "message": "Die Aufteilung nach Läden wirkt, sobald du unter „🏪 "
+                    "Läden“ einen Hauptladen gewählt hast.",
                 }
             )
     return warnings
