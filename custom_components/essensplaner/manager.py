@@ -2199,8 +2199,12 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             weight *= packs.factor(self, recipe, ctx["servings"], ctx["packs"])
         if ctx.get("stock") is not None:
             weight *= inventory.factor(self, recipe, ctx["servings"], ctx["stock"])
-        # 1.10.0: the days around lack meat ("Fleisch auf dem Plan")
-        if ctx.get("meat", 1.0) != 1.0 and has_meat(recipe):
+        # 1.10.0: the days around lack meat ("Fleisch auf dem Plan") – what has to go is not
+        # pushed back by it
+        if ctx.get("meat", 1.0) != 1.0 and (
+            has_meat(recipe)
+            or inventory.uses_urgent(self, recipe, ctx["servings"], ctx.get("stock"))
+        ):
             weight *= ctx["meat"]
         return weight
 
@@ -2208,8 +2212,8 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         """How much a dish with meat gains for a meal (1.10.0, 1.0: nothing): the main meals
         of the six days before and after – without this one and what is left of it – have
         fewer with meat than the household wants. For flexitarians only below their limit."""
-        share = planner.MEAT_SHARE[self.meat_wish]
-        if not share or (meal or self.default_meal) not in planner.MAIN_MEALS:
+        share = planner.meat_share(self, [meal or self.default_meal])
+        if not share:
             return 1.0
         monday = day - timedelta(days=day.weekday())
         slot = {"date": day.isoformat(), "meal": meal}

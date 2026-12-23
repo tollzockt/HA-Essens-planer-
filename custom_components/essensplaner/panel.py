@@ -1125,7 +1125,7 @@ def ws_get_settings(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     """The settings of the panel's ⚙️ view (admins): {values, defaults, fields, sections,
-    choices: {meals, strategies, split_modes, offers_sources, stores, zones, todo_entities,
+    choices: {meals, strategies, meat, split_modes, offers_sources, stores, zones, todo_entities,
     ai_task_entities, ai_entities: [{value, label, available, kind (ai_task |
     conversation), missing?, integration?, integration_name? (registered entities:
     "anthropic", "Anthropic")}], ai_features: [{value, label}], 1.5.1: diets, allergens,

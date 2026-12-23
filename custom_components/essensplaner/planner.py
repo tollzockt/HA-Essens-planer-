@@ -168,6 +168,22 @@ def meat_wish(manager: EssensplanerManager, wish: str | None, motto: str | None 
     return wish if wish in MEAT_CHOICES else manager.meat_wish
 
 
+def meat_share(
+    manager: EssensplanerManager,
+    meals: Iterable[str],
+    wish: str | None = None,
+    motto: str | None = None,
+) -> float:
+    """The share of these meals that shall have meat (0.0: no wish, no main meal). For
+    flexitarians what their limit is of a whole week: seven days from Wednesday on get two
+    dishes, not two before the Sunday and two after it."""
+    main = MAIN_MEALS & set(meals)
+    share = MEAT_SHARE[meat_wish(manager, wish, motto)] if main else 0.0
+    if share and manager.profile.diet == DIET_FLEXI:
+        return min(share, FLEXI_MEAT_PER_WEEK / (7 * len(main)))
+    return share
+
+
 def meat_text(
     manager: EssensplanerManager,
     meals: Iterable[str],
@@ -651,7 +667,7 @@ class Problem:
     # leftovers of a meal that is planned already: they need no dish
     doubles: int = 0
     meat_limit: int | None = None
-    # week -> how many of its slots shall get a dish with meat (_meat_goals())
+    # week -> how many of its slots shall get a dish with meat (_want_meat())
     meat_goals: dict[int, int] = field(default_factory=dict)
     meat_points: float = 0.0
     rank: dict[str, int] = field(default_factory=dict)
@@ -911,8 +927,7 @@ class _Rater:
             if number < 0 or not slot.main or not (dish := self.p.dishes[number]).with_meat:
                 continue
             found[slot.week] = found.get(slot.week, 0) + 1
-            if index not in links:
-                kind = dish.features.protein
+            if index not in links and (kind := dish.features.protein):
                 kinds[kind] = kinds.get(kind, 0) + 1
         return sum(max(0, goal - found.get(week, 0)) for week, goal in self.meat_goals) + sum(
             max(0, count - self.same_meat) for count in kinds.values()
@@ -1728,6 +1743,10 @@ def build_problem(
     rng = rng or random.Random()
     weights = weights_of(request.strategy or manager.strategy)
     wish = meat_wish(manager, request.meat, request.motto)
+    share = meat_share(manager, request.meals, wish)
+    limit = FLEXI_MEAT_PER_WEEK if manager.profile.diet == DIET_FLEXI else None
+    # (flexitarians have days enough without meat)
+    fish = MEAT_FISH.get(wish, 0.0) if share and limit is None else 0.0
     servings = request.servings or manager.default_servings
     builder = _Builder(manager, request)
     start, days = request.start, max(1, request.days)
@@ -1836,8 +1855,8 @@ def build_problem(
     for rid, recipe in recipes.items():
         points = _points(manager, recipe, middle, request, weights, season, know, servings)
         points -= 0.8 * history.get(family_id(recipe), 0)
-        if wish in MEAT_FISH and recipe_diet(recipe) == RECIPE_FISH:
-            points += MEAT_FISH[wish]
+        if fish and recipe_diet(recipe) == RECIPE_FISH:
+            points += fish
         points += rng.gauss(0.0, weights.noise) + request.bonus.get(rid, 0.0)
         index_of[rid] = len(dishes)
         dish = builder.dish(recipe, servings, points)
@@ -1890,7 +1909,7 @@ def build_problem(
         fit,
         rank=ranks,
         doubles=min(MAX_DOUBLES, max(0, request.doubles)) * max(1, math.ceil(days / 7)),
-        meat_limit=FLEXI_MEAT_PER_WEEK if manager.profile.diet == DIET_FLEXI else None,
+        meat_limit=limit,
         rescue=1.6 if request.motto == MOTTO_LEFTOVERS else 1.0,
         kitchen=4.0 if request.motto == MOTTO_LEFTOVERS else 1.2,
     )
@@ -1913,12 +1932,12 @@ def build_problem(
     # cooking twice needs days to do it: at most every third meal is leftovers
     main = sum(1 for i, s in enumerate(slots) if s.main and i not in problem.locked)
     problem.doubles = max(0, min(problem.doubles, main // 3) - len(problem.links))
-    if wish != MEAT_ANY:
-        _want_meat(problem, wish, eaten)
+    if share:
+        _want_meat(problem, wish, share, eaten)
     return problem
 
 
-def _want_meat(problem: Problem, wish: str, eaten: dict[int, list[bool]]) -> None:
+def _want_meat(problem: Problem, wish: str, share: float, eaten: dict[int, list[bool]]) -> None:
     """How many slots of each week shall get a dish with meat (problem.meat_goals): the share
     of all its main meals, also the planned ones, without what these have already. Days that
     stay free (nobody cooks, nothing to warm up) are no meals."""
@@ -1935,9 +1954,7 @@ def _want_meat(problem: Problem, wish: str, eaten: dict[int, list[bool]]) -> Non
             free[slot.week] = free.get(slot.week, 0) + 1
     weeks = sorted(free)
     meals = [free[week] + len(eaten.get(week, ())) for week in weeks]
-    for week, goal in zip(
-        weeks, meat_goals(MEAT_SHARE[wish], meals, problem.meat_limit), strict=True
-    ):
+    for week, goal in zip(weeks, meat_goals(share, meals, problem.meat_limit), strict=True):
         problem.meat_goals[week] = max(0, goal - sum(eaten.get(week, ())))
 
 

@@ -2453,6 +2453,18 @@ def factor(
     return 1.0 + STOCK_BONUS * min(score, STOCK_MAX)
 
 
+def uses_urgent(
+    manager: EssensplanerManager,
+    recipe: dict[str, Any],
+    servings: int | None,
+    ctx: dict[str, Any] | None,
+) -> bool:
+    """Does a recipe use food that has to go in the next days?"""
+    return ctx is not None and any(
+        level > 1 for _used, level, _left in _matches(manager, recipe, servings, ctx)
+    )
+
+
 def reasons(
     manager: EssensplanerManager,
     recipe: dict[str, Any],

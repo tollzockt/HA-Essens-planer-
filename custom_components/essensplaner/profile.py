@@ -2350,8 +2350,11 @@ def has_meat(recipe: Mapping[str, Any]) -> bool:
 
 
 def eats_meat(profile: Profile) -> bool:
-    """Is meat on the table at all (the diets alles and flexitarisch)?"""
-    return profile.diet in (DIET_ALL, DIET_FLEXI)
+    """Is meat on the table at all (the diets alles and flexitarisch, and nobody has "Fleisch"
+    among what is never cooked)?"""
+    return profile.diet in (DIET_ALL, DIET_FLEXI) and not excluded_hits(
+        {"ingredients": ["Fleisch"]}, profile.excluded
+    )
 
 
 def is_ready_meal(recipe: Mapping[str, Any]) -> bool:

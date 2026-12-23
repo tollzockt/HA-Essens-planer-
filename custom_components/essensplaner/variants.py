@@ -35,7 +35,7 @@ from .ingredients import (
     is_pantry_item,
     normalize_ingredient,
 )
-from .profile import has_meat
+from .profile import DIET_FLEXI, has_meat
 from .trials import ORIGIN_AI, ORIGIN_VARIANT, trial_info
 
 if TYPE_CHECKING:
@@ -1001,6 +1001,11 @@ def _group(manager: EssensplanerManager, recipe: dict[str, Any], old: Food, new:
     return max(shared, key=lambda g: GROUPS[g])
 
 
+def _keeps_meat(manager: EssensplanerManager) -> bool:
+    """Does the household want meat often? (Flexitarians have a limit, whatever is set.)"""
+    return manager.profile.diet != DIET_FLEXI and manager.meat_wish in (MEAT_OFTEN, MEAT_MOSTLY)
+
+
 def _is_meat(food: Food) -> bool:
     """Is a food meat (no fish, nothing made of plants)?"""
     return bool({"mince", "poultry"} & set(food.groups)) and has_meat(
@@ -1036,7 +1041,7 @@ def swaps(
     sources = {f.name: _sources(manager, f, start) for f in foods}
     limit = _time_limit(manager, start, days, meals)
     planned = _planned_ids(manager, start, days)
-    keep_meat = manager.meat_wish in (MEAT_OFTEN, MEAT_MOSTLY)
+    keep_meat = _keeps_meat(manager)
     # what is at home is no reason to use something else
     at_home = {
         food.name
@@ -1160,7 +1165,7 @@ def variant_payload(
     }
     if wish := _clean(wish, 200):
         payload["wunsch"] = wish
-    elif manager.meat_wish in (MEAT_OFTEN, MEAT_MOSTLY) and has_meat(recipe):
+    elif _keeps_meat(manager) and has_meat(recipe):
         payload["fleisch"] = meat_text(manager, meals)
     return payload
 

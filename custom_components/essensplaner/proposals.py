@@ -26,8 +26,6 @@ from .const import (
     MEAL_LABELS,
     MEAT_ANY,
     MEAT_CHOICES,
-    MEAT_MOSTLY,
-    MEAT_OFTEN,
     STRATEGIES,
     STRATEGY_CHEAP,
 )
@@ -96,6 +94,7 @@ class Proposal:
     drafts: dict[str, dict[str, Any]] = field(default_factory=dict)
     ai: dict[str, Any] | None = None
     cheapest: float | None = None
+    less_meat: bool = False  # the cheapest week has fewer meals with meat than this one
     problem: planner.Problem | None = None
     solution: planner.Solution | None = None
     report: planner.Report | None = None
@@ -401,9 +400,10 @@ async def _async_cheapest(
     hass: HomeAssistant, manager: EssensplanerManager, proposal: Proposal
 ) -> float | None:
     """Is the budget enough at all? What the cheapest week with the same meals costs, only
-    as a number (None: the proposal is within the budget)."""
-    problem, report = proposal.problem, proposal.report
-    assert problem is not None and report is not None
+    as a number (None: the proposal is within the budget); proposal.less_meat goes with it."""
+    problem, report, solution = proposal.problem, proposal.report, proposal.solution
+    assert problem is not None and report is not None and solution is not None
+    proposal.less_meat = False
     if problem.allowance is None or report.till <= problem.allowance * 1.02:
         return None
     request = _request(proposal, _locked(proposal))
@@ -412,18 +412,33 @@ async def _async_cheapest(
     # (the same number as long as the meals are the same)
     cheap = planner.build_problem(manager, request, random.Random(0))
     cheap.weights = planner.CHEAPEST
-    allowance, lowest = problem.allowance, report.till
+    allowance, own = problem.allowance, (report.till, _meat_meals(problem, solution))
 
-    def best() -> float:
+    def best() -> tuple[float, int]:
         # one search can miss the cheapest week: "reicht nicht" needs several of them
-        found = lowest
+        found = own
         for seed in range(CHEAPEST_TRIES):
-            found = min(found, _search(cheap, random.Random(seed))[1].till)
-            if found <= allowance:
+            other, told = _search(cheap, random.Random(seed))
+            if told.till < found[0]:
+                found = (told.till, _meat_meals(cheap, other))
+            if found[0] <= allowance:
                 break
         return found
 
-    return await hass.async_add_executor_job(best)
+    lowest, meat = await hass.async_add_executor_job(best)
+    proposal.less_meat = meat < own[1]
+    return lowest
+
+
+def _meat_meals(problem: planner.Problem, solution: planner.Solution) -> int:
+    """How many main meals of a week have meat, leftovers and cooked portions, too."""
+    return sum(
+        1
+        for index, slot in enumerate(problem.slots)
+        if slot.main
+        and (dish := solution.dishes[solution.links.get(index, index)]) >= 0
+        and problem.dishes[dish].with_meat
+    )
 
 
 async def _async_ask_ai(
@@ -1025,7 +1040,7 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
             allowance,
             len(new),
             proposal.options["strategy"] == STRATEGY_CHEAP,
-            wish in (MEAT_OFTEN, MEAT_MOSTLY),
+            wish != MEAT_ANY and proposal.less_meat,
         ),
         "cheapest": cheapest,
         **_food(manager, proposal, today),
@@ -1079,8 +1094,7 @@ def _budget_note(
     meat: bool = False,
 ) -> str | None:
     """Does the budget last – and if not, could it? cheap: the days are planned cheaply
-    already (food that has to go still comes first); meat: they have more meat than the
-    cheapest ones."""
+    already (food that has to go still comes first); meat: the cheapest ones have less."""
     from .pricing import format_eur
 
     if allowance is None or till <= allowance + 0.005 or not count:
