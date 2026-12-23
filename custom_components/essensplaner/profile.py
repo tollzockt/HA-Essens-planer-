@@ -2339,6 +2339,21 @@ def is_meat(recipe: Mapping[str, Any]) -> bool:
     return recipe_info(recipe).diet == RECIPE_MEAT
 
 
+def has_meat(recipe: Mapping[str, Any]) -> bool:
+    """True for a dish with meat on the plate (1.10.0, "Fleisch auf dem Plan"): not only in
+    its broth."""
+    if not is_meat(recipe):
+        return False
+    lines = [(name, note) for name, note in _raw_lines(recipe)]
+    solid = [{"name": n, "note": note} for n, note in lines if not _BROTH.search(fold(n))]
+    return len(solid) == len(lines) or is_meat({**recipe, "ingredients": solid})
+
+
+def eats_meat(profile: Profile) -> bool:
+    """Is meat on the table at all (the diets alles and flexitarisch)?"""
+    return profile.diet in (DIET_ALL, DIET_FLEXI)
+
+
 def is_ready_meal(recipe: Mapping[str, Any]) -> bool:
     """True for a ready meal (tag Fertiggericht)."""
     return READY_MEAL_TAG in {fold(str(t)) for t in recipe.get("tags") or []}

@@ -28,10 +28,12 @@ from custom_components.essensplaner.const import (
     CONF_DRINKS_ALCOHOL,
     CONF_ENABLED_MEALS,
     CONF_IMPORT_STARTER,
+    CONF_MEAT,
     CONF_PANTRY,
     CONF_REGISTER_INTENTS,
     CONF_SHOW_PANEL,
     DOMAIN,
+    MEAT_ANY,
     STRATEGY_CHEAP,
 )
 from custom_components.essensplaner.products import save_manual
@@ -394,8 +396,9 @@ async def test_replan_meal_keeps_the_budget(
     hass: HomeAssistant, manager: Any, setup_integration: MockConfigEntry
 ) -> None:
     """With the strategy "günstig" and a small budget cheap recipes win more often (the
-    weights of the auto plan), but not always the same one."""
-    manager = await _use(hass, setup_integration, **{CONF_BUDGET: 20})
+    weights of the auto plan), but not always the same one. (Only the price: "Fleisch auf dem
+    Plan" is off, the cheap dishes here have no meat.)"""
+    manager = await _use(hass, setup_integration, **{CONF_BUDGET: 20, CONF_MEAT: MEAT_ANY})
     steak = manager.get_recipe_by_name("Rindersteak vom Grill")
     manager.plan_meal(TODAY, DINNER, recipe=steak)
     result = await _call(hass, "replan_meal", meal=DINNER, strategy="günstig")

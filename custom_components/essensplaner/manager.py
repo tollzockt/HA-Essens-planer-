@@ -105,6 +105,7 @@ from .profile import (
     DIET_FLEXI,
     FLEXI_MEAT_PER_WEEK,
     Profile,
+    has_meat,
     is_meat,
     is_ready_meal,
     profile_conflicts,
@@ -184,6 +185,8 @@ READY_MEAL_FACTOR = 0.5
 # months ago gets +4), and one star makes a dish rare instead of more frequent
 NEVER_COOKED_WEIGHT = 3.0
 STAR_FACTORS = {1: 0.25, 2: 0.6, 3: 1.0, 4: 1.35, 5: 1.7}
+# 1.10.0: a dish with meat while the days around have too few (meat_factor())
+MEAT_FACTOR = 8.0
 
 # bundled recipes of version 1.0/1.1 (used to find the new ones on upgrade)
 ORIGINAL_STARTER_NAMES = [
@@ -2196,7 +2199,43 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             weight *= packs.factor(self, recipe, ctx["servings"], ctx["packs"])
         if ctx.get("stock") is not None:
             weight *= inventory.factor(self, recipe, ctx["servings"], ctx["stock"])
+        # 1.10.0: the days around lack meat ("Fleisch auf dem Plan")
+        if ctx.get("meat", 1.0) != 1.0 and has_meat(recipe):
+            weight *= ctx["meat"]
         return weight
+
+    def meat_factor(self, day: date, meal: str | None = None) -> float:
+        """How much a dish with meat gains for a meal (1.10.0, 1.0: nothing): the main meals
+        of the six days before and after – without this one and what is left of it – have
+        fewer with meat than the household wants. For flexitarians only below their limit."""
+        share = planner.MEAT_SHARE[self.meat_wish]
+        if not share or (meal or self.default_meal) not in planner.MAIN_MEALS:
+            return 1.0
+        monday = day - timedelta(days=day.weekday())
+        slot = {"date": day.isoformat(), "meal": meal}
+        count, found, week = 1, 0, 0
+        for offset in range(-6, 7):
+            other = day + timedelta(days=offset)
+            for name, entry in self.plan.get(other.isoformat(), {}).items():
+                recipe = self.recipe(entry.get("recipe_id"))
+                if (
+                    recipe is None
+                    or name not in planner.MAIN_MEALS
+                    or entry.get("not_cooked")
+                    or (not offset and name == meal)
+                    or entry.get("leftover_of") == slot
+                ):
+                    continue
+                count += 1
+                if has_meat(recipe):
+                    found += 1
+                    week += 0 <= (other - monday).days < 7
+        if found >= planner.meat_goals(share, [count])[0]:
+            return 1.0
+        if self.profile.diet == DIET_FLEXI and week >= FLEXI_MEAT_PER_WEEK:
+            return 1.0
+        # nothing planned around: one meal is no week yet
+        return MEAT_FACTOR if count > 1 else MEAT_FACTOR / 2
 
     def suggest(
         self,
@@ -2237,6 +2276,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         ctx = self._suggest_context(
             around, strategy=strategy, target_cost=target_cost, servings=servings, meal=meal
         )
+        ctx["meat"] = self.meat_factor(around, meal)
         weights = [
             self._suggest_weight(recipe, ctx) * (0.3 if recipe["id"] in slow else 1.0)
             for recipe in candidates
@@ -2273,12 +2313,13 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         doubles: int | None = None,
         motto: str | None = None,
         rng: random.Random | None = None,
+        meat: str | None = None,
     ) -> list[dict[str, Any]]:
         """Fill empty slots of the plan with the best week the planner finds (1.9.0,
         planner.py): food that has to go first, then the shopping in whole packs, variety and
         taste. In one go – Home Assistant uses season.async_auto_plan(), which searches in a
         thread. order / picks: see plan_request(); doubles: how many dishes a week are cooked
-        for two meals (None: the option)."""
+        for two meals, meat: how often with meat (None: the options)."""
         rng = rng or random.Random()
         request = self.plan_request(
             start,
@@ -2293,6 +2334,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             picks=picks,
             doubles=doubles,
             motto=motto,
+            meat=meat,
         )
         problem = planner.build_problem(self, request, rng)
         return self.apply_solution(request, problem, planner.solve(problem, rng))
@@ -2321,6 +2363,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         doubles: int | None = None,
         motto: str | None = None,
         discover: str | None = None,
+        meat: str | None = None,
     ) -> planner.Request:
         """What the planner is asked for. picks (1.5.1, the AI's plan, see
         season.async_auto_plan()): {(date, meal): recipe id} – kept when the recipe fits the
@@ -2342,6 +2385,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             motto if motto in planner.MOTTOS else None,
             discover if discover in planner.DISCOVER else planner.DISCOVER_BALANCED,
             self.double_meals if doubles is None else doubles,
+            meat,
         )
         if not picks and not order:
             return request

@@ -887,6 +887,7 @@ async def _record_proposals(manager: Any, rec: Recorder) -> None:
             {"action": "options", "options": {"motto": "asia"}},
             {"action": "options", "options": {"strategy": "cheap"}},
             {"action": "options", "options": {"double_meals": 2}},
+            {"action": "options", "options": {"meat": "mostly"}},
             {"action": "options", "options": {"meals": ["mittagessen", "abendessen"]}},
         ]
         if view["left"]:

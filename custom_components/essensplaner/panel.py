@@ -1044,6 +1044,7 @@ def settings_view(hass: HomeAssistant, entry: Any) -> dict[str, Any]:
         CONF_BRANCH_ZONES,
         CONF_RECEIPT_AI,
         CONF_SYNC_TODO,
+        MEAT_CHOICES,
         SPLIT_MODES,
         STRATEGIES,
     )
@@ -1073,6 +1074,7 @@ def settings_view(hass: HomeAssistant, entry: Any) -> dict[str, Any]:
         "choices": {
             "meals": choice_list("meal", ALL_MEALS),
             "strategies": choice_list("strategy", STRATEGIES),
+            "meat": choice_list("meat", MEAT_CHOICES),
             "split_modes": choice_list("split_mode", SPLIT_MODES),
             "offers_sources": choice_list("offers_source", OFFERS_SOURCES),
             "stores": store_choices(),
@@ -1967,6 +1969,7 @@ _PLAN_OPTIONS = vol.Schema(
         vol.Optional("discover"): str,
         vol.Optional("motto"): vol.Any(str, None),
         vol.Optional("double_meals"): vol.All(int, vol.Range(min=0, max=3)),
+        vol.Optional("meat"): vol.Any(str, None),
         vol.Optional("servings"): vol.Any(vol.All(int, vol.Range(min=1, max=50)), None),
         vol.Optional("tag"): vol.Any(str, None),
         vol.Optional("max_time"): vol.Any(vol.All(int, vol.Range(min=1, max=1440)), None),

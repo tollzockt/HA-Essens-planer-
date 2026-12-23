@@ -11,7 +11,7 @@ What is similar is a fixed list (FOODS, by GROUPS): things that are cooked the s
 the same dish. Never in cakes, desserts and ready meals, never in a dish whose shape needs
 the ingredient (Frikadellen without mince), never in a dish that is a variant already, and
 the result has to fit the household – also by what the food is called in the stock
-("Sojahack").
+("Sojahack"). Who wants meat often gets no lentils for the mince, unless they have to go.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import HomeAssistant
 
-from .const import AI_FEATURE_INVENT, MEAL_LABELS
+from .const import AI_FEATURE_INVENT, MEAL_LABELS, MEAT_MOSTLY, MEAT_OFTEN
 from .ingredients import (
     fold,
     format_ingredient,
@@ -35,6 +35,7 @@ from .ingredients import (
     is_pantry_item,
     normalize_ingredient,
 )
+from .profile import has_meat
 from .trials import ORIGIN_AI, ORIGIN_VARIANT, trial_info
 
 if TYPE_CHECKING:
@@ -44,6 +45,7 @@ _LOGGER = logging.getLogger(__name__)
 
 PLANNED_AROUND = 7  # a dish planned within these days is not varied
 _MAX_PIECES = 6.5  # more are weighed ("1000 g Karotten")
+HAS_TO_GO = 2.0  # points of a food that has to go (an offer: less)
 MIN_VEGETABLE = 100.0  # g: less is no swap worth a name
 AI_TASK_NAME = "Essensplaner Variante"
 
@@ -912,7 +914,7 @@ def _wanted(manager: EssensplanerManager, start: date) -> dict[str, tuple[float,
         if food is None or level < 1 or is_pantry_item(item["name"], manager.pantry):
             continue
         verb = "müssen" if food.gender == "p" else "muss"
-        points = 2.0 + level
+        points = HAS_TO_GO + level
         if points > found.get(food.name, (0.0, ""))[0]:
             found[food.name] = (points, f"{_capital(food.name)} {verb} weg")
     for food in FOODS:
@@ -999,6 +1001,13 @@ def _group(manager: EssensplanerManager, recipe: dict[str, Any], old: Food, new:
     return max(shared, key=lambda g: GROUPS[g])
 
 
+def _is_meat(food: Food) -> bool:
+    """Is a food meat (no fish, nothing made of plants)?"""
+    return bool({"mince", "poultry"} & set(food.groups)) and has_meat(
+        {"ingredients": [{"name": food.name}]}
+    )
+
+
 def _planned_ids(manager: EssensplanerManager, start: date, days: int) -> set[str]:
     ids: set[str] = set()
     for offset in range(-PLANNED_AROUND, days + PLANNED_AROUND):
@@ -1027,6 +1036,7 @@ def swaps(
     sources = {f.name: _sources(manager, f, start) for f in foods}
     limit = _time_limit(manager, start, days, meals)
     planned = _planned_ids(manager, start, days)
+    keep_meat = manager.meat_wish in (MEAT_OFTEN, MEAT_MOSTLY)
     # what is at home is no reason to use something else
     at_home = {
         food.name
@@ -1051,6 +1061,8 @@ def swaps(
                 if new in inside or not (group := _group(manager, recipe, old, new)):
                     continue
                 points, why = wanted[new.name]
+                if keep_meat and points < HAS_TO_GO and _is_meat(old) and not _is_meat(new):
+                    continue  # lentils on offer are no reason to do without the mince
                 found.append(
                     Swap(
                         recipe,
@@ -1113,7 +1125,8 @@ VARIANT_INSTRUCTIONS = (
     'die schmeckt (andere Hauptzutat, andere Würzung oder andere Zubereitung). Ist ein "wunsch" '
     'angegeben, erfüllt die Variante ihn. Nutze dabei gern, was in "muss_weg", '
     '"offene_packungen", "angebote" oder "saison" steht, wenn es passt. Der Name unterscheidet '
-    'sich von allen in "gibt_es_schon" und sagt, was anders ist.'
+    'sich von allen in "gibt_es_schon" und sagt, was anders ist. Steht "fleisch" da, bleibt es '
+    "ein Gericht mit Fleisch."
 )
 
 
@@ -1123,6 +1136,7 @@ def variant_payload(
     """The data of a request for a variant: the recipe (name, servings, times, tags,
     ingredients, steps – never its notes) and the situation of the household."""
     from .ai_recipes import NAME_MAX, STEP_MAX, _clean, situation
+    from .planner import meat_text
 
     meals = [meal for meal in MEAL_LABELS if manager._fits_meal(recipe, meal)]
     names = [recipe["name"]]
@@ -1146,6 +1160,8 @@ def variant_payload(
     }
     if wish := _clean(wish, 200):
         payload["wunsch"] = wish
+    elif manager.meat_wish in (MEAT_OFTEN, MEAT_MOSTLY) and has_meat(recipe):
+        payload["fleisch"] = meat_text(manager, meals)
     return payload
 
 

@@ -304,6 +304,16 @@ auto_plan:
             - schnell
             - vegetarisch
             - reste
+    meat:
+      example: often
+      selector:
+        select:
+          translation_key: meat
+          options:
+            - any
+            - sometimes
+            - often
+            - mostly
 
 replan_meal:
   fields:
