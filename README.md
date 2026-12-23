@@ -25,7 +25,7 @@ Ein Essensplaner mit **176 Rezepten (auch Fertiggerichte, Beilagen, Desserts und
 | 🛒 **Einkaufsliste** | Wird aus dem Plan erzeugt: Zutaten werden **zusammengefasst** (500 g + 0,7 kg → 1,2 kg), auf Portionen skaliert, **nach Supermarkt-Abteilung sortiert**, Vorratszutaten (Salz, Pfeffer …) weggelassen. Abgehakte Einträge bleiben beim Neuerstellen abgehakt. **Preis je Artikel und Gesamtsumme**, Angebots-Hinweise („🏷️ Lidl 4,99 €“), **nach Laden** mit Zwischensumme oder nach Abteilung, **Ladenwahl je Artikel**, **Bild und Produkt je Artikel** (⭐ Lieblingsprodukt, sonst das günstigste passende), **Artikelsuche beim Tippen in allen Läden** (Bild, Laden, Preis, Packung, Angebot – günstigste zuerst), **Liste leeren**, Fortschrittsbalken, Teilen (Teilen-Menü des Geräts) bzw. Kopieren als Text, optional Kopie in eine andere To-do-Liste (z. B. Bring!). |
 | 🗣️ **Jarvis / Assist / LLM** | 28 Intents, die automatisch als **Tools für LLM-Agenten** (inkl. MCP-Server) erscheinen, plus deutsche Sätze für den eingebauten Sprachagenten. |
 | 🤖 **KI (optional)** | Über Home Assistant – eine **KI-Aufgabe** oder ein **Gesprächsagent** (Claude, ChatGPT, Gemini, Ollama lokal oder in der Cloud, dein eigener Agent): 🤖 KI-Menü für Anlässe, Getränke-Vorschläge, Wochenplan zur Saison, Kassenzettel-Fotos. Nur auf Knopfdruck, Antworten werden geprüft – ohne KI läuft alles nach Regeln. |
-| 📱 **App in der Seitenleiste** | Panel „Essensplaner“ mit Heute-Karte und Saison-Zeile, Wochenplan mit Anlässen, Rezepten, Einkaufsliste, „📦 Artikel“, Angeboten und Prospekten, „🏪 Läden & Preise“ und allen **Einstellungen (⚙️)**, passend zu Hell/Dunkel-Theme und Handy. |
+| 📱 **App in der Seitenleiste** | Panel „Essensplaner“ mit Heute-Karte und Saison-Zeile, Wochenplan mit Anlässen, Rezepten, Einkaufsliste, „📦 Artikel“, Angeboten und Prospekten, deinen Läden und allen **Einstellungen**, passend zu Hell/Dunkel-Theme und Handy. |
 | 🖼️ **Dashboard-Karte** | `custom:essensplaner-card` (Heute · Nächste Mahlzeit · Woche, mit Anlässen), ideal fürs Küchen- oder Esszimmer-Tablet. |
 | 🏠 **Entitäten & Blueprints** | Sensoren, Kalender, To-do-Liste und Buttons, dazu fertige Blueprints für Essens-Erinnerung und Wochen-Routine. |
 
@@ -47,7 +47,7 @@ Ein Essensplaner mit **176 Rezepten (auch Fertiggerichte, Beilagen, Desserts und
 1. HACS → ⋮ → **Benutzerdefinierte Repositories** → `https://github.com/tollzockt/HA-Essens-planer-`, Typ **Integration**.
 2. „Essensplaner“ installieren und Home Assistant neu starten.
 3. **Einstellungen → Geräte & Dienste → Integration hinzufügen → Essensplaner** (Beispielrezepte und Portionen wählen).
-4. Alles Weitere stellst du im Panel **Essensplaner** über das **⚙️-Zahnrad oben rechts** ein – siehe [Einstellungen](#️-einstellungen).
+4. Alles Weitere stellst du im Panel **Essensplaner** unter **„Profil“** ein – siehe [Einstellungen](#️-einstellungen).
 
 ### Manuell
 Ordner `custom_components/essensplaner` nach `/config/custom_components/essensplaner` kopieren, neu starten, Integration hinzufügen.
@@ -73,9 +73,25 @@ HACS installiert **GitHub-Releases**, nicht einfach den neuesten Stand des Repos
 - Kommst du von 1.2: Eigene Preise mit Laden landen zusätzlich in der Preisliste dieses Ladens; bis du Filialen anlegst, verhält sich alles wie in 1.2. **Achtung:** Mit der Sätze-Datei landet „Setz Milch auf die Einkaufsliste“ (und jede andere Formulierung von Home Assistants eingebauter Einkaufsliste) auf der Essensplaner-Liste statt auf der eingebauten Einkaufsliste bzw. einer damit synchronisierten Liste (z. B. Bring!), siehe [Eingebauter Sprachagent](#eingebauter-sprachagent-ohne-llm).
 - Zurück auf eine ältere Version geht nur mit einem Backup von vorher (die Daten werden beim Update umgestellt).
 
+## 🧭 Menüführung
+
+Seit 1.10.0 hat das Panel fünf Bereiche. Am Handy liegen sie unten in Daumennähe, am PC oben in einer Zeile:
+
+| Bereich | Darin |
+|---|---|
+| **Plan** | Wochenplan mit den Tagen zum Antippen, Budget, „✨ Planen“ und „🛒 Auf die Liste“ |
+| **Rezepte** | Rezeptbuch; Favoriten, Saison und „Auf Probe“ als Knöpfe, alles andere unter „Filter“ |
+| **Einkauf** | Liste · Vorrat · Kassenzettel |
+| **Angebote** | Angebote · Prospekte · Artikel · Läden |
+| **Profil** | Dein Geschmack und alle Einstellungen |
+
+Seltenes steckt oben rechts im Menü **⋮**. Du willst die Ansicht von 1.9 zurück? **Profil → Menüführung → Bisherig**; dort heißt der Weg zurück **⚙️ → Menüführung**. Das gilt nur für dieses Gerät.
+
+In dieser Anleitung steht oft noch **⚙️** – das ist in der neuen Menüführung **„Profil“**. Die Tabs „📦 Artikel“ und „🏪 Läden & Preise“ findest du unter **„Angebote“**, „🧾 Kassenzettel“ unter **„Einkauf“**.
+
 ## ⚙️ Einstellungen
 
-Alle Einstellungen findest du im Panel **Essensplaner** über das **⚙️-Zahnrad oben rechts** – am Handy als ganze Seite, am PC als großes Fenster. Jedes Feld hat eine kurze Erklärung, Fehler stehen direkt am Feld (die Bereiche links zeigen, wo noch etwas fehlt). Gespeichert werden nur geänderte Werte; danach lädt der Essensplaner neu (ein paar Sekunden) und das Panel verbindet sich von selbst wieder. Ändern dürfen nur **Administratoren** – für andere Benutzer ist das Zahnrad ausgegraut.
+Alle Einstellungen findest du im Panel **Essensplaner** unter **„Profil“** (in der bisherigen Menüführung: **⚙️** oben rechts) – am Handy als ganze Seite, am PC als großes Fenster. Jedes Feld hat eine kurze Erklärung, Fehler stehen direkt am Feld (die Bereiche links zeigen, wo noch etwas fehlt). Gespeichert werden nur geänderte Werte; danach lädt der Essensplaner neu (ein paar Sekunden) und das Panel verbindet sich von selbst wieder. Ändern dürfen nur **Administratoren** – für andere Benutzer ist das Zahnrad ausgegraut.
 
 | Einstellungen | Handy |
 |---|---|
