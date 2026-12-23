@@ -115,6 +115,9 @@
        *   &pref.<key>=<value>   a remembered choice of the panel (localStorage essensplaner-<key>)
        *   &now=real             the real clock instead of the day of the dump
        *   &stockask=0           "Vor dem Einräumen auswählen" off (bought things are in the stock)
+       *   &rests=1              1.9: "Gestern gekocht?", a dish on trial, portions in the stock
+       *   &ready=1              1.11: ready food in the stock and the recipe book, new recipes to
+       *                         look at and corrected ones ("Neue Rezepte prüfen")
        *   &data=<file>          another dump
        * window.harness: {dump, hass, panel, calls, services, unmocked, toasts, fire(change)} */
       const params = new URLSearchParams(location.search);
@@ -370,6 +373,7 @@
           state: rows.reduce((worst, r) => (STATES.indexOf(r.state) > STATES.indexOf(worst) ? r.state : worst), "ok"),
           lots,
           product: rows.find((r) => r.product)?.product || null,
+          ready: rows.find((r) => r.ready)?.ready || null,
           product_id: rows.find((r) => r.product_id)?.product_id || null,
           note: rows.find((r) => r.note)?.note || "",
           category: first.category || null,
@@ -491,6 +495,39 @@
       // ?rests=1 (1.9): "Gestern gekocht?", a dish on trial, cooked portions, spoiled food
       if (params.get("rests") === "1") Object.assign(live(), clone(dump.ws["essensplaner/data@rests"][0].result));
 
+      // ?ready=1 (1.11): a frozen pizza, a yoghurt … in the stock and as recipes, recipes that wait
+      if (params.get("ready") === "1" && dump.ws["essensplaner/data@ready"]) Object.assign(live(), clone(dump.ws["essensplaner/data@ready"][0].result));
+      const waiting = (id) => (live().review?.items || []).find((c) => c.id === id);
+      /** A waiting recipe (its card and what was recorded of it) as a recipe of the book. */
+      const releasedRecipe = (card, changes = {}) => {
+        const known = (dump.services.get_recipe || []).find((e) => e.params.recipe === card.id)?.result?.recipe || {};
+        return { ...clone(known), id: card.id, name: card.name, image: card.image, tags: card.tags || [], kind: card.kind, servings: card.servings, total_time: card.total_time, source_url: card.source_url, created: new Date().toISOString(), cooked_count: 0, rating: 0, favorite: false, ...changes, ...(changes.kind ? { kind_source: "user" } : {}) };
+      };
+      const addToBook = (recipe, cost) => {
+        const d = live();
+        if (d.recipes.some((r) => foldName(r.name) === foldName(recipe.name))) throw { code: "recipe_exists", message: `Das Rezept „${recipe.name}“ gibt es schon.` };
+        d.recipes = [...d.recipes, recipe].sort((a, b) => foldName(a.name).localeCompare(foldName(b.name)));
+        if (cost) d.recipe_costs[recipe.id] = Math.round((cost.total / (recipe.servings || 1)) * 100) / 100;
+        harness.fire("recipes");
+        return recipe;
+      };
+      /** {cost} of a recipe made from an article here (like economy.recipe_cost()). */
+      const articleCost = (recipe) => {
+        const line = recipe.ingredients?.[0];
+        const p = (dump.ws["essensplaner/product_detail"] || []).find((e) => line?.product_id && e.result?.product?.id === line.product_id)?.result.product;
+        if (!p?.price) return {};
+        const product = { id: p.id, title: p.title, store: p.store, retailer: p.retailer, price: p.price, state: "price", seen: p.regular_seen };
+        return { cost: { total: p.price, per_serving: Math.round((p.price / (recipe.servings || 1)) * 100) / 100, savings: 0, on_offer: [], unknown: [], rough: false, estimate: true, items: [{ name: line.name, cost: p.price, source: "price", product }] } };
+      };
+      /** Every place that says what an article is as food follows a change ("ready"). */
+      const setReady = (productId, change) => {
+        for (const entry of dump.ws["essensplaner/product_detail"] || []) {
+          const p = entry.result?.product;
+          if (p?.id === productId) Object.assign(p, change(p));
+        }
+        for (const row of [...live().inventory.items, ...(live().inventory.groups || [])]) if (row.product_id === productId) Object.assign(row, change(row));
+      };
+
       /* services changed in memory where that is cheap; others only answer what was recorded.
        * A handler returns the response (or undefined: the recorded one / an empty one). */
       const SERVICE_HANDLERS = {
@@ -498,6 +535,30 @@
           const entry = live().plan[data.date]?.[data.meal];
           if (entry) entry.cooked = true;
           harness.fire("cooked");
+        },
+        plan_meal(data) {
+          // a dish takes the slot, a dessert or a side joins the dish there (1.5.1)
+          const d = live();
+          const recipe = d.recipes.find((r) => r.id === data.recipe || r.name === data.recipe);
+          const day = (d.plan[data.date] ||= {});
+          const there = day[data.meal];
+          if (recipe && there && there.recipe_id !== recipe.id && ["dessert", "drink", "side", "component"].includes(recipe.kind)) {
+            there.extras = [...(there.extras || []), { recipe_id: recipe.id, title: recipe.name }];
+            harness.fire("plan");
+            return { entry: { ...clone(there), date: data.date, meal: data.meal, added_as_extra: true } };
+          }
+          day[data.meal] = { recipe_id: recipe?.id || null, title: recipe?.name || data.title || data.recipe, servings: data.servings || d.default_servings, note: data.note || "", cooked: false, added: new Date().toISOString(), ...(data.extras ? { extras: data.extras } : {}) };
+          harness.fire("plan");
+          return { entry: { ...clone(day[data.meal]), date: data.date, meal: data.meal } };
+        },
+        import_recipe() {
+          // the recorded import (1.11): from the internet, it waits until somebody looked
+          const entry = dump.services.import_recipe?.[0];
+          const card = entry && dump.ws["essensplaner/data@ready"]?.[0].result.review.items.find((c) => c.id === entry.result.recipe.id);
+          if (!card || !live().review) return undefined;
+          if (!waiting(card.id)) live().review.items.unshift(clone(card));
+          harness.fire("recipes");
+          return entry.result;
         },
         remove_meal(data) {
           const day = live().plan[data.date];
@@ -563,6 +624,18 @@
           return { removed: 0 };
         },
         update_recipe(data) {
+          const card = waiting(data.recipe);
+          if (card) {
+            // 1.11: a waiting one keeps waiting
+            const known = (dump.services.get_recipe || []).find((e) => e.params.recipe === card.id)?.result?.recipe;
+            for (const target of [card, known || {}]) {
+              for (const key of ["name", "servings", "kind", "image", "total_time", "source_url", "notes"]) if (data[key] !== undefined && data[key] !== "auto") target[key] = data[key];
+              if (data.ingredients !== undefined) target.ingredient_lines = String(data.ingredients).split("\n").filter(Boolean);
+            }
+            harness.fire("recipes");
+            return { recipe: { ...clone(known || {}), ...clone(card) } };
+          }
+          if (live().review) live().review.fixed = live().review.fixed.filter((c) => c.id !== data.recipe);
           const recipe = live().recipes.find((r) => r.id === data.recipe || r.name === data.recipe);
           if (recipe) Object.assign(recipe, Object.fromEntries(Object.entries(data).filter(([k]) => k !== "recipe")));
           harness.fire("recipes");
@@ -572,10 +645,10 @@
           // recorded for the planned recipes; others are built from the recipe list
           const known = (dump.services.get_recipe || []).some((e) => e.params.recipe === data.recipe);
           if (known) return undefined;
-          const recipe = live().recipes.find((r) => r.id === data.recipe || r.name === data.recipe);
+          const recipe = waiting(data.recipe) || live().recipes.find((r) => r.id === data.recipe || r.name === data.recipe);
           if (!recipe) return undefined;
           const lines = recipe.ingredient_lines || (recipe.ingredients || []).map((i) => (typeof i === "string" ? i : [i.amount, i.unit, i.name].filter((x) => x != null && x !== "").join(" ")));
-          return { recipe: { ...clone(recipe), servings: data.servings || recipe.servings, ingredient_lines: lines } };
+          return { recipe: { ...clone(recipe), servings: data.servings || recipe.servings, ingredient_lines: lines, ...articleCost(recipe) } };
         },
       };
       const TODO_HANDLERS = {
@@ -692,6 +765,64 @@
           if (favorite) likes[recipe_id].unshift(text);
           if (!likes[recipe_id].length) delete likes[recipe_id];
           return { recipe_id, favorite, favorite_recipes: d.me.favorite_recipes };
+        },
+        /* 1.11 – new recipes to look at (review.py), ready food */
+        "essensplaner/review"({ ids = [], action, changes = {} }) {
+          const review = live().review;
+          const list = action === "ok" ? "fixed" : "items";
+          // like review_action(): what does not work is skipped as long as something else did
+          const recipes = [];
+          const done = [];
+          const skipped = [];
+          let failed = null;
+          for (const id of [...new Set(ids)]) {
+            const card = review[list].find((c) => c.id === id);
+            try {
+              if (!card) throw { code: "recipe_not_found", message: "Dieses Rezept gibt es nicht (mehr)." };
+              if (action === "release") {
+                recipes.push(addToBook(releasedRecipe(card, changes), card.cost));
+                if (card.product_id) setReady(card.product_id, (p) => ({ ready: p.ready && { ...p.ready, recipe_id: id } }));
+              }
+              done.push(id);
+            } catch (err) {
+              failed ||= err;
+              skipped.push({ id, name: card?.name || "", reason: err.message });
+            }
+          }
+          if (!done.length && failed) throw failed;
+          review[list] = review[list].filter((c) => !done.includes(c.id));
+          harness.fire("recipes");
+          return { done, left: review.items.length + review.fixed.length, recipes, skipped };
+        },
+        "essensplaner/review_settings"(msg) {
+          for (const key of ["products", "imports"]) if (key in msg) live().review[key] = msg[key];
+          return { products: live().review.products, imports: live().review.imports };
+        },
+        "essensplaner/product_to_recipe"({ product_id, item_id, name, servings, kind }) {
+          const row = item_id && live().inventory.items.find((i) => i.id === item_id);
+          const pid = product_id || row?.product_id;
+          const product = (dump.ws["essensplaner/product_detail"] || []).find((e) => e.result?.product?.id === pid)?.result.product || row || {};
+          const old = live().recipes.find((r) => r.id === product.ready?.recipe_id);
+          const values = { ...(name ? { name } : {}), ...(servings ? { servings } : {}), ...(kind ? { kind, kind_source: "user" } : {}) };
+          if (old) return { recipe: Object.assign(old, values), created: false };
+          const title = product.title || product.name;
+          const lines = [`${product.pack || product.amount_text || "1"} ${title}`];
+          const recipe = addToBook({ id: uid(), name: title, servings: product.ready?.servings || 1, kind: product.ready?.kind || "meal", tags: ["Fertiggericht"], ingredients: [{ name: title, amount: product.pack_amount || 1, unit: product.pack_unit || "", note: "", product_id: pid }], ingredient_lines: lines, steps: ["Nach Packungsanleitung zubereiten."], image: product.image || "", created: new Date().toISOString(), cooked_count: 0, ...values }, product.price ? { total: product.price } : null);
+          setReady(pid, (p) => ({ ready: { kind: recipe.kind, servings: recipe.servings, recipe_id: recipe.id } }));
+          stockChanged();
+          return { recipe, created: true };
+        },
+        "essensplaner/product_classify"({ product_id, category, kind, eat }) {
+          let found = null;
+          setReady(product_id, (p) => {
+            found = p;
+            const out = p.title ? { checked: "user", checked_at: live().today, ...(category ? { category } : {}), ...(kind ? { kind } : {}) } : {};
+            if (eat === undefined) return out;
+            const rules = p.rules_ready ?? (p.eat ? null : p.ready) ?? null; // what the rules made of it
+            const id = p.ready?.recipe_id || null;
+            return { ...out, rules_ready: rules, eat, ready: !eat ? rules : eat.kind === "none" ? null : { kind: eat.kind, servings: eat.servings || 1, recipe_id: id } };
+          });
+          return { product: found };
         },
         /* 1.8 – the stock as groups (see stockChanged); answers like inventory.py's */
         "essensplaner/inventory": () => live().inventory,

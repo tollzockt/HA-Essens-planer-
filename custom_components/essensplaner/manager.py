@@ -64,6 +64,7 @@ from .ingredients import (
     guess_category,
     ingredient_key,
     is_pantry_item,
+    item_line,
     normalize_ingredient,
     normalize_spoken_quantity,
     parse_ingredient,
@@ -122,6 +123,15 @@ from .quantity import (
     quantity,
     text as quantity_text,
     user_count,
+)
+from .review import (
+    FIXED_VERSION,
+    ORIGIN_SERVICE,
+    REASON_SERVICE,
+    ReviewMixin,
+    is_article_recipe,
+    is_edit,
+    keep_links,
 )
 from .stores import REMATCH_CHANGES, StoresMixin
 from .trials import TrialsMixin, load as load_trials
@@ -478,6 +488,14 @@ def _not_bought(item: dict[str, Any]) -> dict[str, Any]:
     return {**{k: v for k, v in item.items() if k not in gone}, "status": "needs_action"}
 
 
+def _picked(item: dict[str, Any]) -> bool:
+    """Did somebody pick the product of a shopping item ("Produkt wechseln")? Lists before
+    1.11 tell it by the price that came with the product."""
+    chosen = item.get("chosen") if isinstance(item.get("chosen"), dict) else {}
+    pid = item.get("product_id")
+    return bool(pid) and (bool(item.get("product_picked")) or chosen.get("product_id") == pid)
+
+
 def _listed_before(item: dict[str, Any], start: date) -> bool:
     """Is a shopping item of a list that began before this day (1.9.0, "span")?"""
     return str((item.get("span") or [""])[0]) < start.isoformat()
@@ -511,7 +529,7 @@ def _to_int(value: Any, minimum: int | None = None) -> int | None:
     return number
 
 
-class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin):
+class EssensplanerManager(ReviewMixin, TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin):
     """Holds recipes, the meal plan, the shopping list, prices and offers."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -538,7 +556,9 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         self._cost_cache: dict[tuple, dict[str, Any]] = {}
         self._offer_name_cache: dict[tuple[str, str | None], list[dict[str, Any]]] = {}
         self._offer_day_cache: dict[Any, Any] = {}
-        self._till_cache: dict[tuple[date, date], float] = {}
+        self._till_cache: dict[tuple[date, date, int], float] = {}
+        self._till_unpriced: dict[tuple[date, date, int], int] = {}
+        self._home_cache: tuple[Any, Any, frozenset[tuple[str, str]]] | None = None
         # 1.9.0: what was bought per calendar week (economy._note_spent()), stored in the
         # main file
         self.week_spent: dict[str, dict[str, dict[str, Any]]] = {}
@@ -582,6 +602,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         self.last_add_merged = False
         self._init_store_data()
         self._init_article_data()
+        self._init_review_data()  # recipes that wait for approval (1.11.0, review.py)
 
     # ------------------------------------------------------------------
     # Options
@@ -725,6 +746,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             data = {"recipes": {}, "plan": {}, "shopping": [], "starter_names": []}
         self.recipes = data.get("recipes", {})
         self.trial_recipes = load_trials(data.get("trial_recipes"), self.recipes, self.today())
+        self._load_review_data(data)
         from .people import async_setup_people, load_people
 
         self.people = load_people(data.get("people"))
@@ -769,6 +791,9 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         await self.receipts.async_load()
         # after the catalog and the receipts (seeding reads them, see products.async_seed)
         await self.products.async_load()
+        # recipes made from an article before 1.11.0: their link and portions (before the
+        # products nobody needs go)
+        self.repair_article_recipes()
         self.default_prices = await self.hass.async_add_executor_job(load_default_prices)
         migrated = self._migrate_v2()
         expired = self.cleanup_offers()
@@ -790,6 +815,8 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         prune_products(self)
         # what was ticked off before 1.9.0
         self._note_spent(updated=not isinstance(data.get("week_spent"), dict))
+        # ready food in stock, bought or ⭐ that is no recipe yet (1.11.0)
+        self.refresh_proposals(notify=False)
 
     async def async_save_now(self) -> None:
         """Write data to disk immediately."""
@@ -831,6 +858,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             "stock_rules": self.stock_rules,
             "shopping_stock": self.shopping_stock,
             "week_spent": self.week_spent,
+            **self._review_data(),
             **self._store_data(),
         }
 
@@ -856,10 +884,13 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         if self.unloaded:
             return  # a refresh finished after a reload: never overwrite the new data
         self._till_cache = {}  # what a week costs at the till (1.9.0)
+        self._till_unpriced = {}
+        self._home_cache = None  # the meals the stock covers (1.11)
         if change in ("shopping", "inventory"):
             self._note_spent()
         if change.startswith("recipe"):
             self._recipes_using_cache = {}  # which recipes use an offer
+            self._article_index = None  # which recipe an article has (review.py)
         if change in ("plan", "cooked", "recipe_updated", "recipe_deleted"):
             self._fix_leftovers()  # leftovers whose cooking meal changed (1.5.1)
         if change in ("plan", "inventory", "cooked"):
@@ -944,6 +975,8 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
                 items = [i for i in raw if i not in (None, "")]
             else:
                 items = [raw]
+            # lines typed again keep the article they are bought as (1.11.0)
+            items = keep_links(items, recipe.get("ingredients") or [], self.products)
             recipe["ingredients"] = [normalize_ingredient(i) for i in items]
         if "steps" in data and data["steps"] is not None:
             recipe["steps"] = _split_lines(data["steps"])
@@ -1005,20 +1038,34 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             count += 1
         return count
 
-    def add_recipe(self, data: dict[str, Any], allow_duplicate: bool = False) -> dict[str, Any]:
-        """Add a recipe."""
+    def add_recipe(
+        self, data: dict[str, Any], allow_duplicate: bool = False, review: bool = False
+    ) -> dict[str, Any]:
+        """Add a recipe (review True, 1.11.0: it waits for approval, see review.py; one of
+        this name that an action added before is replaced, an import is not)."""
         name = str(data.get("name") or "").strip()
         if not name:
             raise _error("name_required")
         if not allow_duplicate and (existing := self.get_recipe_by_name(name)):
             raise _error("recipe_exists", name=existing["name"])
+        if review:
+            if (waiting := self.waiting_like(data)) is not None:
+                return self.update_waiting(waiting["id"], data, anew=True)
+            return self.add_waiting(data, ORIGIN_SERVICE, reason=REASON_SERVICE)
         recipe = self._build_recipe(data)
+        if is_article_recipe(recipe):
+            recipe["fixed_v"] = FIXED_VERSION  # as the user made it: nothing to repair
+            self.forget_rejected(recipe)
         self.recipes[recipe["id"]] = recipe
         self._changed("recipe_added")
         return recipe
 
-    def upsert_imported_recipe(self, data: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-        """Add or update an imported recipe (matched by source URL)."""
+    def upsert_imported_recipe(
+        self, data: dict[str, Any], review: bool | None = None
+    ) -> tuple[dict[str, Any], bool]:
+        """Add or update an imported recipe (matched by source URL). A new one waits for
+        approval (1.11.0; it has "review" then) – review False: not, None: the setting. One
+        of this link that waited is released then."""
         url = data.get("source_url")
         for recipe in self.recipes.values():
             if url and recipe.get("source_url") == url:
@@ -1029,17 +1076,35 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         name = data.get("name") or ""
         if self.get_recipe_by_name(name):
             data = {**data, "name": f"{name} (Import)"}
+        if self.review_imports if review is None else review:
+            return self.import_waiting(data)
+        for rid, waiting in self.review_recipes.items():
+            if url and waiting.get("source_url") == url:
+                self.update_waiting(rid, data, notify=False)
+                return self.release_recipe(rid), True
         recipe = self._build_recipe(data)
         self.recipes[recipe["id"]] = recipe
         self._changed("recipe_added")
         return recipe, True
 
     def update_recipe(self, recipe_id: str, data: dict[str, Any]) -> dict[str, Any]:
-        """Update an existing recipe."""
+        """Update an existing recipe; one that waits for approval (1.11.0) keeps waiting."""
+        if recipe_id in self.review_recipes:
+            updated = self._build_recipe(data, self.review_recipes[recipe_id])
+            if is_edit(data):  # the user looked at it: what to look at is done
+                updated["review"] = {**updated["review"], "hints": [], "edited": True}
+            self.review_recipes[recipe_id] = updated
+            self._changed("review")
+            return updated
         recipe = self.recipes.get(recipe_id)
         if recipe is None:
             raise _error("recipe_not_found", name=recipe_id)
         updated = self._build_recipe(data, recipe)
+        if is_edit(data):
+            updated.pop("fixed", None)  # the user looked at it (review.py)
+        if is_article_recipe(updated):
+            updated["fixed_v"] = FIXED_VERSION
+        self.articles_dropped(recipe, updated)  # an article it lost is not proposed again
         self.recipes[recipe_id] = updated
         # keep plan titles in sync
         for meals in self.plan.values():
@@ -1050,10 +1115,14 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         return updated
 
     def delete_recipe(self, recipe_id: str) -> dict[str, Any]:
-        """Delete a recipe. Planned meals keep their title."""
+        """Delete a recipe. Planned meals keep their title. One that waits for approval
+        (1.11.0) is rejected."""
+        if recipe_id in self.review_recipes:
+            return self.reject_recipe(recipe_id)
         recipe = self.recipes.pop(recipe_id, None)
         if recipe is None:
             raise _error("recipe_not_found", name=recipe_id)
+        self.articles_dropped(recipe)  # its article is not proposed again
         for meals in self.plan.values():
             for entry in meals.values():
                 if entry.get("recipe_id") == recipe_id:
@@ -1120,9 +1189,16 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         return best[1]
 
     def resolve_recipe(
-        self, recipe_id: str | None = None, name: str | None = None, trials: bool = True
+        self,
+        recipe_id: str | None = None,
+        name: str | None = None,
+        trials: bool = True,
+        waiting: bool = False,
     ) -> dict[str, Any]:
-        """Return a recipe by id or name or raise (trials False: only of the book)."""
+        """Return a recipe by id or name or raise (trials False: only of the book; waiting
+        True, 1.11.0: also one that waits for approval, only by its id)."""
+        if waiting and (found := self.review_recipes.get(recipe_id or name or "")):
+            return found
         known = self.recipe(recipe_id) if trials else self.recipes.get(recipe_id or "")
         if known is not None:
             return known
@@ -2828,6 +2904,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         separate: list[dict[str, Any]] = []
         shares: dict[str, dict[str, dict[str, float]]] = {}
         first_day: dict[str, set[date]] = {}  # 1.9.0: when an item is cooked
+        festive: list[list[tuple[dict[str, Any], str]]] = []
         if include_occasions:
             end = start + timedelta(days=max(1, days) - 1)
             for occasion in occasions_between(self, start, end):
@@ -2837,18 +2914,32 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
                     continue
                 found, without, dishes = occasion_entries(self, occasion)
                 absorbed.append(occasion)
-                entries.extend(found)
+                festive.append(found)
                 free_text.extend(without)
                 meal_count += dishes
-                for share in aggregate(found, self.pantry):
-                    shares.setdefault(share["key"], {})[occasion["id"]] = dict(share["amounts"])
-                    first_day.setdefault(share["key"], set()).add(occasion_date(occasion))
+                entries.extend(found)
+
+        # 1.11: two articles of one name are two items – in every part of the calculation
+        groups = [entries, *by_day.values(), *done.values(), *festive]
+        entries, *groups = inventory.with_lines(self, *groups)
+        by_day = dict(zip(by_day, groups, strict=False))
+        done = dict(zip(done, groups[len(by_day) :], strict=False))
+        festive = groups[len(by_day) + len(done) :]
+        for occasion, found in zip(absorbed, festive, strict=True):
+            for share in aggregate(found, self.pantry):
+                line = item_line(share)
+                shares.setdefault(line, {})[occasion["id"]] = dict(share["amounts"])
+                first_day.setdefault(line, set()).add(occasion_date(occasion))
 
         aggregated = aggregate(entries, self.pantry)
         weekly = [
             i for i in self.shopping if i.get("source") == "plan" and not i.get("occasion_id")
         ]
-        previous = {i.get("key"): i for i in weekly}
+        cooked = [pair for found in done.values() for pair in found]
+        previous = self._last_items(
+            weekly, aggregate([*entries, *cooked], self.pantry) if cooked else aggregated
+        )
+        line_of = {id(old): line for line, old in previous.items()}
         self._reopen_missing(previous, by_day, start)
         coming = aggregated
 
@@ -2867,7 +2958,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             while True:
                 ticked = [old for old in previous.values() if old.get("status") == "completed"]
                 result = self._subtract_stock(aggregated, start, previous, shares, needs)
-                if not done or all(previous.get(old.get("key")) is old for old in ticked):
+                if not done or all(any(old is now for now in previous.values()) for old in ticked):
                     return result
                 aggregated, needs = with_cooked()
 
@@ -2881,11 +2972,11 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         if self.inventory or waiting:
             kept, in_stock = without_stock()
             while waiting:
-                still = {i["key"]: i["summary"] for i in kept}
+                still = {item_line(i): i["summary"] for i in kept}
                 stay = [
                     old
                     for old in waiting
-                    if still.get(old.get("key")) == old.get("summary")
+                    if still.get(line_of[id(old)]) == old.get("summary")
                     and not (start > self.today() and _listed_before(old, start))
                 ]
                 if len(stay) == len(waiting):
@@ -2907,12 +2998,12 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             # 1.9.0: each item is bought on the shopping day before its first cooking day
             for day, found in needs:
                 for need in found:
-                    first_day.setdefault(need["key"], set()).add(day)
+                    first_day.setdefault(item_line(need), set()).add(day)
             for item in aggregated:
                 # what the stock covers is not bought for the first meal of it
-                item["cook_day"] = (
-                    item.get("short_from") or min(first_day.get(item["key"]) or {start}).isoformat()
-                )
+                first = min(first_day.get(item_line(item)) or {start})
+                item["cook_day"] = item.get("short_from") or first.isoformat()
+        self._keep_picks(aggregated, previous)
         self.price_shopping_items(aggregated, start)
         if replace:
             absorbed_ids = {o["id"] for o in absorbed}
@@ -3014,8 +3105,8 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         them and the coming meals ("500 g Hackfleisch" for Monday and Saturday) stays as it
         is: it was bought. by_day gets the share of the cooked meals of such an item."""
         cooked = [pair for found in done.values() for pair in found]
-        full = {i["key"]: i for i in aggregate([*entries, *cooked], self.pantry)}
-        own = {i["key"]: i for i in aggregated}
+        full = {item_line(i): i for i in aggregate([*entries, *cooked], self.pantry)}
+        own = {item_line(i): i for i in aggregated}
         stay: set[str] = set()
         for key, old in previous.items():
             if (
@@ -3029,13 +3120,75 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             return aggregated
         for day, found in done.items():
             share = [
-                pair for pair in found if ingredient_key(str(pair[0].get("name") or "")) in stay
+                pair
+                for pair in found
+                if (pair[0].get("line") or ingredient_key(str(pair[0].get("name") or ""))) in stay
             ]
             if share:
                 by_day.setdefault(day, []).extend(share)
         own.update((key, full[key]) for key in stay)
         order = {key: position for position, key in enumerate(full)}
-        return sorted(own.values(), key=lambda i: order.get(i["key"], len(order)))
+        return sorted(own.values(), key=lambda i: order.get(item_line(i), len(order)))
+
+    def _last_items(
+        self, old_items: list[dict[str, Any]], needed: list[dict[str, Any]]
+    ) -> dict[Any, dict[str, Any]]:
+        """The items of the last list by what they are on the new one (item_line(), 1.11):
+        an item is the one of the same name – of two articles with the same name that of its
+        article, and never the ready dish of another brand (that one is still to be bought).
+        Every item of the last list is in it; needed: the aggregated items with what was
+        cooked already."""
+        previous: dict[Any, dict[str, Any]] = {}
+        # (the last one of a name, like when there were two lists for these days)
+        rest = {i.get("key"): i for i in old_items}
+        by_key: dict[Any, list[dict[str, Any]]] = {}
+        for old in old_items:
+            by_key.setdefault(old.get("key"), []).append(old)
+        wanted: dict[str, list[tuple[dict[str, Any], frozenset[str]]]] = {}
+        for item in needed:
+            if item["key"] in rest:
+                article = inventory.article_ids(self, item.get("product_id"))
+                wanted.setdefault(item["key"], []).append((item, article))
+        for key, items in wanted.items():
+            olds = list(reversed(by_key[key]))
+            for exact in (True, False):
+                for item, article in items:
+                    if item_line(item) in previous:
+                        continue
+                    for old in olds:
+                        # (a list before 1.11 does not tell the recipe's article)
+                        own = old.get("article") or (not _picked(old) and old.get("product_id"))
+                        if exact and (own or None) not in (article or {None}):
+                            continue
+                        if exact or not inventory.other_dish(self, own, article):
+                            previous[item_line(item)] = old
+                            olds.remove(old)
+                            break
+        placed = {id(old) for old in previous.values()}
+        for old in old_items:
+            if id(old) not in placed:
+                line = old.get("key")
+                previous[old.get("uid") if line in previous or line in wanted else line] = old
+        return previous
+
+    def _keep_picks(
+        self, aggregated: list[dict[str, Any]], previous: dict[Any, dict[str, Any]]
+    ) -> None:
+        """ "Produkt wechseln" on the last list stays (1.11): the item is bought as the picked
+        product, not as the recipe's article (kept as "article") – unless the product is
+        gone: then its store goes, too."""
+        for item in aggregated:
+            if item.get("product_id"):
+                item["article"] = item["product_id"]
+            line = item_line(item)
+            old = previous.get(line)
+            if old is None or not _picked(old):
+                continue
+            if self.linked_article(old["product_id"]) is not None:
+                item["product_id"], item["picked"] = old["product_id"], True
+            else:
+                gone = ("product_id", "product_picked", "chosen", "store_override")
+                previous[line] = {k: v for k, v in old.items() if k not in gone}
 
     def _reopen_missing(
         self,
@@ -3055,7 +3208,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             return
         for day, found in sorted(by_day.items()):
             for need in aggregate(found, self.pantry):
-                needs.setdefault(need["key"], []).append((day, need))
+                needs.setdefault(item_line(need), []).append((day, need))
         for key, stocked in held.items():
             # bought with a list for these days, or for the meals before them, too?
             first = start if _listed_before(previous[key], start) else None
@@ -3082,7 +3235,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             kept, in_stock = inventory.subtract(
                 self, aggregated, start, list(held.values()), set(shares), by_day
             )
-            still = {i["key"]: i["summary"] for i in kept}
+            still = {item_line(i): i["summary"] for i in kept}
             changed = [key for key in held if still.get(key) != previous[key]["summary"]]
             if not changed:
                 return kept, in_stock
@@ -3108,7 +3261,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         Returns (items, total price)."""
         new_items: list[dict[str, Any]] = []
         for item in aggregated:
-            old = previous.get(item["key"])
+            old = previous.get(item_line(item))
             status = (
                 "completed"
                 if old
@@ -3147,21 +3300,26 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             product_id = item.get("product_id") or (old or {}).get("product_id")
             if product_id:
                 shopping_item["product_id"] = product_id
+            if item.get("article"):
+                shopping_item["article"] = item["article"]  # what the recipe says (1.11)
+            if item.get("picked"):
+                shopping_item["product_picked"] = True
             if item.get("cook_day"):
                 shopping_item["cook_day"] = item["cook_day"]  # its shopping day (1.9.0)
             if extra:
                 shopping_item.update(extra)
-            if shares and (share := shares.get(item["key"])):
+            if shares and (share := shares.get(item_line(item))):
                 shopping_item["occasion_amounts"] = share
             new_items.append(shopping_item)
         if not self.assign_stores(new_items, day):
             # no store split: the products of the main store (or of the priced offer)
             self.attach_products(new_items, day)
-        for shopping_item in new_items:
-            self._keep_count(shopping_item, previous.get(shopping_item["key"]))
-            if shopping_item.get("spent"):  # paid already: today's price changes nothing
+        for item, shopping_item in zip(aggregated, new_items, strict=True):
+            old = previous.get(item_line(item))
+            self._keep_count(shopping_item, old)
+            if old and shopping_item.get("spent"):  # paid already: today's price changes nothing
                 for field in ("price", "packs", "offer"):
-                    shopping_item[field] = previous[shopping_item["key"]].get(field)
+                    shopping_item[field] = old.get(field)
         total_price = round(sum(i["price"] for i in new_items if i.get("price") is not None), 2)
         for shopping_item in new_items:
             self.update_shopping_description(shopping_item)
@@ -3261,7 +3419,8 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         own_pack = bool(pack and pack[0])
         if not pack or not pack[0]:
             pack = None
-            for entry in self.best_price(name, self.item_cook_day(item, day)):
+            cooking, article = self.item_cook_day(item, day), item.get("product_id")
+            for entry in self.best_price(name, cooking, product_id=article):
                 if entry is None or (cost := package_cost(amounts, key, entry, category)) is None:
                     continue
                 pack, spice = to_pricing_base(entry.amount, entry.unit), entry.spice
@@ -3294,6 +3453,8 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         the ones it was bought for."""
         planned = {fold(str(r)) for r in item.get("recipes") or []}
         result: list[dict[str, Any]] = []
+        name = str(item.get("name") or "")
+        product = str((item.get("product") or {}).get("title") or "")
         hits = self.find_by_ingredients([str(item.get("name") or "")], count=40)
         # favourites first, then as found (most of the recipe is the item); no ready meals
         hits.sort(key=lambda h: not h.get("favorite"))
@@ -3305,6 +3466,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
                 or fold(recipe["name"]) in planned
                 or READY_MEAL_TAG in self.recipe_tags_folded(recipe)
                 or self.is_excluded(recipe)
+                or not inventory.can_use(recipe, name, product)
             ):
                 continue
             result.append({"id": recipe["id"], "name": recipe["name"]})
@@ -3319,19 +3481,21 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         occasion = require_occasion(self, occasion_id)
         day = occasion_date(occasion)
         entries, without, dishes = occasion_entries(self, occasion)
-        aggregated = aggregate(entries, self.pantry)
+        aggregated = aggregate(inventory.with_lines(self, entries)[0], self.pantry)
         if self.shopping_days:
             for item in aggregated:
                 item["cook_day"] = day.isoformat()
-        self.price_shopping_items(aggregated, day)
         own = [i for i in self.shopping if i.get("occasion_id") == occasion["id"]]
-        previous = {i.get("key"): i for i in own}
+        previous = self._last_items(own, aggregated)
+        line_of = {id(old): line for line, old in previous.items()}
+        self._keep_picks(aggregated, previous)
+        self.price_shopping_items(aggregated, day)
         if replace:
             # 1.8.0 ask mode: what was bought and waits for the review goes into the stock
             # before its item goes
-            still = {i["key"]: i["summary"] for i in aggregated}
+            still = {item_line(i): i["summary"] for i in aggregated}
             for old in inventory.waiting(self, own):
-                if still.get(old.get("key")) != old.get("summary"):
+                if still.get(line_of[id(old)]) != old.get("summary"):
                     inventory.stock_now(self, old)
             self.shopping = [i for i in self.shopping if i.get("occasion_id") != occasion["id"]]
             changed = self._take_out_occasion(occasion)  # it was part of the week's list
@@ -3477,8 +3641,13 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             self._product_key(item, product)
         self.last_add_merged = False
         if self.shopping_stock:
-            # "trotzdem kaufen": it is on the list now, not in the in-stock line (1.5.1)
-            self.shopping_stock = [i for i in self.shopping_stock if i.get("key") != item["key"]]
+            # "trotzdem kaufen": it is on the list now, not in the in-stock line (1.5.1); of
+            # two articles with the same name (1.11) the one that is meant
+            rows = [i for i in self.shopping_stock if i.get("key") == item["key"]]
+            if len(rows) > 1:
+                own = [i for i in rows if product and i.get("product_id") == product["id"]]
+                rows = (own or [i for i in rows if i.get("summary") == item["summary"]] or rows)[:1]
+            self.shopping_stock = [i for i in self.shopping_stock if all(i is not r for r in rows)]
         if status != "completed" and not description and price is None and not pack:
             # 1.5.1: the same article again is one more of it, not a second row
             target = self._same_article(item, product, offer_id, branch if store else None)
@@ -3700,9 +3869,10 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         """The price picked with a product (chosen): its running offer (a copy, so the store
         choice ends with the offer like a picked offer) or its regular price; None without a
         price per pack."""
-        from .products import product_entry, product_title
+        from .products import offer_here, product_entry, product_title
 
-        entry = product_entry(product, self.today(), branch_id)
+        here = offer_here(self, product, branch_id)
+        entry = product_entry(product, self.today(), None, here)
         if entry is None:
             return None
         chosen: dict[str, Any] = {
@@ -3772,7 +3942,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
         record_pick(self, item["key"], product["id"], PICK_PICKED)
         if store:
             # the user's store: the product there (a branded product's twin at another
-            # chain; else that chain's product is chosen by the list)
+            # chain; else the item keeps the price of its product, 1.11)
             if retailer and retailer != product["retailer"]:
                 db = _store_of(self)
                 twin = _at_retailer(db, product["id"], retailer) if db is not None else None
@@ -3831,6 +4001,9 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             if override is not None and override.get("retailer") in chains:
                 item.pop("store_override", None)
             item.pop("product_id", None)
+            item.pop("product_picked", None)
+            if item.get("article"):
+                item["product_id"] = item["article"]  # the recipe's article again (1.11)
             if chosen is not None and chosen.get("product_id"):
                 item.pop("chosen", None)
             self._reprice_after_change(item)
@@ -3840,6 +4013,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             item["key"] = ingredient_key(self._item_name(item))
         key = str(item["key"])
         item["product_id"] = product["id"]
+        item["product_picked"] = True  # also on the next list (1.11)
         current = self.get_branch(item.get("branch_id")) if item.get("branch_id") else None
         branch = self._product_branch(product, current)
         new_chosen = self._product_chosen(product, branch.get("id") if branch else None)
@@ -4098,6 +4272,8 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             if base := recipe.get("variant_of"):
                 # 1.9.0: the dish a variant comes from, by its name (ids are new on an import)
                 data["variant_of"] = (self.recipes.get(base) or {}).get("name") or base
+            if recipe.get("fixed_v"):
+                data["fixed_v"] = recipe["fixed_v"]  # 1.11.0: nothing to repair after an import
             exported.append(data)
         return exported
 
@@ -4112,6 +4288,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
                 continue
             base = data.get("variant_of")
             base = base.strip() if isinstance(base, str) else ""
+            looked = data.get("fixed_v") == FIXED_VERSION
             data = {k: v for k, v in data.items() if k in self._EXPORT_FIELDS}
             existing = self.get_recipe_by_name(str(data["name"]))
             if existing and not overwrite:
@@ -4123,6 +4300,11 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             else:
                 recipe = self._build_recipe(data)
                 result["added"].append(recipe["name"])
+            if looked:
+                recipe["fixed_v"] = FIXED_VERSION
+            else:  # a file of an older version: looked at again
+                for field in ("fixed_v", "fixed"):
+                    recipe.pop(field, None)
             self.recipes[recipe["id"]] = recipe
             if base:
                 variants.append((recipe, base))
@@ -4132,6 +4314,7 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             if found is None or found["id"] != recipe["id"]:
                 recipe["variant_of"] = found["id"] if found else base
         if result["added"] or result["updated"]:
+            self.repair_article_recipes()
             self._changed("recipes_imported")
         return result
 
@@ -4189,6 +4372,8 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
             # eaten ones to ask about ("Ins Rezeptbuch? 👍 / 👎")
             "trial_recipes": sorted(self.trial_recipes.values(), key=lambda r: fold(r["name"])),
             "trial_questions": self.trial_questions(),
+            # 1.11.0 "Neue Rezepte prüfen": what waits for approval and what was corrected
+            "review": self.review_export(),
             "plan": self.plan,
             # 1.5.1: every item with its quantity ("qty": 2 × Spaghetti 500 g)
             "shopping": [self.shopping_view(i) for i in self.shopping],
@@ -4238,6 +4423,12 @@ class EssensplanerManager(TrialsMixin, ArticlesMixin, StoresMixin, EconomyMixin)
                 rid: self.recipe_cost(recipe)["per_serving"]
                 for rid, recipe in {**self.trial_recipes, **self.recipes}.items()
             },
+            # 1.11.0: the recipes whose costs hold a rough estimate ("grob ≈ 3,20 €")
+            "recipe_rough": [
+                rid
+                for rid, recipe in {**self.trial_recipes, **self.recipes}.items()
+                if self.recipe_cost(recipe)["rough"]
+            ],
             # the product database (1.5): counts only, the products come page by page
             # (websocket essensplaner/products)
             "products": product_counts(self),

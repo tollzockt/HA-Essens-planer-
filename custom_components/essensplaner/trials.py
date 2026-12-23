@@ -14,6 +14,7 @@ the same id, 👎 drop_trial() removes it. The daily prune_trials() clears what 
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import date, timedelta
 import logging
 from typing import TYPE_CHECKING, Any
@@ -80,10 +81,9 @@ def trial_info(
     return info
 
 
-def load(data: Any, book: dict[str, Any], today: date) -> dict[str, dict[str, Any]]:
-    """The stored trials (missing or broken ones are left out; an id of the book stays
-    there)."""
-    result: dict[str, dict[str, Any]] = {}
+def stored_recipes(data: Any, book: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
+    """(id, recipe) of recipes stored apart from the book (on trial, waiting for approval):
+    without broken ones and without ids the book has."""
     for rid, raw in data.items() if isinstance(data, dict) else ():
         if not isinstance(raw, dict) or not isinstance(rid, str) or not rid or rid in book:
             continue
@@ -91,7 +91,22 @@ def load(data: Any, book: dict[str, Any], today: date) -> dict[str, dict[str, An
         lines = raw.get("ingredients")
         if not isinstance(name, str) or not name.strip() or not isinstance(lines, list):
             continue
-        trial = raw.get("trial") if isinstance(raw.get("trial"), dict) else {}
+        texts = {
+            field: [str(text) for text in raw.get(field) or []]
+            if isinstance(raw.get(field) or [], list)
+            else []
+            for field in ("steps", "tags")
+        }
+        found = [normalize_ingredient(line) for line in lines if line]
+        yield rid, {**raw, "id": rid, "ingredients": found, **texts}
+
+
+def load(data: Any, book: dict[str, Any], today: date) -> dict[str, dict[str, Any]]:
+    """The stored trials (missing or broken ones are left out; an id of the book stays
+    there)."""
+    result: dict[str, dict[str, Any]] = {}
+    for rid, recipe in stored_recipes(data, book):
+        trial = recipe.get("trial") if isinstance(recipe.get("trial"), dict) else {}
         info = trial_info(
             str(trial.get("origin") or ""),
             _day(trial.get("created")) or today,
@@ -101,18 +116,7 @@ def load(data: Any, book: dict[str, Any], today: date) -> dict[str, dict[str, An
         for key in ("base_id", "base_name"):
             if isinstance(trial.get(key), str) and trial[key]:
                 info[key] = trial[key]
-        result[rid] = {
-            **raw,
-            "id": rid,
-            "ingredients": [normalize_ingredient(i) for i in lines if i],
-            "steps": [str(s) for s in raw.get("steps") or []]
-            if isinstance(raw.get("steps") or [], list)
-            else [],
-            "tags": [str(t) for t in raw.get("tags") or []]
-            if isinstance(raw.get("tags") or [], list)
-            else [],
-            "trial": info,
-        }
+        result[rid] = {**recipe, "trial": info}
     return result
 
 
@@ -148,6 +152,8 @@ class TrialsMixin:
                 for trial in self.trial_recipes.values():
                     if key and fold(trial["name"]) == key:
                         return trial
+        if self.waiting_named(query) is not None:
+            return None  # it waits for approval (1.11.0): no dish that only sounds like it
         found = self._match_recipe_name(query, self.recipes)
         if found is None and trials and self.trial_recipes:
             found = self._match_recipe_name(query, self.trial_recipes)

@@ -184,7 +184,14 @@ _RECIPE_FIELDS = {
     vol.Optional("kind"): cv.string,
 }
 
-ADD_RECIPE_SCHEMA = vol.Schema({vol.Required(ATTR_NAME): cv.string, **_RECIPE_FIELDS})
+ADD_RECIPE_SCHEMA = vol.Schema(
+    {
+        vol.Required(ATTR_NAME): cv.string,
+        **_RECIPE_FIELDS,
+        # 1.11.0: it waits for approval ("Neue Rezepte prüfen", review.py)
+        vol.Optional("review", default=False): cv.boolean,
+    }
+)
 UPDATE_RECIPE_SCHEMA = vol.Schema(
     {vol.Required(ATTR_RECIPE): cv.string, vol.Optional(ATTR_NAME): cv.string, **_RECIPE_FIELDS}
 )
@@ -197,6 +204,8 @@ IMPORT_SCHEMA = vol.Schema(
         vol.Required(ATTR_URL): cv.string,
         vol.Optional(ATTR_TAGS): vol.Any(cv.string, [cv.string]),
         vol.Optional(ATTR_FAVORITE): cv.boolean,
+        # 1.11.0: wait for approval or not (default: the setting in the review)
+        vol.Optional("review"): cv.boolean,
     }
 )
 GET_RECIPES_SCHEMA = vol.Schema(
@@ -844,24 +853,30 @@ def _recipe_payload(call: ServiceCall) -> dict[str, Any]:
     return {k: v for k, v in call.data.items() if k != ATTR_RECIPE}
 
 
+def _waits(recipe: dict[str, Any]) -> dict[str, bool]:
+    """{review: True} for the answer of a service whose recipe waits for approval (1.11.0)."""
+    return {"review": True} if recipe.get("review") else {}
+
+
 @callback
 def async_setup_services(hass: HomeAssistant) -> None:
     """Register the service actions."""
 
     async def add_recipe(call: ServiceCall) -> ServiceResponse:
         manager = get_manager(hass)
-        recipe = manager.add_recipe(dict(call.data))
-        return {"recipe": manager.recipe_view(recipe)}
+        data = dict(call.data)
+        recipe = manager.add_recipe(data, review=data.pop("review"))
+        return {"recipe": manager.recipe_view(recipe), **_waits(recipe)}
 
     async def update_recipe(call: ServiceCall) -> ServiceResponse:
         manager = get_manager(hass)
-        recipe = manager.resolve_recipe(name=call.data[ATTR_RECIPE], trials=False)
+        recipe = manager.resolve_recipe(name=call.data[ATTR_RECIPE], trials=False, waiting=True)
         updated = manager.update_recipe(recipe["id"], _recipe_payload(call))
-        return {"recipe": manager.recipe_view(updated)}
+        return {"recipe": manager.recipe_view(updated), **_waits(updated)}
 
     async def delete_recipe(call: ServiceCall) -> ServiceResponse:
         manager = get_manager(hass)
-        recipe = manager.resolve_recipe(name=call.data[ATTR_RECIPE], trials=False)
+        recipe = manager.resolve_recipe(name=call.data[ATTR_RECIPE], trials=False, waiting=True)
         manager.delete_recipe(recipe["id"])
         return {"deleted": manager.recipe_summary(recipe)}
 
@@ -874,8 +889,8 @@ def async_setup_services(hass: HomeAssistant) -> None:
             data["tags"] = [*data.get("tags", []), *extra]
         if ATTR_FAVORITE in call.data:
             data["favorite"] = call.data[ATTR_FAVORITE]
-        recipe, created = manager.upsert_imported_recipe(data)
-        return {"recipe": manager.recipe_view(recipe), "created": created}
+        recipe, created = manager.upsert_imported_recipe(data, call.data.get("review"))
+        return {"recipe": manager.recipe_view(recipe), "created": created, **_waits(recipe)}
 
     async def get_recipes(call: ServiceCall) -> ServiceResponse:
         manager = get_manager(hass)
@@ -892,8 +907,12 @@ def async_setup_services(hass: HomeAssistant) -> None:
 
     async def get_recipe(call: ServiceCall) -> ServiceResponse:
         manager = get_manager(hass)
-        recipe = manager.resolve_recipe(name=call.data[ATTR_RECIPE])
-        return {"recipe": manager.recipe_view(recipe, call.data.get(ATTR_SERVINGS))}
+        recipe = manager.resolve_recipe(name=call.data[ATTR_RECIPE], waiting=True)
+        servings = call.data.get(ATTR_SERVINGS)
+        # 1.11: home (everything is in the stock today), else what is missing
+        view = manager.recipe_view(recipe, servings)
+        view.update(inventory.at_home(manager, recipe, servings))
+        return {"recipe": view, **_waits(recipe)}
 
     async def plan_meal(call: ServiceCall) -> ServiceResponse:
         manager = get_manager(hass)
@@ -905,7 +924,7 @@ def async_setup_services(hass: HomeAssistant) -> None:
         if name := call.data.get(ATTR_RECIPE):
             recipe = manager.find_recipe(name)
             if recipe is None and not title:
-                title = name
+                title = (manager.waiting_named(name) or {}).get("name") or name
         drinks = call.data.get("drinks")
         extras = call.data.get("extras")
         entry = manager.plan_meal(

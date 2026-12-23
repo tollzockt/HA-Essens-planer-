@@ -393,11 +393,23 @@ def _ingredient_kind(recipe: dict[str, Any]) -> str | None:
     return None
 
 
+def _article_kind(recipe: dict[str, Any]) -> str | None:
+    """A recipe made from an article (1.11.0) by its dish: "Bistro Baguette Salami" is a meal,
+    no side like a "Baguette"."""
+    from .products import RECIPE_STEP  # imports the kinds
+    from .ready import dish_for
+
+    if len(recipe.get("ingredients") or []) != 1 or recipe.get("steps") != [RECIPE_STEP]:
+        return None
+    dish = dish_for(str(recipe.get("name") or ""))
+    return dish.kind if dish is not None else None
+
+
 def classify_kind(recipe: dict[str, Any]) -> str:
     """The kind of a recipe by the rules: its tags first (drink, main dish, component,
     side, breakfast, snack, dessert, cake, starter), then the name of the dish
-    ("Kräuterbutter", "Pfirsich-Eistee", "Kartoffelsalat mit Speck"), then its ingredients
-    (mostly drinks: a drink), else a meal."""
+    ("Kräuterbutter", "Pfirsich-Eistee", "Kartoffelsalat mit Speck"; of an article by
+    ready.py), then its ingredients (mostly drinks: a drink), else a meal."""
     tags = {fold(str(t)) for t in recipe.get("tags") or []}
     if tags & DRINK_TAGS:
         return KIND_DRINK
@@ -415,7 +427,12 @@ def classify_kind(recipe: dict[str, Any]) -> str:
     ):
         if tags & tagset:
             return kind
-    return _name_kind(str(recipe.get("name") or "")) or _ingredient_kind(recipe) or KIND_MEAL
+    return (
+        _article_kind(recipe)
+        or _name_kind(str(recipe.get("name") or ""))
+        or _ingredient_kind(recipe)
+        or KIND_MEAL
+    )
 
 
 def recipe_kind(recipe: dict[str, Any]) -> str:

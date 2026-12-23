@@ -57,6 +57,11 @@ const DISH_EMOJIS = [
   // filled pasta first: "Tortellini" holds "torte", "Ravioli in Sahnesauce" is no cake
   [/tortellin|tortellon|ravioli|cannelloni|maultasche|agnolotti|cappelletti/, "🍝"],
   [/pizza|flammkuchen/, "🍕"],
+  // 1.11: ready food – what the dish is, not what it is served with ("Ofenkartoffeln mit Kräuterquark")
+  [/^(?!.* (?:mit|in|und|auf) ).*baguette/, "🥖"],
+  [/^(?!.* (?:mit|in|und|auf) ).*(?:joghurt|skyr|quark(?!brot|kuchen|torte|auflauf|baell))/, "🥣"],
+  [/pudding|mousse|panna cotta|griessbrei|milchreis/, "🍮"],
+  [/(?:^| )(?:(?:vanille|schoko|schokoladen|erdbeer|speise|wasser|stiel|frucht)?eis|eiscreme)(?: |$)/, "🍨"],
   [/burger/, "🍔"],
   [/wrap|burrito|taco|tortilla|fajita/, "🌯"],
   [/pfannkuchen|pancake|crepe|waffel/, "🥞"],

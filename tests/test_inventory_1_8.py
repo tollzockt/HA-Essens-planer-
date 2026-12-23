@@ -196,7 +196,8 @@ async def test_group_view(hass: HomeAssistant, manager: Any) -> None:
     ]
     group = groups[0]
     assert group["key"] == inventory.group_key(early) == f"{inventory.fold('Spätzle')}|g|{PANTRY}"
-    assert {k: group[k] for k in group if k not in ("lots", "rule", "product", "key")} == {
+    other = ("lots", "rule", "product", "key", "ready", "ready_hint")
+    assert {k: group[k] for k in group if k not in other} == {
         "ids": [early["id"], late["id"]],
         "name": "Spätzle",
         "unit": "g",

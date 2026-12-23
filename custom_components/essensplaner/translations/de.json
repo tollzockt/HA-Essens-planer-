@@ -603,6 +603,10 @@
         "kind": {
           "name": "Art",
           "description": "Mahlzeit, Frühstück, Snack, Dessert, Getränk, Beilage oder Bestandteil (Sauce, Dip, Kräuterbutter). Nur Mahlzeiten, Frühstück und Snacks werden allein eingeplant; „auto“ = nach Regeln (Kategorien, Name, Zutaten)."
+        },
+        "review": {
+          "name": "Erst prüfen",
+          "description": "Das Rezept kommt noch nicht ins Rezeptbuch, sondern wartet unter „Neue Rezepte prüfen“. Wartet dort schon eins mit diesem Namen, das auch eine Aktion angelegt hat, wird es ersetzt."
         }
       }
     },
@@ -697,6 +701,10 @@
         "favorite": {
           "name": "Favorit",
           "description": "Als Favorit markieren."
+        },
+        "review": {
+          "name": "Erst prüfen",
+          "description": "Das neue Rezept wartet unter „Neue Rezepte prüfen“, statt gleich ins Rezeptbuch zu kommen (sonst gilt deine Einstellung dort)."
         }
       }
     },

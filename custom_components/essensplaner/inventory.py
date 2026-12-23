@@ -59,10 +59,12 @@ from .ingredients import (
     ingredient_key,
     is_nonfood_category,
     is_pantry_item,
+    item_line,
     normalize_spoken_quantity,
     normalize_unit,
     parse_ingredient,
     pluralize,
+    related_keys,
     singularize,
     to_base,
 )
@@ -72,6 +74,7 @@ from .pricing import (
     _PCK_WEIGHTS,
     COUNT_UNITS,
     convert,
+    piece_is_pack,
     piece_weight_known,
     to_pricing_base,
 )
@@ -333,11 +336,28 @@ def location_of(value: Any) -> str | None:
     return None
 
 
+# where ready food is kept when its aisle does not say so ("Bistro Baguette": bread)
+_DISH_PLACES = {
+    **dict.fromkeys(
+        ("pizza", "baguette", "eis", "flammkuchen", "schlemmerfilet", "panade", "pommes"),
+        LOCATION_FREEZER,
+    ),
+    **dict.fromkeys(
+        ("joghurt", "naturjoghurt", "sahnejoghurt", "dessert", "becher"), LOCATION_FRIDGE
+    ),
+}
+_VAGUE_AISLES = frozenset({"Sonstiges", "Brot & Backwaren", "Backen & Süßes"})
+
+
 def guess_location(name: str, category: str | None = None) -> str:
     """Where a thing is usually kept: fresh things in the fridge, frozen ones in the freezer."""
+    from .ready import dish_for  # imports the kinds, which need this module
+
     category = category or guess_category(name)
     if category == "Tiefkühl":
         return LOCATION_FREEZER
+    if category in _VAGUE_AISLES and (dish := dish_for(name)) and dish.id in _DISH_PLACES:
+        return _DISH_PLACES[dish.id]
     if category in _FRIDGE_CATEGORIES or shelf(name, category).kind == FRESH:
         return LOCATION_FRIDGE
     if is_nonfood_category(category):
@@ -435,7 +455,7 @@ def find_all(manager: EssensplanerManager, name: str) -> list[dict[str, Any]]:
     folded = fold(name)
     exact = [i for i in manager.inventory if i["key"] == key or fold(i["name"]) == folded]
     food = [i for i in manager.inventory if not i.get("dish")]
-    found = exact or [i for i in food if same_thing(i["key"], key)]
+    found = exact or [i for i in food if same_thing(i["key"], key) and _named_fits(key, i["name"])]
     if not found and len(folded) >= 3:
         found = [i for i in food if folded in fold(i["name"])]
     if not found and not _is_ingredient(manager, key):
@@ -850,14 +870,23 @@ def consume(
             "items": [],
         }
     key = ingredient_key(name)
-    found = [p for p in pools(manager) if _fits(p.item, key, {base})]
+    stock = pools(manager)
+    found = [p for p in stock if _fits(p.item, key, {base})]
+    keys = [key]
+    if not found:  # nothing a recipe would take: "1 Becher Joghurt" is the strawberry one
+        found = [p for p in stock if _fits(p.item, key, {base}, named=True)]
+        keys = list(dict.fromkeys(p.item["key"] for p in found))
     if not found:
         from .leftovers import consume_portions  # "2 Portionen Lasagne" (1.9.0)
 
         if (result := consume_portions(manager, name, value, base)) is not None:
             return result
         raise _error("inventory_item_not_found", name=name)
-    left, used = _take(found, key, guess_category(name), {base: value})
+    left: dict[str, float] = {base: value}
+    used: list[tuple[Pool, float]] = []
+    for own in keys:
+        left, taken_now = _take(found, own, guess_category(name), left)
+        used += taken_now
     _write_back(manager, found)
     manager._changed("inventory")
     return {
@@ -1076,9 +1105,22 @@ def view(manager: EssensplanerManager) -> dict[str, Any]:
     name), locations [{id, label, emoji, count}], count, soon (items that have to go),
     groups (1.8.0, groups_view()), rules (rules_view()), shopping_ask (ticked-off shopping
     waits for the review, shopping_ask_active()), shopping_pending (shopping_pending()),
-    shopping_stock (option "Abgehakte Einkäufe in den Vorrat legen")}."""
+    shopping_stock (option "Abgehakte Einkäufe in den Vorrat legen")}. 1.11.0: items and
+    groups of ready food (a pizza, a yoghurt) have ready {kind, servings of one pack,
+    recipe_id | None}, everything else None – other food ready_hint {kind, servings}, what
+    it could be (products.ready_hint())."""
+    from .products import food_of_item, ready_hint
+
     day = manager.today()
-    items = [item_view(manager, i, day) for i in manager.inventory]
+
+    def as_food(item: dict[str, Any]) -> dict[str, Any]:
+        if item.get("dish"):
+            return {"ready": None, "ready_hint": None}
+        food = food_of_item(manager, item)
+        ready = manager.ready_view(food)
+        return {"ready": ready, "ready_hint": None if ready else ready_hint(food)}
+
+    items = [{**item_view(manager, i, day), **as_food(i)} for i in manager.inventory]
     items.sort(key=_view_order)
     rules = rules_view(manager)
     return {
@@ -1173,7 +1215,7 @@ def _group_view(
     key: str, rows: list[dict[str, Any]], rule: dict[str, Any] | None
 ) -> dict[str, Any]:
     """{key, ids, name, unit, pack, pack_text, location, location_label, emoji, amount,
-    amount_text, count (full packs | None), rest, rest_text, qty_text, step, best_before
+    amount_text, count (full packs | None), ready (view()), rest, rest_text, qty_text, step, best_before
     (earliest), days_left, state (the worst), lots [{id, amount, amount_text, count, rest,
     best_before, days_left, state}], product, note, rule, category, product_id}. A row with
     a pack of its own size (another brand) is counted in its packs; such a group shows its
@@ -1242,6 +1284,8 @@ def _group_view(
         "check": any(r.get("check") for r in rows),
         "unusable": sum(1 for r in rows if not r.get("usable", True)),
         "dish": first.get("dish"),
+        "ready": next((r["ready"] for r in rows if r.get("ready")), None),
+        "ready_hint": next((r["ready_hint"] for r in rows if r.get("ready_hint")), None),
         "lots": lots,
         "product": next((r["product"] for r in rows if r.get("product")), None),
         "product_id": next((r["product_id"] for r in rows if r.get("product_id")), None),
@@ -1311,7 +1355,7 @@ _RICE = {f"{sort}rei" for sort in ("basmati", "jasmin", "langkorn", "duft", "par
 _PLANT_BASED = re.compile(r"\b(vegan|vegetarisch|veggie|pflanzlich|soja)")
 
 
-@lru_cache(maxsize=8192)
+@lru_cache(maxsize=32768)
 def same_thing(a: str, b: str) -> bool:
     """Do two ingredient keys mean the same thing in the stock? The same key, a plain name
     and its variety ("reis" – "basmati reis", never "tomate" – "gehackte tomate"), or the
@@ -1329,18 +1373,149 @@ def same_thing(a: str, b: str) -> bool:
     return bool(shelf_a.label) and shelf_a.kind == FRESH and shelf_a.label == shelf_b.label
 
 
-def _fits(item: dict[str, Any], key: str, units: set[str]) -> bool:
+@lru_cache(maxsize=8192)
+def food_fits(key: str, name: str) -> bool:
+    """Is a stock item (its name) the sort of food an ingredient (its key) asks for (1.11)?
+    A ready dish is no ingredient: a "Bistro Baguette Salami" no "Baguette", a pizza no
+    "Salami" – and the other way round (ready.same_food())."""
+    from .ready import same_food  # imports the kinds, which need this module
+
+    return key == ingredient_key(name) or same_food(key, name)
+
+
+_BY_NAME = frozenset({"joghurt", "becher", "dessert"})
+
+
+def _named_fits(key: str, name: str) -> bool:
+    """food_fits() for what somebody asks for by its name (voice, services): "Joghurt" is
+    the strawberry one, too – no recipe would take it."""
+    from .ready import dish_of
+
+    return food_fits(key, name) or (dish_of(name) in _BY_NAME and fold(key) in fold(name))
+
+
+def can_use(recipe: dict[str, Any], name: str, product: str = "") -> bool:
+    """Can a recipe use what is left of a thing (1.11): is one of its ingredients that is
+    called like it also the sort of food it is? No tsatsiki with cherry yoghurt. product:
+    the title of the article."""
+    own = ingredient_key(name)
+    return any(
+        related_keys(own, key) and food_fits(key, name) and food_fits(key, product or name)
+        for ingredient in recipe.get("ingredients") or []
+        if (key := ingredient_key(str(ingredient.get("name") or "")))
+    )
+
+
+class Article(frozenset[str]):
+    """The product ids of an article (article_ids()). brand: that of a ready dish – the same
+    one of another brand is another article ("Steinofenpizza Salami"), while butter is
+    butter: "" for everything else."""
+
+    brand: str = ""
+
+
+def _dish_brand(product: dict[str, Any] | None) -> str:
+    """The brand of a product that is a ready dish (Article.brand)."""
+    from .products import product_title  # imports the manager
+    from .ready import dish_for  # imports the kinds, which need this module
+
+    if product is None or not (brand := fold(str(product.get("brand") or ""))):
+        return ""
+    dish = dish_for(product_title(product))
+    return brand if dish is not None and not dish.plain else ""
+
+
+def _same_brand(one: str, other: str) -> bool:
+    """ "Wagner" is "Original Wagner"."""
+    a, b = set(one.split()), set(other.split())
+    return a <= b or b <= a
+
+
+def article_ids(manager: EssensplanerManager, product_id: Any) -> Article:
+    """The product ids that are the article of an ingredient (its product_id): itself, its
+    old ids and its twins at other chains (1.11); empty for one without an article."""
+    if not product_id:
+        return Article()
+    store = getattr(manager, "products", None)
+    known = store.article_ids(product_id) if store is not None else frozenset()
+    article = Article(known or {str(product_id)})
+    if known:
+        article.brand = _dish_brand(store.get(product_id))
+    return article
+
+
+def other_dish(manager: EssensplanerManager, product_id: Any, article: frozenset[str]) -> bool:
+    """Is a product another ready dish than the article: that of another brand?"""
+    wanted = getattr(article, "brand", "")
+    if not wanted or not product_id or product_id in article:
+        return False
+    store = getattr(manager, "products", None)
+    brand = _dish_brand(store.get(product_id)) if store is not None else ""
+    return bool(brand) and not _same_brand(brand, wanted)
+
+
+def with_lines(
+    manager: EssensplanerManager, *groups: list[tuple[dict[str, Any], str]]
+) -> list[list[tuple[dict[str, Any], str]]]:
+    """Scaled ingredients of several groups (days, occasions …) for aggregate() (1.11): two
+    different articles of the same name ("Steinofenpizza Salami" of two brands) get a "line"
+    each – two items of the list. Twins are one article; an ingredient without an article
+    is bought as the first one of its name."""
+    linked: dict[str, list[str]] = {}
+    for ingredient, _title in (pair for group in groups for pair in group):
+        pid = ingredient.get("product_id")
+        if not isinstance(pid, str) or not pid.strip():
+            continue
+        found = linked.setdefault(ingredient_key(str(ingredient.get("name") or "")), [])
+        if pid.strip() not in found:
+            found.append(pid.strip())
+    lines: dict[str, dict[str, str]] = {}
+    for key, pids in linked.items():
+        if len(pids) < 2:
+            continue
+        known = [(pid, article_ids(manager, pid)) for pid in pids if manager.linked_article(pid)]
+        of_pid = {pid: next(p for p, ids in known if pid in ids) for pid, _ids in known}
+        if len(set(of_pid.values())) > 1:
+            lines[key] = {pid: f"{key}|{first}" for pid, first in of_pid.items()}
+    if not lines:
+        return list(groups)
+
+    def lined(ingredient: dict[str, Any]) -> dict[str, Any]:
+        own = lines.get(ingredient_key(str(ingredient.get("name") or "")))
+        if own is None:
+            return ingredient
+        pid = str(ingredient.get("product_id") or "").strip()
+        if pid in own:
+            return {**ingredient, "line": own[pid]}
+        first = next(iter(own))
+        return {**ingredient, "line": own[first], "product_id": first}
+
+    return [[(lined(ingredient), title) for ingredient, title in group] for group in groups]
+
+
+def _fits(
+    item: dict[str, Any],
+    key: str,
+    units: set[str],
+    article: frozenset[str] = frozenset(),
+    named: bool = False,
+) -> bool:
     """Does a stock item serve an ingredient (key, the units it is needed in)? Plain cans
     serve the canned thing ("2 Dosen Tomaten" are "gehackte Tomaten"), not the pieces ("3
-    Tomaten"); a can of one kind is not another ("gehackte" – "passierte Tomaten")."""
+    Tomaten"); a can of one kind is not another ("gehackte" – "passierte Tomaten").
+    article (1.11, article_ids()): the article the ingredient is bought as – it always
+    serves it, whatever it is called in the stock. named: somebody asks for it by its name
+    (_named_fits()), no recipe."""
     own = item["key"]
     if item["unit"] == _PORTION and _PORTION not in units:
         return False  # 2 cooked portions of rice are not the 300 g of a recipe
+    if article and item.get("product_id") in article:
+        return True
     if item["unit"] in _CANNED and own and key and own.split()[-1] == key.split()[-1]:
-        if own == key:
-            return True
-        return len(own.split()) == 1 and (not units or not units <= COUNT_UNITS)
-    return same_thing(own, key)
+        fits = own == key or (len(own.split()) == 1 and (not units or not units <= COUNT_UNITS))
+    else:
+        fits = same_thing(own, key)
+    return fits and (_named_fits if named else food_fits)(key, item["name"])
 
 
 @dataclass
@@ -1357,34 +1532,60 @@ class Pool:
     taken: float = 0.0
     # 1.8.0: the row's own pack ("pack") in the pool's unit – what "1 Packung" of it is
     pack_size: float | None = None
+    # 1.11: the pack of the row's product in the pool's unit – what "1 Pck." of this article is
+    article_pack: float | None = None
     # 1.9.0: the last day it counts (usable_until(); None: no end)
     until: date | None = None
+    # 1.11: the brand of a ready dish (Article.brand)
+    brand: str = ""
 
     def good_on(self, day: date) -> bool:
         """Can it be used for a meal on this day?"""
         return self.until is None or day <= self.until
+
+    def serves(self, key: str, units: set[str], article: frozenset[str] = frozenset()) -> bool:
+        """_fits() – and not the ready dish of another brand than the article (1.11)."""
+        wanted = getattr(article, "brand", "")
+        if wanted and self.brand and not _same_brand(self.brand, wanted):
+            return False
+        return _fits(self.item, key, units, article)
 
 
 def _stock_pack(
     manager: EssensplanerManager, item: dict[str, Any], memo: dict[Any, Any]
 ) -> tuple[float, str] | None:
     """The pack of a stock item counted in packs: its product's, else the usual one."""
-    if item.get("product_id"):
-        store = getattr(manager, "products", None)
-        product = store.get(item["product_id"]) if store is not None else None
-        if product is not None:
-            from .products import product_pack
-
-            if pack := product_pack(product):
-                amount, unit = to_pricing_base(float(pack[0]), str(pack[1]))
-                if amount and unit in ("g", "ml", "Stück"):
-                    return float(amount), unit
+    if (own := _product_pack(manager, item)) is not None:
+        return own
     return pack_of(manager, item["name"], item["key"], item.get("category"), manager.today(), memo)
+
+
+def _product_pack(manager: EssensplanerManager, item: dict[str, Any]) -> tuple[float, str] | None:
+    """The pack of a stock item's product in g / ml / Stück."""
+    if not item.get("product_id"):
+        return None
+    store = getattr(manager, "products", None)
+    product = store.get(item["product_id"]) if store is not None else None
+    if product is not None:
+        from .products import product_pack
+
+        if pack := product_pack(product):
+            amount, unit = to_pricing_base(float(pack[0]), str(pack[1]))
+            if amount and unit in ("g", "ml", "Stück"):
+                return float(amount), unit
+    return None
 
 
 def _pool(manager: EssensplanerManager, item: dict[str, Any], memo: dict[Any, Any]) -> Pool:
     pool = _measure(manager, item, memo)
     pool.until = usable_until(item)
+    if item.get("product_id"):
+        pool.brand = _dish_brand(manager.linked_article(item["product_id"]))
+    own_pack = _product_pack(manager, item)
+    if own_pack is not None and (
+        own_pack[1] == pool.unit or {own_pack[1], pool.unit} <= {"g", "ml"}
+    ):
+        pool.article_pack = own_pack[0]
     size = item.get("pack")
     if size:
         own = item.get("unit") or ""
@@ -1469,9 +1670,28 @@ def _own_pack(unit: str, pool: Pool, key: str) -> float | None:
     return pool.pack_size
 
 
-def _need_in(amount: float, unit: str, pool: Pool, key: str, category: str | None) -> float | None:
-    """A needed amount in the unit of a pool (None: not comparable)."""
+def _need_in(
+    amount: float,
+    unit: str,
+    pool: Pool,
+    key: str,
+    category: str | None,
+    article: frozenset[str] = frozenset(),
+) -> float | None:
+    """A needed amount in the unit of a pool (None: not comparable). article: see _fits()."""
     unit = "Stück" if unit in COUNT_UNITS else unit
+    if (
+        article
+        and pool.item.get("product_id") in article
+        and (unit in _PACKAGE_UNITS or (unit == "Stück" and not piece_weight_known(key)))
+        and not (unit == pool.unit and pool.article_pack)
+    ):
+        # 1.11: "1 Pck." of an article is one pack of it (a row of pieces: one of them)
+        size = pool.pack_size or pool.article_pack or pool.pack
+        if unit == "Stück" and pool.unit in ("g", "ml") and not piece_is_pack(key, size):
+            return convert(amount, unit, pool.unit, key, False, category)
+        if size or pool.unit == "Stück" or unit == pool.unit:
+            return amount * (size or 1.0)
     if unit == pool.unit:
         return amount
     if unit == (pool.item.get("unit") or "") and pool.pack:
@@ -1499,12 +1719,13 @@ def _take(
     amounts: dict[str, float],
     on: date | None = None,
     spoiled: bool = False,
+    article: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, float], list[tuple[Pool, float]]]:
     """Hand out the stock for what is needed of one ingredient ({base unit: amount}).
     Returns (what is still missing, [(pool, taken of it)]). A stock item whose size is
     unknown ("1 Senf") covers the need with one of it. on (1.9.0): the day it is cooked –
     only what is still good that day; spoiled True: the rest after that (a meal that was
-    cooked took something)."""
+    cooked took something). article (1.11): what the ingredient is bought as (_fits())."""
     left = {unit: amount for unit, amount in amounts.items() if amount and amount > 0}
     used: dict[int, tuple[Pool, float]] = {}
     if on is not None:
@@ -1513,13 +1734,13 @@ def _take(
             good += [p for p in found if not p.good_on(on)]
         found = good
     for pool in found:
-        if pool.amount <= _EPS or not _fits(pool.item, key, set(amounts)):
+        if pool.amount <= _EPS or not pool.serves(key, set(amounts), article):
             continue
         for unit in list(left):
             amount = left[unit]
             if amount <= _EPS or pool.amount <= _EPS:
                 continue
-            need = _need_in(amount, unit, pool, key, category)
+            need = _need_in(amount, unit, pool, key, category, article)
             if need is None:
                 if pool.unit in ("g", "ml") or pool.amount < 1 - _EPS:
                     continue
@@ -1593,7 +1814,7 @@ def _needs(
 ) -> list[dict[str, Any]]:
     """Scaled ingredients as needs per ingredient (staples of the option "Vorrat" are
     left out: they are never bought or counted)."""
-    return aggregate(entries, manager.pantry)
+    return aggregate(with_lines(manager, entries)[0], manager.pantry)
 
 
 def reserve(
@@ -1614,7 +1835,68 @@ def reserve(
             needed, _without, _counted = manager.entry_ingredients(day, meal, entry)
             for need in _needs(manager, needed):
                 if need["amounts"]:
-                    _take(found, need["key"], need.get("category"), need["amounts"], day)
+                    _take(
+                        found,
+                        need["key"],
+                        need.get("category"),
+                        need["amounts"],
+                        day,
+                        article=article_ids(manager, need.get("product_id")),
+                    )
+
+
+def _covers(
+    manager: EssensplanerManager, found: list[Pool], need: dict[str, Any], day: date
+) -> bool:
+    """Is there enough for an aggregated need on a day? Takes it out of the pools – like
+    subtract(): some of it is enough for a need without an amount."""
+    article = article_ids(manager, need.get("product_id"))
+    if need["amounts"]:
+        amounts, category = need["amounts"], need.get("category")
+        return not _take(found, need["key"], category, amounts, day, article=article)[0]
+    return any(
+        p.amount > _EPS and p.good_on(day) and p.serves(need["key"], set(), article) for p in found
+    )
+
+
+def at_home(
+    manager: EssensplanerManager, recipe: dict[str, Any], servings: int | None = None
+) -> dict[str, Any]:
+    """Is everything for a recipe there today (1.11, the recipe dialog)? {home, missing}:
+    the names of what is not (enough) in the stock; staples are always there. Without any
+    stock kept nothing is told as missing."""
+    entries = manager._scaled_ingredients(recipe, servings)
+    found, today = pools(manager), manager.today()
+    missing = [
+        need["name"]
+        for need in _needs(manager, entries)
+        if not _covers(manager, found, need, today)
+    ]
+    return {
+        "home": bool(entries) and not missing,
+        "missing": missing if manager.inventory else [],
+    }
+
+
+def home_meals(manager: EssensplanerManager, days: int = 28) -> frozenset[tuple[str, str]]:
+    """The coming planned meals {(ISO date, meal)} the stock covers completely (1.11): they
+    cost nothing any more. Handed out day by day like for the shopping list: the pizza at
+    home is for the first of two evenings."""
+    if not manager.inventory:
+        return frozenset()
+    found, today = pools(manager), manager.today()
+    home: set[tuple[str, str]] = set()
+    for offset in range(days):
+        day = today + timedelta(days=offset)
+        meals = manager.plan.get(day.isoformat(), {})
+        for meal in sorted(meals, key=manager._meal_rank):
+            if meals[meal].get("cooked"):
+                continue
+            entries = manager.entry_ingredients(day, meal, meals[meal])[0]
+            there = [_covers(manager, found, need, day) for need in _needs(manager, entries)]
+            if entries and all(there):
+                home.add((day.isoformat(), meal))
+    return frozenset(home)
 
 
 # ----------------------------------------------------------------------
@@ -1636,7 +1918,7 @@ def subtract(
     stock ("1 kg Reis"), recipes}]). Every stock item is handed out once; the meals planned
     before the list starts come first. bought: what ticked-off items of this list put
     into the stock ([{id, amount, unit}]) – it was bought for them and is not handed out;
-    skip: keys that are bought anyway (the items of occasions); by_day (1.9.0): the same
+    skip: items (item_line()) that are bought anyway (those of occasions); by_day (1.9.0): the same
     needs per cooking day – the mince that is good until Wednesday serves Tuesday's meal,
     not Sunday's (without it everything counts for the first day); a kept item then has
     "short_from", the first cooking day it is missing on (ISO)."""
@@ -1666,47 +1948,48 @@ def subtract(
     short_from: dict[str, date] = {}
     for day, needs in by_day if by_day is not None else [(start, aggregated)]:
         for need in needs:
-            key = need["key"]
-            if skip and key in skip:
+            key, line = need["key"], item_line(need)
+            if skip and line in skip:
                 continue
             amounts = need.get("amounts") or {}
+            article = article_ids(manager, need.get("product_id"))
             if not amounts:
                 # "Petersilie" without an amount: there is some
                 pool = next(
                     (
                         p
                         for p in found
-                        if p.amount > _EPS and p.good_on(day) and _fits(p.item, key, set())
+                        if p.amount > _EPS and p.good_on(day) and p.serves(key, set(), article)
                     ),
                     None,
                 )
                 if pool is not None:
-                    some.setdefault(key, pool)
+                    some.setdefault(line, pool)
                 continue
-            left, used = _take(found, key, need.get("category"), amounts, day)
+            left, used = _take(found, key, need.get("category"), amounts, day, article=article)
             if left:
-                short_from[key] = min(day, short_from.get(key, day))
-            lacking = missing.setdefault(key, {})
+                short_from[line] = min(day, short_from.get(line, day))
+            lacking = missing.setdefault(line, {})
             for unit, amount in left.items():
                 lacking[unit] = lacking.get(unit, 0.0) + amount
-            parts = given.setdefault(key, {})
+            parts = given.setdefault(line, {})
             for pool, taken in used:
                 parts[id(pool)] = (pool, parts.get(id(pool), (pool, 0.0))[1] + taken)
     kept: list[dict[str, Any]] = []
     covered: list[dict[str, Any]] = []
     for item in aggregated:
-        key = item["key"]
-        if skip and key in skip:
+        line = item_line(item)
+        if skip and line in skip:
             kept.append(item)
             continue
         if not item.get("amounts"):
-            if (pool := some.get(key)) is None:
+            if (pool := some.get(line)) is None:
                 kept.append(item)
             else:
                 covered.append(_covered(item, item_text(pool.item)))
             continue
-        left = missing.get(key, {})
-        used = list(given.get(key, {}).values())
+        left = missing.get(line, {})
+        used = list(given.get(line, {}).values())
         if not used:
             kept.append(item)
             continue
@@ -1718,7 +2001,7 @@ def subtract(
         kept.append(_resummarize({**item, "amounts": left, "stock_note": f"{note} im Vorrat"}))
     if by_day is not None:
         for item in kept:
-            if first := short_from.get(item["key"]):
+            if first := short_from.get(item_line(item)):
                 item["short_from"] = first.isoformat()
     return kept, covered
 
@@ -1740,7 +2023,14 @@ def lasts(
 
     def enough(found: list[Pool]) -> bool:
         return not any(
-            _take(found, need["key"], need.get("category"), need["amounts"], max(on, day))[0]
+            _take(
+                found,
+                need["key"],
+                need.get("category"),
+                need["amounts"],
+                max(on, day),
+                article=article_ids(manager, need.get("product_id")),
+            )[0]
             for on, need in needs
             if need.get("amounts")
         )
@@ -1765,6 +2055,8 @@ def lasts(
 def _covered(item: dict[str, Any], stock: str) -> dict[str, Any]:
     return {
         "key": item["key"],
+        # 1.11: its article ("trotzdem kaufen")
+        **({"product_id": item["product_id"]} if item.get("product_id") else {}),
         "name": item["name"],
         "summary": item["summary"],
         "category": item.get("category"),
@@ -1870,7 +2162,7 @@ def proposal_of(manager: EssensplanerManager, item: dict[str, Any]) -> dict[str,
         count = 1.0
     product = item.get("product") if isinstance(item.get("product"), dict) else {}
     store = getattr(manager, "products", None)
-    product_id = product.get("id")
+    product_id = product.get("id") or item.get("product_id")
     if not product_id or store is None or store.get(product_id) is None:
         product_id = None  # the product is gone: the name is enough
     return {
@@ -2234,14 +2526,30 @@ def cooked(
     for need in _needs(manager, entries):
         if not need["amounts"]:
             continue
+        article = article_ids(manager, need.get("product_id"))
         fitting = [
             p
             for p in found
-            if p.unit in ("g", "ml", "Stück") and (p.pack or p.unit != "Stück" or _counted(p, need))
+            if (article and p.item.get("product_id") in article)
+            or (
+                p.unit in ("g", "ml", "Stück")
+                and (p.pack or p.unit != "Stück" or _counted(p, need))
+            )
         ]
-        _left, used = _take(
-            fitting, need["key"], need.get("category"), need["amounts"], day, spoiled=True
+        left, used = _take(
+            fitting,
+            need["key"],
+            need.get("category"),
+            need["amounts"],
+            day,
+            spoiled=True,
+            article=article,
         )
+        if left and article.brand:
+            # 1.11: another brand's instead – bought because the article was not to be had
+            used += _take(
+                fitting, need["key"], need.get("category"), left, day, True, frozenset(article)
+            )[1]
         taken.extend({"name": p.item["name"], "text": _taken_text(p, part)} for p, part in used)
         if whole and used and any(same_thing(need["key"], key) for key in whole):
             _finish_pack(used[-1][0])
@@ -2420,12 +2728,13 @@ def _matches(
         amount = ingredient.get("amount")
         base_amount, unit = to_base(amount, ingredient.get("unit") or "")
         units = {unit} if amount is not None else set()
+        article = article_ids(manager, ingredient.get("product_id"))
         for pool in ctx["pools"]:
-            if id(pool) in seen or not _fits(pool.item, key, units):
+            if id(pool) in seen or not pool.serves(key, units, article):
                 continue
             if base_amount:
                 need = _need_in(
-                    float(base_amount) * scale, unit, pool, key, ingredient.get("category")
+                    float(base_amount) * scale, unit, pool, key, ingredient.get("category"), article
                 )
                 if need is not None and pool.amount < COVER_SHARE * need:
                     continue

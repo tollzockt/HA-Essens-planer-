@@ -15,7 +15,14 @@ import re
 from typing import Any
 
 from .ingredients import format_amount, guess_category, ingredient_key, parse_ingredient
-from .pricing import COUNT_UNITS, pack_text, package_need, piece_weight_known, to_pricing_base
+from .pricing import (
+    COUNT_UNITS,
+    PriceEntry,
+    pack_text,
+    package_need,
+    piece_weight_known,
+    to_pricing_base,
+)
 
 MAX_COUNT = 99
 # "2 × Butter", "2x Butter" – the count written in front of a to-do text
@@ -67,6 +74,13 @@ def multiplies(item: dict[str, Any], pack: tuple[float, str] | None) -> bool:
     return pack is None and bool(amounts) and not set(amounts) <= COUNT_UNITS
 
 
+def _article(item: dict[str, Any], pack: tuple[float, str] | None) -> PriceEntry | None:
+    """The article of a planned item as an entry, so the count is the packs of its price."""
+    if pack is None or item.get("source") != "plan" or not item.get("product_id"):
+        return None
+    return PriceEntry(name="", amount=pack[0], unit=pack[1], price=0.0, article=True)
+
+
 def natural_count(item: dict[str, Any], pack: tuple[float, str] | None = None) -> int:
     """The packs the item needs without the user's count: by its amounts and pack, else
     the packs of its price, else one (an article added by hand, a weight without a pack)."""
@@ -81,7 +95,7 @@ def natural_count(item: dict[str, Any], pack: tuple[float, str] | None = None) -
         return max(1, math.ceil(sum(amounts.values()) - 1e-6))
     if amounts and pack is not None:
         category = item.get("category") or guess_category(item_name(item))
-        need = package_need(amounts, key, pack[0], pack[1], False, category)
+        need = package_need(amounts, key, pack[0], pack[1], False, category, _article(item, pack))
         if need > 0:
             return max(1, math.ceil(need / pack[0] - 1e-6))
     packs = item.get("packs")
@@ -133,7 +147,7 @@ def quantity(item: dict[str, Any]) -> dict[str, Any]:
         amounts = item["amounts"]
         key = str(item.get("key") or ingredient_key(name))
         category = item.get("category") or guess_category(name)
-        wanted = package_need(amounts, key, pack[0], pack[1], False, category)
+        wanted = package_need(amounts, key, pack[0], pack[1], False, category, _article(item, pack))
         manual = item.get("source") != "plan"
         if abs(wanted - count * pack[0]) <= 0.01 * pack[0] or (
             manual and set(amounts) <= COUNT_UNITS

@@ -20,7 +20,9 @@ Im Browser: `python -m http.server 8765` im Repository starten und
 `http://localhost:8765/dev/harness/index.html?theme=dark&admin=1&user=Alex&tab=plan` öffnen
 (weitere Parameter: `sidebar=1`, `pref.<schlüssel>=<wert>`, `now=real`, `keep=1`,
 `stockask=0` – „Vor dem Einräumen auswählen“ aus: alles Abgehakte liegt schon im Vorrat;
-in `shot.js` als `--query stockask=0`).
+`rests=1` – „Gestern gekocht?“, ein Rezept auf Probe, Portionen im Vorrat;
+`ready=1` – fertiges Essen im Vorrat und im Rezeptbuch, „Neue Rezepte prüfen“ mit
+Vorschlägen, einem Link-Import und Korrekturen; in `shot.js` als `--query ready=1`).
 `window.harness` zeigt Aufrufe (`calls`, `services`, `unmocked`, `toasts`) und löst mit
 `harness.fire("shopping")` ein Änderungsereignis aus.
 

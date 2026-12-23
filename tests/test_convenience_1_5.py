@@ -325,9 +325,9 @@ async def test_ready_meals_in_planning(
 async def test_product_to_recipe_tags(
     hass: HomeAssistant, setup_integration: MockConfigEntry
 ) -> None:
-    """A recipe from a product gets "Fertiggericht" and its course like the bundled ready
-    meals: a main dish fills a meal slot, a dessert and a snack theirs, a drink is only a
-    drink."""
+    """A recipe from a product gets the tags of what it is (1.11.0: only a meal is a
+    "Fertiggericht", like the bundled ones): a main dish fills a meal slot, a dessert and a
+    snack theirs, a drink is only a drink."""
     from custom_components.essensplaner.products import ingest_offer, product_to_recipe
 
     manager = setup_integration.runtime_data
@@ -358,9 +358,9 @@ async def test_product_to_recipe_tags(
     assert lasagne["tags"] == ["Fertiggericht", "Hauptgericht"]
     assert manager._fits_meal(lasagne, MEAL_DINNER) and recipe_course(lasagne) == "main"
     tiramisu = product_to_recipe(manager, product("mg_2", "Tiramisu", key="tiramisu")["id"])
-    assert tiramisu["tags"] == ["Fertiggericht", "Dessert"]
+    assert tiramisu["tags"] == ["Dessert"]
     chips = product_to_recipe(manager, product("mg_3", "Kartoffelchips", key="chip")["id"])
-    assert chips["tags"] == ["Fertiggericht", "Snack"]
+    assert chips["tags"] == ["Snack"]
     punch = product_to_recipe(
         manager, product("mg_4", "Glühwein", kind="drinks", key="gluehwein")["id"]
     )

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from functools import lru_cache
 import math
 import re
 from typing import Any
@@ -196,6 +197,42 @@ _READY_PIECES: tuple[tuple[str, float], ...] = (
     ("pizza", 350.0),
     ("snack", 120.0),
 )
+# sorts of ready food (ready.Dish.id) of which one piece is one portion (1.11): "1 Joghurt" is
+# a cup. No frozen potatoes, nuggets or sweets: those are many small pieces
+_PORTION_DISHES = frozenset(
+    {
+        "naturjoghurt",
+        "joghurt",
+        "sahnejoghurt",
+        "eis",
+        "milchreis",
+        "dessert",
+        "mehlspeise",
+        "becher",
+        "kuchen",
+        "pizza",
+        "baguette",
+        "flammkuchen",
+        "lasagne",
+        "auflauf",
+        "snack",
+        "burger",
+        "becher-gericht",
+        "suppe",
+        "ravioli",
+        "schlemmerfilet",
+        "fish-chips",
+        "fertiggericht",
+    }
+)
+
+# ready food of many small pieces: "8 Frühlingsrollen", "4 Königsberger Klopse"
+_SMALL_PIECES_RE = re.compile(r"rolle|gyoza|klops")
+
+# a price nobody knows, by the sort of food (ready.rough_entry(), 1.11)
+SOURCE_ROUGH = "rough"
+# the pack of an article whose size nobody knows
+UNKNOWN_PACK = "Pck."
 
 _NOTE_AMOUNT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l)\b", re.IGNORECASE)
 _NOTE_COUNT_RE = re.compile(r"(\d+)\s*(?:Stück|Stk\.?|St\.)", re.IGNORECASE)
@@ -223,6 +260,22 @@ def _ready_piece(key: str) -> float | None:
     return None
 
 
+@lru_cache(maxsize=4096)
+def _portion_piece(key: str) -> float | None:
+    """The weight of one piece of ready food that is one portion ("joghurt": 150 g)."""
+    from .ready import dish_for  # its imports need this module
+
+    if _SMALL_PIECES_RE.search(fold(key)):
+        return None
+    dish = dish_for(key)
+    return dish.portion if dish is not None and dish.id in _PORTION_DISHES else None
+
+
+def _ready_weight(key: str) -> float | None:
+    """What one piece of a ready dish weighs (None: nothing of the kind)."""
+    return _ready_piece(key) or _portion_piece(key)
+
+
 def _full_key(name: str) -> str:
     return " ".join(_singular(w) for w in fold(name).split())
 
@@ -239,7 +292,8 @@ class PriceEntry:
     amount: float
     unit: str
     price: float
-    # default | user | offer_regular | offer | leaflet | rewe_online
+    # default | user | offer_regular | offer | leaflet | rewe_online; of an article (1.11):
+    # last (an older price) | coming (an announced offer); rough (nobody knows a price)
     source: str = "default"
     store: str | None = None
     spice: bool = False
@@ -247,11 +301,13 @@ class PriceEntry:
     aliases: list[str] = field(default_factory=list)
     store_id: str | None = None  # retailer id ("aldi-sued") of store specific prices
     updated: str | None = None
+    # 1.11: the price of one certain article: "1 Pck." / "1 Stück" of it is a pack of it
+    article: bool = False
 
     @property
     def real(self) -> bool:
         """True for a real price (own, learned, offer) – False for a rough estimate."""
-        return self.source != "default"
+        return self.source not in ("default", SOURCE_ROUGH)
 
     def as_dict(self) -> dict[str, Any]:
         """Serialize."""
@@ -294,6 +350,9 @@ def to_pricing_base(
     return base_amount, base_unit
 
 
+_TEA_RE = re.compile(r"(?<!\beis)tee$")
+
+
 def convert(
     amount: float,
     unit: str,
@@ -305,6 +364,8 @@ def convert(
     """Convert an amount in a pricing base unit into the target unit."""
     if unit == target:
         return amount
+    if unit == "Tüte" and target == "Stück" and _TEA_RE.search(key):
+        return amount  # "4 Beutel Schwarztee" are 4 of the box
     if unit in ("g", "ml") and target in ("g", "ml"):
         return amount  # 1 g ≈ 1 ml is good enough for estimates
     if unit in ("EL", "TL"):
@@ -330,7 +391,9 @@ def convert(
         return grams / size
     weight = _PIECE_WEIGHTS.get(key.replace(" ", "")) or _PIECE_WEIGHTS.get(_last_word(key))
     if not weight and (unit == "Stück" or target == "Stück"):
-        weight = _ready_piece(key)
+        weight = _ready_weight(key)
+    if not weight and target == "Stück" and unit in ("g", "ml") and category != LOOSE_CATEGORY:
+        return None  # "4 EL Olivenöl" of "1 Stück": a bottle, nobody knows what it holds
     if not weight and (unit == "Stück" or target == "Stück"):
         weight = 0.5 if spice else _CATEGORY_PIECE.get(category or "", 60.0)
     if unit == "Stück" and target in ("g", "ml") and weight:
@@ -351,6 +414,20 @@ def _fuzzy_hit(candidate: str, key: str) -> bool:
     return any(w == key or w.endswith(key) or w.startswith(key) for w in words) or (
         " " in key and key in candidate
     )
+
+
+_SEASONING_RE = re.compile(r"\w(?:gewuerz|salz)\b")
+
+
+def _same_food(name: str, key: str, entry: PriceEntry) -> bool:
+    """Is a price found by a part of a name one of the same sort of food (1.11): a ready
+    dish only by a ready dish ("Tiefkühlpizza" for "Pizza Tonno"), an ingredient never by one
+    ("Bistro Baguette" for "Baguette")? By the key it was found with or its own name."""
+    from .ready import same_food  # its imports need this module
+
+    if _SEASONING_RE.search(fold(name)) and guess_category(entry.name) == "Obst & Gemüse":
+        return False  # "Paprikagewürz" is no pepper
+    return same_food(name, key) or same_food(name, entry.name)
 
 
 def make_entry(item: dict[str, Any], source: str, store_id: str | None = None) -> PriceEntry | None:
@@ -444,15 +521,23 @@ class PriceIndex:
     def exact(self, name: str) -> PriceEntry | None:
         """Entry for the full or short key of a name."""
         for key in lookup_keys(name):
-            if key in self._index:
+            if key in self._index and (key in self._full or self._short_fits(name, key)):
                 return self._index[key]
         return None
 
+    def _short_fits(self, name: str, key: str) -> bool:
+        return _same_food(name, key, self._index[key])
+
     def fuzzy(self, name: str) -> PriceEntry | None:
-        """Entry whose key is part of a compound word of the name (longest key first)."""
+        """Entry whose key is part of a compound word of the name (longest key first) –
+        "Baguette" is no price of a "Bistro Baguette Salami" (1.11)."""
         for candidate in lookup_keys(name):
             for key in self.keys_by_length():
-                if len(key) >= 4 and _fuzzy_hit(candidate, key):
+                if (
+                    len(key) >= 4
+                    and _fuzzy_hit(candidate, key)
+                    and _same_food(name, key, self._index[key])
+                ):
                     return self._index[key]
         return None
 
@@ -514,12 +599,14 @@ class LayeredPriceBook:
                     return entry
         for key in keys:
             for layer in self.layers:
-                if (entry := layer.get(key)) is not None:
+                if (entry := layer.get(key)) is not None and _same_food(name, key, entry):
                     return entry
         for candidate in keys:
             for key, layer in self._merged_keys():
                 if _fuzzy_hit(candidate, key):
-                    return layer.get(key)
+                    entry = layer.get(key)
+                    if entry is not None and _same_food(name, key, entry):
+                        return entry
         return None
 
     def entries(self) -> list[PriceEntry]:
@@ -684,16 +771,79 @@ def ingredient_cost(ingredient: dict[str, Any], entry: PriceEntry) -> float | No
     per = unit_price(entry)
     if per is None:
         return None
+    if entry.article and (packs := _article_packs(need, need_unit, key, entry)) is not None:
+        return packs * entry.price
     price_per_unit, pack_unit = per
     category = ingredient.get("category") or guess_category(ingredient.get("name", ""))
     if need_unit in _PACKAGE_UNITS and need_unit != pack_unit and pack_unit in ("g", "ml"):
         # "1 Dose Mais" without size: one can as sold
         pack_amount, _ = to_pricing_base(entry.amount, entry.unit)
         return need * (pack_amount or 0) * price_per_unit
+    if _pack_by_piece(need_unit, *to_pricing_base(entry.amount, entry.unit), key, entry.spice):
+        return need * price_per_unit  # "1 Pck. Lasagne" of 3,49 € a piece (a receipt)
     converted = convert(need, need_unit, pack_unit, key, entry.spice, category)
     if converted is None:
         return None
     return converted * price_per_unit
+
+
+def rough_need(
+    amounts: dict[str, float], key: str, entry: PriceEntry, category: str | None = None
+) -> float:
+    """How many packs of a rough price (SOURCE_ROUGH) the amounts are (1.11). Nobody knows
+    the pack: pieces of unknown weight ("30 Marshmallows", "8 Nori-Blätter") are one of it at
+    most, a certain piece of ready food ("2 Pizza Tonno") what it weighs."""
+    size, unit = to_pricing_base(entry.amount, entry.unit)
+    if not size:
+        return 1.0
+    pieces = sum(a for u, a in amounts.items() if u in COUNT_UNITS)
+    other = {u: a for u, a in amounts.items() if u not in COUNT_UNITS}
+    packs = package_need(other, key, size, unit, entry.spice, category) / size
+    if pieces:
+        share = package_need({"": pieces}, key, size, unit, entry.spice, category) / size
+        portion = None if _ready_piece(key) else _portion_piece(entry.name)
+        if portion:
+            share = pieces * portion / size  # by its name: "Tiefkühlpizzen" has no key
+        known = portion is not None or piece_weight_known(key) or _ready_weight(key) is not None
+        packs += share if known else min(share, 1.0)
+    return packs
+
+
+def piece_is_pack(key: str, pack: float | None) -> bool:
+    """Is one piece of an article a pack of it ("2 Pizzen"), not "20 Chicken Nuggets" or "4
+    Croissants" (a pack of several pieces)?"""
+    if piece_weight_known(key) or (weight := _ready_weight(key)) is None:
+        return False
+    return not pack or pack < 2 * weight
+
+
+def _article_packs(need: float, unit: str, key: str, entry: PriceEntry) -> float | None:
+    """How many packs of a certain article (PriceEntry.article) a need is: "2 Pck.", "1
+    Dose" and "1 Stück" of it are packs, also when nobody knows their size. None: a need to
+    compare with the pack's size ("300 g", "3 Zwiebeln", "2 Stück" of a pack of 6)."""
+    _pack, pack_unit = to_pricing_base(entry.amount, entry.unit)
+    if unit == pack_unit != UNKNOWN_PACK:
+        return None  # "8 Rollen", "10 Stück"
+    if unit in _PACKAGE_UNITS:
+        return need
+    if unit == "Stück" and pack_unit != "Stück" and piece_is_pack(key, _pack):
+        return need
+    return 1.0 if pack_unit == UNKNOWN_PACK else None
+
+
+def _pack_by_piece(
+    unit: str, pack: float | None, pack_unit: str, key: str, spice: bool = False
+) -> bool:
+    """ "1 Pck. Lasagne" of a price for "1 Stück" (a receipt says no size): the piece is the
+    pack – not for what is counted ("1 Pck. Eier") or sold in tiny bags."""
+    return (
+        unit in _PACKAGE_UNITS
+        and pack_unit == "Stück"
+        and pack == 1
+        and not spice
+        and _last_word(key) not in _PCK_WEIGHTS
+        and (_ready_weight(key) is not None or not piece_weight_known(key))
+    )
 
 
 def package_need(
@@ -703,18 +853,28 @@ def package_need(
     pack_unit: str,
     spice: bool = False,
     category: str | None = None,
+    article: PriceEntry | None = None,
 ) -> float:
     """How much of a pack's unit the amounts need (amounts: base unit -> amount from
-    aggregate(); a can / jar / cup counts as one pack, an unknown conversion as one)."""
+    aggregate(); a can / jar / cup counts as one pack, an unknown conversion as one).
+    article: the entry of a certain article (1.11, see _article_packs())."""
     total = 0.0
     for unit, amount in amounts.items():
         pricing_unit = "Stück" if unit in COUNT_UNITS else unit
+        if article is not None and article.article:
+            packs = _article_packs(amount, pricing_unit, key, article)
+            if packs is not None:
+                total += packs * pack_amount
+                continue
         if (
             pricing_unit in _PACKAGE_UNITS
             and pricing_unit != pack_unit
             and pack_unit in ("g", "ml")
         ):
             total += amount * pack_amount  # one can/jar/cup = one pack
+            continue
+        if _pack_by_piece(pricing_unit, pack_amount, pack_unit, key, spice):
+            total += amount
             continue
         converted = convert(amount, pricing_unit, pack_unit, key, spice, category)
         if converted is None:
@@ -728,10 +888,12 @@ def package_cost(
     amounts: dict[str, float], key: str, entry: PriceEntry, category: str | None = None
 ) -> tuple[float, int] | None:
     """Cost when buying whole packages. amounts: base unit -> amount (from aggregate())."""
+    if entry.article and not amounts:
+        return round(entry.price, 2), 1  # a certain article without an amount: one of it
     pack_amount, pack_unit = to_pricing_base(entry.amount, entry.unit)
     if not pack_amount:
         return None
-    total = package_need(amounts, key, pack_amount, pack_unit, entry.spice, category)
+    total = package_need(amounts, key, pack_amount, pack_unit, entry.spice, category, entry)
     if total <= 0:
         return None
     packs = max(1, math.ceil(total / pack_amount - 1e-6))
@@ -752,7 +914,7 @@ def pack_fit(
     pack_amount, pack_unit = to_pricing_base(entry.amount, entry.unit)
     if not pack_amount:
         return None
-    need = package_need(amounts, key, pack_amount, pack_unit, entry.spice, category)
+    need = package_need(amounts, key, pack_amount, pack_unit, entry.spice, category, entry)
     if need <= 0:
         return None
     return packs * pack_amount / need
@@ -779,11 +941,12 @@ def item_cost(
     """Cost of a shopping item in whole packs: (price, packs).
 
     amounts as in aggregate() (base unit -> amount). Without amounts: None, or one pack
-    with count_as_packs (manually added items like 'Butter'). With count_as_packs a plain
-    count of a product sold by weight/volume ('2 Butter', '2 Milch') means packs.
+    with count_as_packs (manually added items like 'Butter') and for a certain article. With
+    count_as_packs a plain count of a product sold by weight/volume ('2 Butter', '2 Milch')
+    means packs.
     """
     if not amounts:
-        if not count_as_packs or entry.price is None:
+        if not (count_as_packs or entry.article) or entry.price is None:
             return None
         return round(entry.price, 2), 1
     if count_as_packs and set(amounts) <= COUNT_UNITS:

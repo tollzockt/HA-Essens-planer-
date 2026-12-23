@@ -104,6 +104,7 @@ const REASON_CHIP = {
   manual: ["📌 manuell", "", "Von dir hier einsortiert"],
   preferred: ["⭐ immer hier", "", "Kaufst du immer in diesem Laden"],
   favorite: ["⭐ Lieblingsprodukt", "", "Dein Lieblingsprodukt gibt es in diesem Laden"],
+  product: ["📍 nur hier", "", "Diesen Artikel gibt es nur in diesem Laden"],
   // "drugstore" (1.4: Drogerie / Haushalt at the drugstore) needs no chip: like the main
   // store's items, the store card says it
 };
@@ -126,6 +127,28 @@ const unitPriceText = (price, base) => {
   if (base === "g") return `${eur(price * 1000)}/kg`;
   if (base === "ml") return `${eur(price * 1000)}/l`;
   return `${eur(price)}/${base}`;
+};
+/* 1.11: the name in an ingredient line, folded – read like ingredients.parse_ingredient():
+ * "ca. 1/2 Pck. Bistro Baguette (250 g), aufgebacken" → "bistro baguette" */
+const LINE_UNITS = new Set(
+  (
+    "g gr gramm gram grams kg kilo kilogramm mg milligramm ml milliliter l liter ltr cl zentiliter dl deziliter el essl essloeffel tbsp tablespoon tablespoons " +
+    "tl teel teeloeffel tsp teaspoon teaspoons prise prisen pr pinch msp messerspitze messerspitzen bund bd bunch dose dosen ds can cans pck paeckchen packung " +
+    "packungen pk pkg pkt paket pack stueck stk st stck piece pieces zehe zehen clove cloves scheibe scheiben slice slices becher glas glaeser jar tasse tassen " +
+    "cup cups handvoll wuerfel zweig zweige sprig sprigs blatt blaetter spritzer schuss stange stangen kopf koepfe knolle knollen tafel tafeln flasche flaschen " +
+    "tuete tueten beutel schale schalen netz rolle rollen wl waschladung waschladungen portion portionen oz ounce ounces lb lbs pound pounds"
+  ).split(" ")
+);
+const plainName = (text) => fold(text).normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+const lineName = (line) => {
+  let text = fold(line).replace(/[¼½¾⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞]/g, " 1/2 ").replace(/\s+/g, " ").trim().replace(/^(?:(?:ca|circa|etwa|ungefaehr)(?![a-z])\.?|~)\s*/, "");
+  const amount = text.match(/^(?:\d+ \d+\/\d+|\d+\/\d+|\d+(?:[.,]\d+)?)(?:\s*(?:-|–|—|bis)\s*(?:\d+ \d+\/\d+|\d+\/\d+|\d+(?:[.,]\d+)?))?\s*(.*)$/);
+  if (amount) {
+    text = amount[1];
+    const unit = text.match(/^([a-z]+)\.?(?=[\s,(])\s*(.+)$/);
+    if (unit && LINE_UNITS.has(unit[1])) text = unit[2];
+  }
+  return plainName(text.replace(/\((?:n|en|e|s|er|nen)\)/g, "").replace(/\s*\([^)]*\)\s*/g, " ").split(",")[0]);
 };
 const packText = (amount, unit) => {
   const n = Number(amount);
@@ -164,10 +187,10 @@ const splitQuantity = (text) => {
   return m ? { prefix: m[1].replace(/\s+$/, "") + " ", query: value.slice(m[0].length).trim() } : { prefix: "", query: value.trim() };
 };
 
-/** Error text for the user; a new command the running backend does not know yet means
- * the files were updated (HACS) but Home Assistant was not restarted. */
+/** Error text for the user; a new command (1.11: or a new field of one) the running backend
+ * does not know yet means the files were updated (HACS) but Home Assistant was not restarted. */
 const errText = (err) =>
-  err?.code === "unknown_command"
+  err?.code === "unknown_command" || (err?.code === "invalid_format" && /extra keys not allowed/.test(err.message))
     ? "Diese Funktion ist neu – bitte Home Assistant einmal neu starten, damit das Update vollständig geladen ist."
     : err?.message || err?.code || String(err);
 
@@ -342,6 +365,27 @@ const KIND_LABELS = { meal: "🍽️ Mahlzeit", breakfast: "☕ Frühstück", sn
 // kinds that fill a meal slot on their own; the others come "Dazu" (extras of a meal)
 const SLOT_KINDS = new Set(["meal", "breakfast", "snack"]);
 const SLOT_KIND = { fruehstueck: "breakfast", snack: "snack" };
+/* 1.11: ready food (a frozen pizza, a yoghurt) as recipes, "Neue Rezepte prüfen" */
+const READY_KINDS = ["meal", "snack", "dessert", "breakfast", "side", "drink"];
+const READY_MAX = 20; // portions of one pack (ready.MAX_SERVINGS)
+// kinds that join a planned dish instead of taking its place (kinds.PART_KINDS)
+const PART_KINDS = new Set(["dessert", "drink", "side", "component"]);
+const portionsText = (n) => `${num(n)} ${Number(n) === 1 ? "Portion" : "Portionen"}`;
+/** "🍽️ Mahlzeit · 1 Portion" of {kind, servings}. */
+const readyText = (r) => `${KIND_LABELS[r.kind] || r.kind} · ${portionsText(r.servings || 1)}`;
+/** Some names in a sentence: "A, B …". */
+const someNames = (names, max = 2) => `${names.slice(0, max).join(", ")}${names.length > max ? " …" : ""}`;
+/** 1.11: things on the list nobody knows a price of come on top of the sum. */
+const noPriceText = (n) => (n === 1 ? "Eine Sache ohne Preis kommt noch dazu." : `${n} Sachen ohne Preis kommen noch dazu.`);
+/** Where the price of a linked article comes from, honestly (economy.py: product.state). */
+const priceNote = ({ state, store, seen, valid_from: from }) => {
+  const at = store ? ` bei ${store}` : "";
+  const day = dayText(seen);
+  if (state === "offer") return `Angebot${at}`;
+  if (state === "coming") return `Angebot${at}${dayText(from || seen) ? ` ab ${dayText(from || seen)}` : ", gilt noch nicht"}`;
+  if (state === "last") return `letzter bekannter Preis${at}${day ? ` vom ${day}` : ""}`;
+  return `Preis${store ? ` von ${store}` : ""}${day ? `, Stand ${day}` : ""}`;
+};
 const MEAL_NAMES = { fruehstueck: "Frühstück", mittagessen: "Mittagessen", snack: "Snack", abendessen: "Abendessen" };
 const htmlNode = (html) => {
   const box = document.createElement("template");
@@ -759,7 +803,7 @@ const STYLE = `
   .picklist.dazu { max-height: 190px; }
   .pick.part.sel::after { content: "✓"; margin-left: 6px; color: var(--ep-primary); font-weight: 600; }
   .grid3 { display: grid; grid-template-columns: 1fr 1fr 90px; gap: 10px; }
-  @media (max-width: 600px) { .grid3 { grid-template-columns: 1fr 1fr; } }
+  @media (max-width: 600px) { .grid3 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
   .tagrow { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; scrollbar-width: thin; }
   .tagrow .chip { flex: none; }
 
@@ -839,13 +883,14 @@ const STYLE = `
   .infobox { padding: 14px 16px; margin-bottom: 14px; border-left: 4px solid var(--ep-primary); }
   .costbox { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; }
   .costbox .big { font-size: 20px; font-weight: 700; color: var(--ep-green); }
+  .costbox.home b { color: var(--ep-green); }
   .strategy { display: flex; flex-direction: column; gap: 6px; }
   .strategy label { display: flex; gap: 10px; align-items: flex-start; padding: 9px 11px; border: 1px solid var(--ep-divider); border-radius: 10px; cursor: pointer; }
   .strategy label:has(input:checked) { border-color: var(--ep-primary); background: var(--ep-accent-bg); }
   .pricerow { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--ep-divider); }
 
   /* cooking mode */
-  .cook { position: fixed; inset: 0; z-index: 20; background: var(--primary-background-color, #fafafa); color: var(--primary-text-color); display: grid; grid-template-rows: auto 1fr auto auto; animation: fade .15s; }
+  .cook { position: fixed; inset: 0; z-index: 20; background: var(--primary-background-color, #fafafa); color: var(--primary-text-color); display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr auto auto; animation: fade .15s; }
   .cook-head { display: flex; align-items: center; gap: 12px; padding: calc(12px + var(--ep-safe-top)) 16px 12px; background: var(--ep-card); box-shadow: 0 1px 4px rgba(0,0,0,.1); }
   .cook-head .t { font-size: 19px; font-weight: 600; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .cook-main { display: grid; grid-template-columns: minmax(240px, 320px) 1fr; gap: 16px; padding: 16px; overflow: hidden; min-height: 0; }
@@ -1244,6 +1289,9 @@ const STYLE = `
   .prcard .sotop:hover .pname { text-decoration: underline; }
   .prcard .sotop:focus-visible { outline: 2px solid var(--ep-primary); outline-offset: -2px; }
   .soffer .soimg .imgph { font-size: 30px; }
+  .card.opens { cursor: pointer; }
+  .card.opens:hover .pname, .card.opens:hover .ot { text-decoration: underline; }
+  .card.opens [role="button"]:focus-visible { outline: 2px solid var(--ep-primary); outline-offset: 2px; border-radius: 6px; }
   .sofav { position: absolute; top: 4px; right: 4px; width: 40px; height: 40px; font-size: 21px; color: var(--ep-secondary-text); }
   .sofav.on { color: #f4b400; }
   /* shopping list: picture and product */
@@ -1845,6 +1893,69 @@ const STYLE = `
     .sowhen { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
     .sowhen > * { flex: none; }
   }
+  /* 1.11: new recipes to look at, ready food */
+  .rvfield { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; margin: 0 0 12px; padding: 8px 14px; font: inherit; color: inherit; text-align: left; cursor: pointer; background: var(--ep-accent-bg); border: 1px solid color-mix(in srgb, var(--ep-primary) 45%, transparent); }
+  .rvfield:hover { border-color: var(--ep-primary); }
+  .rvfield:focus-visible { outline: 2px solid var(--ep-primary); outline-offset: 2px; }
+  .rvfield .rvico { flex: none; font-size: 22px; line-height: 1; }
+  .rvfield .rvtxt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .rvfield .rvtxt b { font-size: 15px; font-weight: 600; }
+  .rvfield .rvn { flex: none; min-width: 26px; height: 26px; padding: 0 8px; border-radius: 13px; background: var(--ep-primary); color: var(--ep-on-primary); font-size: 14px; font-weight: 700; line-height: 26px; text-align: center; }
+  .rvfield .rvgo { flex: none; font-size: 22px; line-height: 1; color: var(--ep-secondary-text); }
+  .rvlist { display: flex; flex-direction: column; gap: 12px; }
+  .rvlist:empty { display: none; }
+  .rvhead { display: flex; align-items: center; gap: 8px; min-height: 44px; margin-top: 4px; }
+  .rvhead h3 { margin: 0; flex: 1; font-size: 16px; font-weight: 600; }
+  .rvcard { border: 1px solid var(--ep-divider); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; scroll-margin: 76px; }
+  .rvcard.hot { border-color: var(--ep-primary); box-shadow: 0 0 0 1px var(--ep-primary); }
+  .rvtop { display: flex; gap: 12px; align-items: flex-start; }
+  .rvimg { flex: none; width: 72px; height: 72px; border-radius: 10px; border: 1px solid var(--ep-divider); overflow: hidden; background: #fff; color: #212121; display: flex; align-items: center; justify-content: center; font-size: 38px; }
+  .rvimg:has(.imgph) { background: var(--ep-accent-bg); }
+  .rvimg img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .rvmain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .rvname { font-size: 16px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
+  .rvcost b { font-size: 16px; }
+  .rvcost .meta { display: block; }
+  .kindpick { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .kindpick .chip { min-height: 44px; padding: 0 6px; font-size: 13.5px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap; }
+  .stepline { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; font-size: 14.5px; }
+  .stepline .icon { width: 44px; height: 44px; border: 1px solid var(--ep-divider); }
+  .stepline .icon[disabled] { opacity: .35; pointer-events: none; }
+  .stepline .stepn { min-width: 26px; text-align: center; font-size: 17px; }
+  .stepline .stepgrp { display: inline-flex; align-items: center; gap: 6px; }
+  .rvbtns { display: flex; flex-wrap: wrap; gap: 6px; }
+  .rvbtns .btn { flex: 1 1 auto; justify-content: center; min-height: 44px; padding: 6px 10px; }
+  .rvsrc { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+  .rvsrc .btn { flex: none; min-height: 44px; }
+  details.rvmore { flex: 1; min-width: 0; }
+  details.rvmore > summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; gap: 6px; font-size: 14.5px; font-weight: 500; list-style: none; }
+  details.rvmore > summary::-webkit-details-marker { display: none; }
+  details.rvmore > summary::after { content: "▾"; opacity: .6; transition: transform .15s; }
+  details.rvmore:not([open]) > summary::after { transform: rotate(-90deg); }
+  details.rvmore > summary:focus-visible { outline: 2px solid var(--ep-primary); outline-offset: 2px; border-radius: 6px; }
+  details.rvmore ul { font-size: 14px; }
+  .rvtexts { margin: 0; padding-left: 20px; font-size: 14px; line-height: 1.5; }
+  .rvset { border-top: 1px solid var(--ep-divider); margin-top: 16px; padding-top: 6px; display: flex; flex-direction: column; }
+  .rvset .switch { min-height: 48px; font-size: 14.5px; gap: 10px; line-height: 1.35; }
+  .rvset .switch input { width: 20px; height: 20px; flex: none; }
+  .modal .mfoot .rvstate { flex: 1 1 100%; font-size: 13.5px; }
+  .modal .mfoot .ferr { flex: 1 1 100%; }
+  .rvlist[inert] { opacity: .55; }
+  .modal .mfoot .rvstate:empty { display: none; }
+  .rvcard:focus { outline: none; }
+  .rdyrow { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 6px 6px 12px; border-radius: 12px; background: var(--ep-accent-bg); font-size: 14px; }
+  .rdyrow > span { flex: 1; min-width: 0; }
+  .rdyrow .btn { min-height: 44px; }
+  .prdetail { display: flex; flex-direction: column; gap: 12px; }
+  .ilinks { display: flex; flex-direction: column; gap: 3px; margin-top: -6px; font-size: 13px; color: var(--ep-secondary-text); }
+  .ilinks:empty { display: none; }
+  .ilinks .off { color: var(--ep-orange); }
+  @media (max-width: 600px) {
+    .modal .mfoot .btn { min-height: 44px; }
+    .modal.rvmodal .btn, .modal.rvmodal input:not([type=checkbox]), .modal.rvmodal select { min-height: 44px; }
+    .modal.rvmodal .mhead .icon { width: 44px; height: 44px; }
+    .kindpick .chip { font-size: 13px; }
+  }
   /* 1.10: the new navigation – :host([newnav]) */
   .nic { width: 24px; height: 24px; display: block; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
   .nhead { background: var(--primary-background-color, #fafafa); color: var(--primary-text-color); box-shadow: none; }
@@ -2301,6 +2412,13 @@ class EssensplanerPanel extends HTMLElement {
     }
   }
 
+  /** The data now, not only after the change event: a dialog shows what was just made. */
+  _reloadNow(change) {
+    this._pendingChanges.add(change);
+    clearTimeout(this._reloadTimer);
+    return this._load();
+  }
+
   _scheduleReload(change) {
     this._pendingChanges.add(change || "");
     clearTimeout(this._reloadTimer);
@@ -2567,6 +2685,7 @@ class EssensplanerPanel extends HTMLElement {
 
   _renderContent() {
     if (!this._data) return;
+    this._reviewSync();
     if (this._nav === "new") return this._renderNavContent();
     this.shadowRoot.querySelectorAll(".tab").forEach((tab) => tab.classList.toggle("active", tab.dataset.tab === this._tab));
     if (this._shownTab !== this._tab) {
@@ -2797,18 +2916,22 @@ class EssensplanerPanel extends HTMLElement {
     head.classList.toggle("sub", Boolean(page));
     put(root.querySelector(".ntitle"), esc(title));
     root.querySelector(".nback").hidden = !page;
-    // the bar: what is open on the list is the only number that helps
+    // the bar: only numbers that ask for something – what is open on the list, the new
+    // recipes to look at (1.11)
+    const waiting = this._reviewData()?.items.length || 0;
     const open = (this._data.shopping || []).filter((i) => i.status !== "completed").length;
     root.querySelectorAll(".nb").forEach((b) => {
       const on = b.dataset.nav === dest;
       b.classList.toggle("on", on);
       if (on) b.setAttribute("aria-current", "page");
       else b.removeAttribute("aria-current");
-      if (b.dataset.nav !== "shopping") return;
+      const count = { shopping: open, recipes: waiting }[b.dataset.nav];
+      if (count === undefined) return;
       const badge = b.querySelector(".nbadge");
-      badge.hidden = !open;
-      badge.textContent = open > 99 ? "99+" : open;
-      b.setAttribute("aria-label", open ? `Einkauf, ${open} offen` : "Einkauf");
+      badge.hidden = !count;
+      badge.textContent = count > 99 ? "99+" : count;
+      const name = NAV.find(([id]) => id === b.dataset.nav)[1];
+      b.setAttribute("aria-label", count ? `${name}, ${count} ${b.dataset.nav === "shopping" ? "offen" : "zu prüfen"}` : name);
     });
     const segs = root.querySelector(".nsegs");
     segs.hidden = !NAV_SEGS[dest];
@@ -2882,6 +3005,7 @@ class EssensplanerPanel extends HTMLElement {
         { emoji: "🌐", label: "Von einer Internetseite", hint: "Adresse einfügen, Zutaten und Schritte kommen von selbst", action: "import" },
       ]],
       recipes: ["Rezepte", [
+        this._reviewData() && { emoji: "🆕", label: "Neue Rezepte prüfen", hint: this._reviewText() || "Gerade wartet nichts auf dich", action: "review-open" },
         { emoji: "🧊", label: "Was kann ich kochen?", hint: "Zutaten eingeben, passende Rezepte sehen", action: "cook-with" },
         sort("recipes", "Rezepte sortieren"),
         { emoji: "💾", label: "Sichern und teilen", action: "backup" },
@@ -3188,6 +3312,7 @@ class EssensplanerPanel extends HTMLElement {
     const filtered = Boolean(this._search.trim() || this._favOnly || this._seasonOnly || this._fitsOnly || trialOnly || this._activeFilters().length);
     const reset = filtered ? `<div class="row" style="justify-content:center;margin:12px 0 0"><button class="btn" data-action="recipes-all">Alle Rezepte zeigen</button></div>` : "";
     return `
+      ${this._reviewFieldHtml()}
       ${this._findRow(input)}
       <div class="nchips" role="group" aria-label="Schnellfilter"><span class="nactive">${this._activeChips()}</span>${this._recipeToggles()}</div>
       <div class="ncount meta">${recipes.length} ${recipes.length === 1 ? "Rezept" : "Rezepte"} · ${esc(SORTS[this._sort] || "")}</div>
@@ -3383,7 +3508,7 @@ class EssensplanerPanel extends HTMLElement {
     const img = recipe?.image && safeUrl(recipe.image);
     const meta = [
       up.time ? `${up.time} Uhr` : "",
-      up.entry.servings ? `${up.entry.servings} Portionen` : "",
+      up.entry.servings ? portionsText(up.entry.servings) : "",
       recipe?.total_time && !up.entry.from_stock && !up.entry.leftover_of ? `⏱ ${recipe.total_time} min` : "",
       up.entry.note || "",
     ].filter(Boolean);
@@ -3431,7 +3556,7 @@ class EssensplanerPanel extends HTMLElement {
             const warm = entry.leftover_of || entry.from_stock;
             const sub = [entry.servings ? `👥 ${entry.servings}` : "", recipe?.total_time && !warm ? `⏱ ${recipe.total_time} min` : "", entry.not_cooked ? "nicht gekocht" : "", recipe?.trial && !warm ? (recipe.trial.origin === "ai" && !recipe.trial.base_name ? "🤖 neu erfunden" : "🔁 abgewandelt") : "", entry.note || "", extras, leftText, drinks].filter(Boolean).join(" · ");
             const mc = weekCosts?.[iso]?.[mealId];
-            const costHtml = mc?.cost != null && !mc.leftover ? `<span class="cost">≈ ${eur(mc.cost)}</span>${mc.on_offer?.length ? `<span class="tagoffer" title="Im Angebot: ${esc(mc.on_offer.join(", "))}">🏷️ ${mc.on_offer.length}</span>` : ""}` : "";
+            const costHtml = mc?.home && !mc.leftover && !entry.cooked ? '<span class="cost" title="Alles dafür ist im Vorrat">🏠 im Vorrat</span>' : mc?.cost >= 0.005 && !mc.leftover ? `<span class="cost">${this._roughCost(entry.recipe_id) ? "grob " : ""}≈ ${eur(mc.cost)}</span>${mc.on_offer?.length ? `<span class="tagoffer" title="Im Angebot: ${esc(mc.on_offer.join(", "))}">🏷️ ${mc.on_offer.length}</span>` : ""}` : "";
             const thumb = recipe?.image && safeUrl(recipe.image)
               ? `<span class="thumb" ${bg(recipe.image)}></span>`
               : `<span class="thumb">${entry.cooked ? "✅" : entry.from_stock ? "🍲" : recipe ? dishEmoji(recipe.name) : "📝"}</span>`;
@@ -3518,7 +3643,7 @@ class EssensplanerPanel extends HTMLElement {
 
   /** One answer per question: its buttons are off until it came back. */
   async _once(el, run) {
-    const buttons = [...(el.closest(".ask, .vask, .mfoot")?.querySelectorAll("button") || [el])];
+    const buttons = [...(el.closest(".ask, .vask, .rvbtns, .mfoot")?.querySelectorAll("button") || [el])];
     for (const b of buttons) b.disabled = true;
     try {
       return await run();
@@ -3612,7 +3737,9 @@ class EssensplanerPanel extends HTMLElement {
     // 1.9: what the week costs at the till (whole packs, after the stock) – the number of
     // the preview, the sensor and the voice answer
     const till = res.till ?? res.total;
-    const hint = `An der Kasse, mit ganzen Packungen und ohne das, was im Vorrat ist. Die Gerichte selbst verbrauchen ≈ ${eur(res.total)}.`;
+    const hint = `An der Kasse, mit ganzen Packungen und ohne das, was im Vorrat ist. Die Gerichte selbst verbrauchen ≈ ${eur(res.total)}.${res.no_price ? ` ${noPriceText(res.no_price)}` : ""}`;
+    // 1.11: nothing costs 0 €: a price is missing (they say how many in "Budget und Kosten")
+    if (!till && res.no_price) return `<span class="budget" title="${esc(hint)}">💶 Preis fehlt</span>`;
     if (!budget) return till ? `<span class="budget" title="${esc(hint)}">💶 ≈ ${eur(till)}</span>` : "";
     const ratio = till / budget;
     const cls = ratio > 1 ? "over" : ratio > 0.85 ? "warn" : "";
@@ -3657,6 +3784,12 @@ class EssensplanerPanel extends HTMLElement {
     return list.sort(sorters[this._sort] || sorters.fav);
   }
 
+  /** 1.11: is something in the recipe only priced by a rule of thumb? */
+  _roughCost(id) {
+    const rough = this._data.recipe_rough;
+    return Array.isArray(rough) ? rough.includes(id) : Boolean(rough?.[id]);
+  }
+
   _renderRecipes() {
     const tags = [...new Set(this._data.recipes.flatMap((r) => r.tags || []))].sort((a, b) => a.localeCompare(b, "de"));
     // 1.9: dishes on trial are shown on their own – they are not in the recipe book yet
@@ -3666,7 +3799,7 @@ class EssensplanerPanel extends HTMLElement {
     const cards = recipes
       .map((r) => {
         const perServing = this._data.recipe_costs?.[r.id];
-        const meta = [r.total_time ? `⏱ ${r.total_time} min` : "", perServing ? `💶 ≈ ${eur(perServing)}/Port.` : "", r.cooked_count ? `🍳 ${r.cooked_count}×` : ""].filter(Boolean).join(" · ");
+        const meta = [r.total_time ? `⏱ ${r.total_time} min` : "", perServing >= 0.005 ? `💶 ${this._roughCost(r.id) ? "grob " : ""}≈ ${eur(perServing)}/Port.` : "", r.cooked_count ? `🍳 ${r.cooked_count}×` : ""].filter(Boolean).join(" · ");
         const season = this._seasonOf(r.id);
         // 1.5.1: a picture (not a background): small pictures are not blown up (lowres, see
         // _imageLoaded()); phones show the card as a row with a thumbnail
@@ -3686,7 +3819,9 @@ class EssensplanerPanel extends HTMLElement {
       })
       .join("");
     if (this._nav === "new") return this._recipesPageHtml(recipes, cards, trials, trialOnly);
+    const review = this._reviewFieldHtml();
     return `
+      ${review}
       <div class="row recfind">
         <input type="search" placeholder="🔍 Rezepte oder Zutaten suchen …" value="${esc(this._search)}" data-input="search" data-focuskey="search" style="flex:1;min-width:200px">
         <select data-change="sort" title="Sortierung">${Object.entries(SORTS).map(([k, v]) => `<option value="${k}" ${k === this._sort ? "selected" : ""}>${v}</option>`).join("")}</select>
@@ -3697,6 +3832,7 @@ class EssensplanerPanel extends HTMLElement {
         <button class="btn primary" data-action="new-recipe">＋ Neues Rezept</button>
         <button class="btn" data-action="import">🌐 Von URL importieren</button>
         <button class="btn" data-action="cook-with">🧊 Was kann ich kochen?</button>
+        ${!review && this._reviewData() ? `<button class="btn" data-action="review-open">🆕 Neue Rezepte prüfen</button>` : ""}
         ${this._aiSortButton("recipes")}
         <span class="spacer"></span>
         <button class="btn ghost" data-action="backup">💾 Sichern & Teilen</button>
@@ -3918,7 +4054,7 @@ class EssensplanerPanel extends HTMLElement {
     const coveredHtml = covered.length
       ? `<div class="card instock"><button class="ishead" data-action="instock-toggle" aria-expanded="${this._inStockOpen ? "true" : "false"}">🏠 Im Vorrat vorhanden <span class="meta">${covered.length} ${covered.length === 1 ? "Zutat" : "Zutaten"} ${this._inStockOpen ? "▾" : "▸"}</span></button>${
           this._inStockOpen
-            ? covered.map((c) => `<div class="isrow"><div class="txt"><div>${esc(c.summary)}</div><div class="meta">${esc([c.stock && c.stock !== c.summary ? `brauchst ${c.stock}` : "", (c.recipes || []).join(", ")].filter(Boolean).join(" · "))}</div></div><button class="btn small" data-action="stock-buy" data-key="${esc(c.key)}" title="Trotzdem auf die Einkaufsliste setzen">trotzdem kaufen</button></div>`).join("")
+            ? covered.map((c) => `<div class="isrow"><div class="txt"><div>${esc(c.summary)}</div><div class="meta">${esc([c.stock && c.stock !== c.summary ? `brauchst ${c.stock}` : "", (c.recipes || []).join(", ")].filter(Boolean).join(" · "))}</div></div><button class="btn small" data-action="stock-buy" data-key="${esc(c.key)}" data-pid="${esc(c.product_id || "")}" title="Trotzdem auf die Einkaufsliste setzen">trotzdem kaufen</button></div>`).join("")
             : ""
         }</div>`
       : "";
@@ -4121,6 +4257,20 @@ class EssensplanerPanel extends HTMLElement {
     return shown.join("");
   }
 
+  /** 1.11: a group of the stock that is ready food: {kind, servings (of one pack), recipe_id}. */
+  _stockReady(g) {
+    if (!g || g.dish) return null;
+    return g.ready || (this._data.inventory?.items || []).find((i) => i.ready && (g.ids || []).includes(i.id))?.ready || null;
+  }
+
+  /** "🍽️ Einplanen" of ready food in the stock. */
+  _stockPlan(g) {
+    const ready = this._stockReady(g);
+    const packs = g.pack ? Number(g.amount) / g.pack : STOCK_WEIGHT[g.unit] ? 1 : Number(g.amount) || 1;
+    const row = (this._data.inventory?.items || []).find((i) => i.ready && g.ids.includes(i.id));
+    this._openReady({ item_id: row?.id || g.ids[0], name: g.product?.title || g.name, image: g.product?.image || this._recipe(ready.recipe_id)?.image, ready, price: `Im Vorrat: ${g.qty_text || g.amount_text || ""}`, plan: true, packs });
+  }
+
   _ruleBadge(rule) {
     const min = rule.pack ? num(rule.minimum) : rule.minimum_text || num(rule.minimum);
     return `<span class="bdg rule ${rule.missing ? "warn" : ""}" title="Mindestbestand: ${esc(rule.minimum_text || min)}">📌 min. ${esc(min)}</span>`;
@@ -4146,7 +4296,8 @@ class EssensplanerPanel extends HTMLElement {
     const row = (g) => {
       const title = g.product?.title && !fold(g.product.title).includes(fold(g.name)) ? g.product.title : "";
       const rest = g.pack && g.rest > 0 && g.rest_text ? `<span class="vrest">angebrochen${g.count >= 1 ? `: ${esc(g.rest_text)}` : ""}</span>` : "";
-      const sub = [this._stockLotsHtml(g), rest, title ? `<span>${esc(title)}</span>` : "", g.note ? `<span>${esc(g.note)}</span>` : "", g.rule ? this._ruleBadge(g.rule) : ""].filter(Boolean).join("");
+      const ready = this._stockReady(g);
+      const sub = [this._stockLotsHtml(g), rest, ready ? `<span class="bdg">${esc(KIND_LABELS[ready.kind] || "")}</span>` : "", title ? `<span>${esc(title)}</span>` : "", g.note ? `<span>${esc(g.note)}</span>` : "", g.rule ? this._ruleBadge(g.rule) : ""].filter(Boolean).join("");
       const id = esc(g.ids[0]);
       const key = esc(g.key);
       const name = esc(g.name);
@@ -4483,7 +4634,9 @@ class EssensplanerPanel extends HTMLElement {
         .filter(Boolean)
         .map((l) => `<button type="button" class="chip ${st.location === l.id ? "active" : ""}" data-loc="${esc(l.id)}" aria-pressed="${st.location === l.id}">${l.emoji} ${esc(l.label)}</button>`)
         .join("");
+    const ready = this._stockReady(g);
     const body = `<div class="stockadd" style="display:flex;flex-direction:column;gap:12px">
+      ${ready ? `<div class="rdyrow"><span>${esc(readyText(ready))}${g.pack ? " je Packung" : ""}</span><button type="button" class="btn small primary splan">🍽️ Einplanen</button></div>` : ""}
       <div><label class="field">Was?<input class="sname" value="${esc(g?.name || "")}" placeholder="z. B. „Spätzle“ oder „2 Dosen Tomaten“" autocomplete="off" autocapitalize="sentences" enterkeyhint="done"></label>${g ? "" : '<div class="sgst" role="listbox"></div>'}</div>
       <div class="amt"${g?.dish ? " hidden" : ""}>
         <label class="field">Menge je Packung<input class="spack" inputmode="decimal" value="${esc(numIn(pack))}" placeholder="${g ? (plain ? "keine" : "") : "z. B. 400"}" autocomplete="off"></label>
@@ -4750,8 +4903,17 @@ class EssensplanerPanel extends HTMLElement {
         else if (!view) this._toastStock(`📌 ${text}: Mindestbestand gespeichert`, res);
         else if (g) this._toastStock(`🏠 ${view.name} gespeichert`, res);
         else this._toastStock(`🏠 ${view.qty_text ? `${view.qty_text} ` : ""}${view.name} liegt jetzt im Vorrat${view.location_label ? ` (${view.location_label})` : ""}`, res);
+        return view;
       };
       root.querySelector(".ssave").addEventListener("click", save);
+      // 1.11: "Einplanen" saves first what was changed here
+      const typed = () => JSON.stringify([name.value, packIn.value, st.unit, st.lots, st.location, ...[".snote", ".smin"].map((sel) => root.querySelector(sel).value)]);
+      const before = typed();
+      root.querySelector(".splan")?.addEventListener("click", async () => {
+        const group = typed() === before ? g : await save();
+        if (group && this._stockReady(group)) this._stockPlan(group);
+        else if (!err.hidden) err.scrollIntoView({ block: "center" });
+      });
       name.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter") save();
       });
@@ -5614,6 +5776,10 @@ class EssensplanerPanel extends HTMLElement {
       case "season-open":
         this._openSeason();
         break;
+      /* 1.11: new recipes to look at */
+      case "review-open":
+        this._openReview();
+        break;
       case "season-only":
         this._seasonOnly = !this._seasonOnly;
         this._renderContent();
@@ -5861,9 +6027,10 @@ class EssensplanerPanel extends HTMLElement {
         this._renderContent();
         break;
       case "stock-buy": {
-        const c = (this._data.shopping_stock || []).find((x) => x.key === d.key);
+        // two articles can have one name: the id says which one is meant
+        const c = (this._data.shopping_stock || []).find((x) => x.key === d.key && (x.product_id || "") === (d.pid || ""));
         if (!c) break;
-        await this._service("add_shopping_item", { item: c.summary }, true);
+        await this._service("add_shopping_item", { item: c.summary, ...(c.product_id ? { product_id: c.product_id } : {}) }, true);
         this._toast(`🛒 ${c.summary} steht jetzt auf der Einkaufsliste`);
         break;
       }
@@ -6272,6 +6439,7 @@ class EssensplanerPanel extends HTMLElement {
     this._sheetFocus(false);
     this._modal = null;
     this._lfView = null;
+    this._review = null;
     // a closed receipt dialog stays closed when its upload / reading finishes
     this._receipt = null;
     // … and so does a closed occasion editor
@@ -6437,7 +6605,7 @@ class EssensplanerPanel extends HTMLElement {
           (res?.recipes || [])
             .map((r) => {
               const why = (r.reasons || []).join(" · ");
-              return `<button class="sg" data-sugg="${esc(r.id)}"><span class="sthumb">${dishEmoji(r.name)}</span><span class="sgt"><b>${esc(r.name)}</b>${why ? `<div class="why">${esc(why)}</div>` : ""}</span>${r.cost ? `<span class="pp"><span class="meta">≈ ${eur(r.cost)}</span></span>` : ""}</button>`;
+              return `<button class="sg" data-sugg="${esc(r.id)}"><span class="sthumb">${dishEmoji(r.name)}</span><span class="sgt"><b>${esc(r.name)}</b>${why ? `<div class="why">${esc(why)}</div>` : ""}</span>${r.cost >= 0.005 ? `<span class="pp"><span class="meta">≈ ${eur(r.cost)}</span></span>` : ""}</button>`;
             })
             .join("") || '<span class="hint">Keine passenden Rezepte</span>';
       };
@@ -6513,7 +6681,7 @@ class EssensplanerPanel extends HTMLElement {
     const body = `
       <div class="hint" style="display:flex;align-items:center;gap:6px"><i style="width:9px;height:9px;border-radius:50%;background:${this._mealColor(meal)};display:inline-block"></i>${esc(this._dateLabel(date))} · ${esc(this._mealLabel(meal))}</div>
       <div class="heroimg" ${recipe ? bg(recipe.image) : ""}>${recipe && safeUrl(recipe.image) ? "" : lo || stock ? "🍲" : recipe ? dishEmoji(recipe.name) : "📝"}</div>
-      <div class="meta" style="font-size:14px">${[entry.servings ? `👥 ${entry.servings} Portionen` : "", recipe?.total_time && !lo && !stock ? `⏱ ${recipe.total_time} min` : "", entry.cooked ? (lo || stock ? "✅ gegessen" : "✅ gekocht") : entry.not_cooked ? "nicht gekocht" : ""].filter(Boolean).join(" · ")}</div>
+      <div class="meta" style="font-size:14px">${[entry.servings ? `👥 ${portionsText(entry.servings)}` : "", recipe?.total_time && !lo && !stock ? `⏱ ${recipe.total_time} min` : "", entry.cooked ? (lo || stock ? "✅ gegessen" : "✅ gekocht") : entry.not_cooked ? "nicht gekocht" : ""].filter(Boolean).join(" · ")}</div>
       ${entry.note ? `<div>📝 ${esc(entry.note)}</div>` : ""}
       ${recipe?.trial && !lo && !stock ? this._trialHtml(recipe) : ""}
       ${!recipe && !lo && !stock ? `<div class="hint">Freitext ohne Rezept – Zutaten landen nicht auf der Einkaufsliste.</div>` : ""}
@@ -6665,7 +6833,7 @@ class EssensplanerPanel extends HTMLElement {
   }
 
   _recipeText(r) {
-    const lines = [`${r.name} (${r.servings} Portionen)`, ""];
+    const lines = [`${r.name} (${portionsText(r.servings)})`, ""];
     if (r.ingredient_lines?.length) lines.push("Zutaten:", ...r.ingredient_lines.map((l) => `• ${l}`), "");
     if (r.steps?.length) lines.push("Zubereitung:", ...r.steps.map((s, i) => `${i + 1}. ${s}`));
     if (httpLink(r.source_url)) lines.push("", r.source_url);
@@ -6685,7 +6853,7 @@ class EssensplanerPanel extends HTMLElement {
         <div class="heroimg" ${bg(r.image)}>${safeUrl(r.image) ? "" : dishEmoji(r.name)}</div>
         ${current.trial ? this._trialHtml(current) : ""}
         <div class="row" style="margin:0;justify-content:space-between">
-          <span class="stepper">👥 <button class="icon minus" title="Weniger">−</button><input type="number" class="servings" min="1" max="50" value="${servings}"><button class="icon plus" title="Mehr">＋</button> Portionen</span>
+          <span class="stepper">👥 <button class="icon minus" title="Weniger">−</button><input type="number" class="servings" min="1" max="50" value="${servings}"><button class="icon plus" title="Mehr">＋</button> <span class="plabel">${Number(servings) === 1 ? "Portion" : "Portionen"}</span></span>
           <span class="rating" ${current.trial ? "hidden" : ""}>${stars(current.rating, true)}</span>
         </div>
         <div class="meta">${[r.prep_time ? `Vorbereitung ${r.prep_time} min` : "", r.cook_time ? `Kochen ${r.cook_time} min` : "", r.total_time ? `Gesamt ${r.total_time} min` : "", current.cooked_count ? `🍳 ${current.cooked_count}× gekocht${current.last_cooked ? `, zuletzt ${this._dateLabel(current.last_cooked)}` : ""}` : ""].filter(Boolean).join(" · ")}</div>
@@ -6693,7 +6861,7 @@ class EssensplanerPanel extends HTMLElement {
         ${season?.hints?.length ? `<div class="meta">${esc(season.hints.join(" · "))}</div>` : ""}${season?.out?.length ? `<div class="meta">⏳ Gerade nicht in Saison: ${esc(season.out.join(", "))}</div>` : ""}
         ${this._profileBadges(id, true) || `<div class="pfwrap"></div>`}
         ${!current.trial && this._myFavHtml(id) ? `<div>${this._myFavHtml(id)}</div>` : ""}
-        ${r.cost ? `<div class="section"><div class="costbox"><span class="big">≈ ${eur(r.cost.total)}</span><span class="meta">${eur(r.cost.per_serving)} pro Portion${r.cost.savings ? ` · 🏷️ ${eur(r.cost.savings)} gespart` : ""} · Schätzung</span></div>${r.cost.on_offer?.length ? `<div class="meta">🏷️ Im Angebot: ${r.cost.on_offer.map((o) => `${esc(o.ingredient)} (${esc(o.store)} ${eur(o.price)}${o.valid_to ? ` bis ${shortDate(o.valid_to)}` : ""})`).join(", ")}</div>` : ""}${r.cost.unknown?.length ? `<div class="hint">Ohne Preis: ${esc(r.cost.unknown.join(", "))}</div>` : ""}</div>` : ""}
+        ${this._costHtml(r)}
         ${isDrinkRecipe(r) ? "" : `<div class="section drinkbox"><h4>🍷 Passt dazu</h4><div class="dchips"><span class="hint">⏳ Suche passende Getränke …</span></div><div class="dinfo" hidden></div></div>`}
         <div><h4>Zutaten</h4>${(r.ingredient_lines || []).length ? `<ul>${r.ingredient_lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>` : '<div class="hint">Keine Zutaten hinterlegt.</div>'}</div>
         <div><h4>Zubereitung</h4>${(r.steps || []).length ? `<ol>${r.steps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol>` : '<div class="hint">Keine Schritte hinterlegt.</div>'}</div>
@@ -6780,6 +6948,33 @@ class EssensplanerPanel extends HTMLElement {
     await render();
   }
 
+  /** What a recipe costs and how sure that is (1.11): a linked article says where its price
+   *  comes from, a thing nobody knows a price of is named – never a silent 0 €. */
+  _costHtml(r) {
+    const cost = r.cost;
+    if (!cost) return "";
+    const unknown = cost.unknown || [];
+    const total = Number(cost.total) || 0;
+    // 1.11: everything is in the stock – it costs nothing now, though the dish has its value
+    if ((r.home ?? cost.home) && (total >= 0.005 || unknown.length)) {
+      return `<div class="section"><div class="costbox home"><b>🏠 Alles im Vorrat – kostet dich gerade nichts</b>${total >= 0.005 ? `<span class="meta">Wert ${cost.rough ? "grob " : ""}≈ ${eur(total)}</span>` : ""}</div></div>`;
+    }
+    if (total < 0.005) {
+      if (!(r.ingredients || []).length) return "";
+      return `<div class="section"><div class="meta">${unknown.length ? `Preis fehlt: ${esc(someNames(unknown, 5))}` : "Kostet nichts extra: nur Zutaten, die immer da sind."}</div></div>`;
+    }
+    const lack = r.missing || cost.missing || [];
+    const items = cost.items || [];
+    const linked = items.filter((i) => i.product);
+    const sure = items.length && linked.length === items.length && !cost.rough;
+    const notes = linked
+      .filter((i) => i.product.state !== "offer" || !(cost.on_offer || []).some((o) => o.ingredient === i.name))
+      .map((i) => `<div class="meta">🔗 ${items.length > 1 ? `${esc(i.product.title || i.name)}: ` : ""}${esc(priceNote(i.product))}</div>`);
+    const offers = cost.on_offer?.length ? `<div class="meta">🏷️ Im Angebot: ${cost.on_offer.map((o) => `${esc(o.ingredient)} (${esc(o.store)} ${eur(o.price)}${o.valid_to ? ` bis ${shortDate(o.valid_to)}` : ""})`).join(", ")}</div>` : "";
+    const rough = unknown.length ? `<div class="hint">${cost.rough === undefined ? "Ohne Preis" : "Grob geschätzt"}: ${esc(someNames(unknown, 6))}</div>` : "";
+    return `<div class="section"><div class="costbox"><span class="big">${cost.rough ? "grob " : ""}≈ ${eur(total)}</span><span class="meta">${eur(cost.per_serving)} pro Portion${cost.savings ? ` · 🏷️ ${eur(cost.savings)} gespart` : ""}${sure ? "" : " · Schätzung"}</span></div>${lack.length && lack.length <= 3 ? `<div class="meta">🛒 Fehlt: ${esc(lack.join(", "))}</div>` : ""}${notes.join("")}${offers}${rough}</div>`;
+  }
+
   _ingredientLine(i) {
     const fmt = (n) => (Number.isInteger(n) ? String(n) : String(Math.round(n * 100) / 100).replace(".", ","));
     const parts = [];
@@ -6791,8 +6986,11 @@ class EssensplanerPanel extends HTMLElement {
     return text;
   }
 
-  _openEditor(recipe) {
+  /** back (1.11): shown again after saving or closing ("Neue Rezepte prüfen"); fresh: the
+   *  recipe is not in the book yet. */
+  _openEditor(recipe, { back = null, fresh = !recipe } = {}) {
     const r = recipe || {};
+    const links = (r.ingredients || []).filter((i) => i.product_id);
     const body = `
       <label class="field">Name<input class="name" value="${esc(r.name || "")}" placeholder="z. B. Spaghetti Bolognese"></label>
       <div class="grid2">
@@ -6806,6 +7004,7 @@ class EssensplanerPanel extends HTMLElement {
       <div class="hint">Nur Mahlzeiten, Frühstück und Snacks werden allein eingeplant. Getränke, Beilagen, Bestandteile (Saucen, Dips, Kräuterbutter) und Desserts kommen zu einer Mahlzeit dazu.</div>
       <label class="field">Kategorien (kommagetrennt)<input class="tags" value="${esc((r.tags || []).join(", "))}" placeholder="Hauptgericht, vegetarisch, schnell"></label>
       <label class="field">Zutaten – eine pro Zeile, z. B. „400 g Spaghetti“<textarea class="ingredients" placeholder="400 g Spaghetti&#10;1 Zwiebel&#10;2 EL Olivenöl">${esc((r.ingredients || []).map((i) => this._ingredientLine(i)).join("\n"))}</textarea></label>
+      <div class="ilinks" aria-live="polite"></div>
       <label class="field">Zubereitung – ein Schritt pro Zeile (Zeitangaben wie „10 Minuten“ werden im Kochmodus zu Timern)<textarea class="steps">${esc((r.steps || []).join("\n"))}</textarea></label>
       <label class="field">Notizen<textarea class="notes" style="min-height:60px">${esc(r.notes || "")}</textarea></label>
       <div class="grid2">
@@ -6813,8 +7012,9 @@ class EssensplanerPanel extends HTMLElement {
         <label class="field">Quelle<input class="source" value="${esc(r.source_url || "")}" placeholder="https://…"></label>
       </div>`;
     const footer = `<button class="btn" data-close>Abbrechen</button><button class="btn primary save">💾 Speichern</button>`;
-    this._showModal(recipe ? "Rezept bearbeiten" : "Neues Rezept", body, footer, (root) => {
+    this._showModal(!recipe ? "Neues Rezept" : fresh ? "Neues Rezept ändern" : "Rezept bearbeiten", body, footer, (root) => {
       root.querySelector(".name").focus();
+      if (links.length) this._ingredientLinks(root, r, links);
       root.querySelector(".save").addEventListener("click", async () => {
         const v = (sel) => root.querySelector(sel).value;
         const name = v(".name").trim();
@@ -6838,10 +7038,44 @@ class EssensplanerPanel extends HTMLElement {
         const res = recipe
           ? await this._service("update_recipe", { recipe: recipe.id, ...data }, true)
           : await this._service("add_recipe", data, true);
+        if (back) return back(true);
         this._closeModal();
-        if (res?.recipe?.id) setTimeout(() => this._openRecipe(res.recipe.id), 350);
+        if (res?.recipe?.id) {
+          await this._reloadNow("recipes");
+          if (!this._modal) this._openRecipe(res.recipe.id);
+        }
       });
-    });
+    }, back ? { guard: () => back(false) } : {});
+  }
+
+  /** 1.11: which ingredient lines stand for an article ("🔗 …"): the price is the one of the
+   *  article as long as its name stays in the line. */
+  _ingredientLinks(root, recipe, links) {
+    const box = root.querySelector(".ilinks");
+    const field = root.querySelector(".ingredients");
+    const titles = {};
+    const draw = () => {
+      const names = new Set(field.value.split("\n").map(lineName)); // (review.keep_links())
+      const html = links
+        .map((i) => {
+          const name = titles[i.product_id] || i.name;
+          return names.has(plainName(i.name)) || names.has(lineName(this._ingredientLine(i)))
+            ? `<div>🔗 ${esc(name)}</div>`
+            : `<div class="off">✂️ „${esc(i.name)}“ ist dann nicht mehr mit dem Artikel verknüpft.</div>`;
+        })
+        .join("");
+      if (box._html === html) return;
+      box._html = html;
+      box.innerHTML = html;
+    };
+    field.addEventListener("input", draw);
+    draw();
+    this._callService("get_recipe", { recipe: recipe.id })
+      .then((res) => {
+        for (const { product: p } of res?.recipe?.cost?.items || []) if (p) titles[p.id] = `${p.title}${p.store ? ` (${p.store})` : ""}`;
+        draw();
+      })
+      .catch(() => {});
   }
 
   _openImport() {
@@ -6864,9 +7098,17 @@ class EssensplanerPanel extends HTMLElement {
           const tags = root.querySelector(".tags").value.trim();
           if (tags) data.tags = tags;
           const res = await this._service("import_recipe", data, true);
+          if (res.review) {
+            // 1.11: from the internet – it waits until somebody looked at it
+            await this._reloadNow("recipes");
+            if (this._modal?.root !== root) return this._toast(`🆕 „${res.recipe.name}“ importiert – wartet unter „Neue Rezepte prüfen“`);
+            this._openReview(res.recipe.id);
+            return this._toast("Bitte kurz prüfen");
+          }
           this._closeModal();
           this._toast(`${res.recipe.name} ${res.created ? "importiert" : "aktualisiert"} ✓`);
-          setTimeout(() => this._openRecipe(res.recipe.id), 350);
+          await this._reloadNow("recipes");
+          if (!this._modal) this._openRecipe(res.recipe.id);
         } catch (err) {
           btn.disabled = false;
           btn.textContent = "🌐 Importieren";
@@ -6875,6 +7117,458 @@ class EssensplanerPanel extends HTMLElement {
       root.querySelector(".go").addEventListener("click", go);
       url.addEventListener("keydown", (ev) => ev.key === "Enter" && go());
     });
+  }
+
+  /* ------------------------------------------------------------ 1.11: new recipes to look at */
+  /** What waits: {items, fixed, products, imports} – null with a backend before 1.11. */
+  _reviewData() {
+    const rv = this._data?.review;
+    return rv ? { items: rv.items || [], fixed: rv.fixed || [], products: rv.products !== false, imports: rv.imports !== false } : null;
+  }
+
+  _reviewText() {
+    const rv = this._reviewData();
+    const n = rv?.items.length || 0;
+    const fixed = rv?.fixed.length || 0;
+    if (n && fixed) return `${n} ${n === 1 ? "neues" : "neue"} · ${fixed} automatisch korrigiert`;
+    return n ? `${n} ${n === 1 ? "wartet" : "warten"} auf deine Freigabe` : fixed ? `${fixed} automatisch korrigiert` : "";
+  }
+
+  /** "🆕 Neue Rezepte prüfen" on top of the recipes – only when something waits. */
+  _reviewFieldHtml() {
+    const text = this._reviewText();
+    if (!text) return "";
+    const rv = this._reviewData();
+    return `<button class="card rvfield" data-action="review-open"><span class="rvico" aria-hidden="true">🆕</span><span class="rvtxt"><b>Neue Rezepte prüfen</b><span class="meta">${text}</span></span><span class="rvn" aria-hidden="true">${rv.items.length + rv.fixed.length}</span><span class="rvgo" aria-hidden="true">›</span></button>`;
+  }
+
+  /** The sheet: one card per waiting recipe, what was corrected, the two switches. at: the
+   *  recipe to show; keep: the state of the sheet before ("✏️ Ändern" comes back to it). */
+  _openReview(at = null, keep = null) {
+    const st = keep || { edits: {}, gone: new Set(), open: new Set(), errors: {}, top: 0, note: "", busy: false, asked: new Set() };
+    this._review = null; // (drawn below, with its new root)
+    this._showModal("🆕 Neue Rezepte prüfen", `<div class="rvbody"></div>`, " ", (root) => {
+      st.root = root;
+      root.addEventListener("click", (ev) => this._reviewClick(st, ev));
+      root.addEventListener("change", (ev) => {
+        if (ev.target.dataset.rvset) this._reviewSetting(ev.target);
+      });
+      // only noted: drawing the card again here would take the button away that is being tapped
+      root.addEventListener("input", (ev) => {
+        const id = ev.target.dataset.rvname;
+        if (id) st.edits[id] = { ...st.edits[id], name: ev.target.value.trim() };
+      });
+      root.addEventListener("toggle", (ev) => {
+        const id = ev.target.dataset?.rvopen;
+        if (id) st.open[ev.target.open ? "add" : "delete"](id);
+      }, true);
+    }, { full: true, cls: "rvmodal" });
+    this._review = st;
+    this._reviewSync();
+    const box = st.root.querySelector(".modal");
+    box.scrollTop = st.top;
+    const card = at && st.root.querySelector(`.rvcard[data-rv="${CSS.escape(at)}"]`);
+    if (card) {
+      card.classList.add("hot");
+      card.scrollIntoView({ block: "nearest" });
+      card.focus({ preventScroll: true });
+    } else st.root.querySelector("[data-close]").focus({ preventScroll: true });
+  }
+
+  /** Draws what changed: a card that is gone goes, the others stay where they are. changed:
+   *  the card the user just answered – any other one waits while its name is being typed. */
+  _reviewSync(changed = null) {
+    const st = this._review;
+    if (!st?.root || this._modal?.root !== st.root) return;
+    const rv = this._reviewData() || { items: [], fixed: [] };
+    const items = rv.items.filter((c) => !st.gone.has(c.id));
+    const fixed = rv.fixed.filter((c) => !st.gone.has(`ok ${c.id}`));
+    const body = st.root.querySelector(".rvbody");
+    if (!body.firstChild) {
+      body.innerHTML = `<div class="rvlist" data-sec="items"></div><div class="empty rvnone">Gerade wartet nichts auf dich.</div>
+        <div class="rvhead"><h3>🔧 Automatisch korrigiert</h3><button class="btn small" data-rvdo="ok-all">✓ Alles passt</button></div><div class="rvlist" data-sec="fixed"></div>
+        <div class="rvset">
+          <label class="switch"><input type="checkbox" data-rvset="products"><span>Fertiges Essen aus Vorrat und Einkauf vorschlagen</span></label>
+          <label class="switch"><input type="checkbox" data-rvset="imports"><span>Rezepte aus dem Internet erst prüfen</span></label>
+        </div>`;
+    }
+    const active = this.shadowRoot.activeElement;
+    const at = active?.closest?.(".rvcard")?.dataset.rv;
+    const key = active?.dataset?.rvk;
+    const fill = (sec, cards) => {
+      const box = body.querySelector(`[data-sec="${sec}"]`);
+      const old = new Map([...box.children].map((el) => [el.dataset.rv, el]));
+      const stay = new Set(cards.map(([id]) => id));
+      old.forEach((el, id) => stay.has(id) || el.remove()); // first: nothing else has to move
+      cards.forEach(([id, html], i) => {
+        let el = old.get(id);
+        const typing = id !== changed && active?.dataset.rvname === id && el?.contains(active);
+        if (el?._html !== html && !typing) {
+          const made = htmlNode(html);
+          made._html = html;
+          if (el) el.replaceWith(made);
+          el = made;
+        }
+        if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
+      });
+      box.inert = st.busy;
+    };
+    const taken = new Set(items.length ? this._data.recipes.map((r) => fold(r.name)) : []);
+    fill("items", items.map((c) => [c.id, this._reviewCardHtml(st, c, taken.has(fold(c.name)))]));
+    fill("fixed", fixed.map((c) => [c.id, this._fixedCardHtml(c)]));
+    if (at && key && !this._modalRoot.contains(this.shadowRoot.activeElement)) body.querySelector(`.rvcard[data-rv="${CSS.escape(at)}"] [data-rvk="${key}"]`)?.focus({ preventScroll: true });
+    body.querySelector(".rvnone").hidden = Boolean(items.length || fixed.length);
+    body.querySelector(".rvhead").hidden = !fixed.length;
+    body.querySelector(".rvhead .btn").hidden = fixed.length < 2;
+    for (const input of body.querySelectorAll("[data-rvset]")) if (!input.disabled) input.checked = rv[input.dataset.rvset] !== false;
+    const foot = `<div class="rvstate meta" role="status">${esc(st.note)}</div>${items.length > 1 ? `<button class="btn primary" data-rvdo="release-all" ${st.busy ? "disabled" : ""}>✓ Alle freigeben (${items.length})</button>` : ""}<button class="btn" data-close>Fertig</button>`;
+    const footBox = st.root.querySelector(".mfoot");
+    if (footBox._html !== foot) {
+      footBox._html = foot;
+      footBox.innerHTML = foot;
+    }
+  }
+
+  _kindChips(selected, attrs, kinds = READY_KINDS) {
+    const all = kinds.includes(selected) || !KIND_LABELS[selected] ? kinds : [...kinds, selected];
+    return `<div class="kindpick" role="group" aria-label="Art">${all.map((k) => `<button type="button" class="chip ${k === selected ? "active" : ""}" ${attrs(k)} aria-pressed="${k === selected}">${KIND_LABELS[k]}</button>`).join("")}</div>`;
+  }
+
+  /** "− 2 ＋": what: the value it changes (data-step), label for screen readers. */
+  _stepper(what, value, label, max = READY_MAX) {
+    return `<span class="stepgrp" role="group" aria-label="${esc(label)}"><button type="button" class="icon" data-step="${what}" data-delta="-1" data-rvk="${what}-" aria-label="${esc(label)}: weniger" ${value <= 1 ? "disabled" : ""}>−</button><b class="stepn" aria-live="polite">${num(value)}</b><button type="button" class="icon" data-step="${what}" data-delta="1" data-rvk="${what}+" aria-label="${esc(label)}: mehr" ${value >= max ? "disabled" : ""}>＋</button></span>`;
+  }
+
+  /** The price of a card: of its article, else what its ingredients cost. */
+  _reviewPriceHtml(c, servings) {
+    const each = (total) => (servings > 1 ? `${eur(total / servings)} pro Portion` : "");
+    const cost = c.cost || {};
+    const total = Number(cost.total) || 0;
+    // (c.price: the recipe is this article, else null)
+    const line = (big, notes) => `<div class="rvcost"><b>${esc(big)}</b><span class="meta">${esc(notes.filter(Boolean).join(" · "))}</span></div>`;
+    if (c.price?.text) {
+      const day = dayText(c.price.seen);
+      const note = { offer: "Angebot", last: `letzter bekannter Preis${day ? ` vom ${day}` : ""}`, coming: day ? `Angebot ab ${day}` : "Angebot, gilt noch nicht" }[c.price.state] || (day ? `Stand ${day}` : "");
+      return line(c.price.text, [c.price.text.includes(note) ? "" : note, total >= 0.005 ? each(total) : ""]);
+    }
+    if (total < 0.005) return `<div class="meta">Preis fehlt</div>`;
+    return line(`≈ ${eur(total)}`, [each(total), cost.rough ? "grob geschätzt" : "Schätzung"]);
+  }
+
+  _reviewTopHtml(c, sub, servings, name = c.name) {
+    const emoji = dishEmoji(name);
+    const kind = (KIND_LABELS[c.kind] || "🍽️").split(" ")[0];
+    return `<div class="rvtop"><span class="rvimg">${this._img(c.image, emoji === "🍽️" ? kind : emoji)}</span><div class="rvmain"><div class="rvname">${esc(name)}</div>${sub ? `<div class="meta">${esc(sub)}</div>` : ""}${this._reviewPriceHtml(c, servings)}</div></div>`;
+  }
+
+  /** taken: the book has a recipe with this name, so it needs another one. */
+  _reviewCardHtml(st, c, taken = false) {
+    const e = st.edits[c.id] || {};
+    const servings = e.servings || c.servings || 1;
+    const link = httpLink(c.source_url);
+    const lines = c.ingredient_lines || [];
+    const from = c.origin === "import" && !c.reason ? "aus dem Internet" : c.reason || c.store || "";
+    const error = st.errors[c.id];
+    const id = esc(c.id);
+    // a link import: what it is made of can be read here (one article is its own ingredient)
+    const more = !c.product_id && lines.length ? `<details class="rvmore" data-rvopen="${id}" ${st.open.has(c.id) ? "open" : ""}><summary data-rvk="more">${lines.length} ${lines.length === 1 ? "Zutat" : "Zutaten"}</summary><ul>${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul></details>` : "";
+    return `<article class="rvcard" data-rv="${id}" tabindex="-1" aria-label="${esc(c.name)}">
+      ${this._reviewTopHtml(c, from, servings, e.name || c.name)}
+      ${(c.hints || []).map((h) => `<div class="hint">💡 ${esc(h)}</div>`).join("")}
+      ${this._kindChips(e.kind || c.kind, (k) => `data-rvkind="${k}" data-rvk="kind-${k}"`)}
+      <div class="stepline">${this._stepper("servings", servings, "Portionen", 50)}<span>${servings === 1 ? "Portion" : "Portionen"}${c.product_id ? " je Packung" : ""}</span></div>
+      ${more || link ? `<div class="rvsrc">${more}${link ? `<a class="btn small" href="${esc(link)}" target="_blank" rel="noreferrer">🔗 Zur Seite</a>` : ""}</div>` : ""}
+      ${error ? `<div class="notice err" role="alert">${esc(error.text)}</div>` : ""}
+      ${taken || error?.name ? `<label class="field">Anderer Name<input data-rvname="${id}" data-rvk="name" value="${esc(e.name || c.name)}" maxlength="120" autocomplete="off"></label>` : ""}
+      <div class="rvbtns"><button class="btn primary" data-rvdo="release" data-rvk="release">✓ Freigeben</button><button class="btn" data-rvdo="edit" data-rvk="edit">✏️ Ändern</button><button class="btn" data-rvdo="reject" data-rvk="reject">✕ Ablehnen</button></div>
+    </article>`;
+  }
+
+  _fixedCardHtml(c) {
+    return `<article class="rvcard" data-rv="${esc(c.id)}" tabindex="-1" aria-label="${esc(c.name)}">
+      ${this._reviewTopHtml(c, readyText({ kind: c.kind, servings: c.servings }), c.servings || 1)}
+      ${c.texts?.length ? `<ul class="rvtexts">${c.texts.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}
+      <div class="rvbtns"><button class="btn primary" data-rvdo="ok" data-rvk="ok">👍 Passt</button><button class="btn" data-rvdo="edit" data-rvk="edit">✏️ Ändern</button></div>
+    </article>`;
+  }
+
+  _reviewEdit(st, id, change) {
+    st.edits[id] = { ...st.edits[id], ...change };
+    this._reviewSync(id);
+  }
+
+  _reviewClick(st, ev) {
+    const el = ev.target.closest("button");
+    const id = el?.closest(".rvcard")?.dataset.rv;
+    // (while an answer is on its way its card waits, during "Alle freigeben" all of them)
+    if (!el || this._review !== st || st.busy || st.asked.has(id)) return;
+    const rv = this._reviewData() || { items: [], fixed: [] };
+    const fixed = el.closest('[data-sec="fixed"]');
+    const card = (fixed ? rv.fixed : rv.items).find((c) => c.id === id);
+    if (card && el.dataset.rvkind) return this._reviewEdit(st, id, { kind: el.dataset.rvkind });
+    if (card && el.dataset.step) {
+      const now = st.edits[id]?.servings || card.servings || 1;
+      return this._reviewEdit(st, id, { servings: Math.max(1, Math.min(50, now + Number(el.dataset.delta))) });
+    }
+    const what = el.dataset.rvdo;
+    if (what === "release-all") return this._reviewAll(st).catch(() => {});
+    if (what === "ok-all") return this._reviewDone(st, rv.fixed.filter((c) => !st.gone.has(`ok ${c.id}`)), "ok", el);
+    if (!card) return;
+    if (what === "edit") return this._reviewChange(st, card, Boolean(fixed), el).catch(() => {});
+    // an article can be made a recipe again at any time, an imported one is gone for good
+    if (what === "reject" && card.origin !== "product" && !confirm(`„${st.edits[id]?.name || card.name}“ ablehnen und löschen?`)) return;
+    if (what) this._reviewDone(st, [card], what, el);
+  }
+
+  /** The values chosen on a card that differ from what is stored. */
+  _reviewChanges(st, c) {
+    const e = st.edits[c.id] || {};
+    const out = Object.fromEntries(["name", "servings", "kind"].filter((k) => e[k] && e[k] !== c[k]).map((k) => [k, e[k]]));
+    return Object.keys(out).length ? { changes: out } : {};
+  }
+
+  /** One answer for some cards: they go, the sheet stays – until the last one is gone. */
+  async _reviewDone(st, cards, action, el) {
+    const ids = cards.map((c) => c.id);
+    let late = false;
+    ids.forEach((id) => st.asked.add(id));
+    try {
+      await this._once(el, () => this._hass.callWS({ type: `${DOMAIN}/review`, ids, action, ...(cards.length === 1 && action === "release" ? this._reviewChanges(st, cards[0]) : {}) }));
+    } catch (err) {
+      if (err?.code !== "recipe_not_found") {
+        this._reviewFailed(st, cards[0], err);
+        return false;
+      }
+      late = true; // somebody else was faster: it is gone here too
+    } finally {
+      ids.forEach((id) => st.asked.delete(id));
+    }
+    const name = st.edits[ids[0]]?.name || cards[0].name;
+    st.note = late ? `${cards.length > 1 ? "Sie warten" : `„${name}“ wartet`} nicht mehr (schon erledigt)` : action === "release" ? `✓ „${name}“ steht jetzt im Rezeptbuch` : action === "reject" ? `✕ „${name}“ abgelehnt${cards[0].origin === "product" ? ". Ich schlage es nicht mehr vor." : ""}` : cards.length > 1 ? "👍 Alle Korrekturen passen" : `👍 „${name}“ bleibt so`;
+    this._reviewGone(st, ids, action, el);
+    return true;
+  }
+
+  _reviewFailed(st, card, err) {
+    const taken = err?.code === "recipe_exists";
+    st.errors[card.id] = { text: taken ? "Ein Rezept mit diesem Namen gibt es schon. Gib ihm einen anderen Namen." : errText(err), name: taken };
+    this._reviewSync(card.id);
+    st.root.querySelector(`.rvcard[data-rv="${CSS.escape(card.id)}"] ${taken ? "[data-rvname]" : ".notice"}`)?.scrollIntoView({ block: "nearest" });
+  }
+
+  /** Takes answered cards away (the change event brings the new data a moment later). */
+  _reviewGone(st, ids, action, el = null) {
+    const at = el?.closest(".rvcard");
+    const near = at?.nextElementSibling || at?.previousElementSibling;
+    const rv = this._data.review;
+    for (const id of ids) {
+      st.gone.add(action === "ok" ? `ok ${id}` : id);
+      delete st.errors[id];
+    }
+    const list = action === "ok" ? "fixed" : "items";
+    if (rv?.[list]) rv[list] = rv[list].filter((c) => !ids.includes(c.id));
+    this._renderContent();
+    const left = this._reviewData();
+    if (this._review !== st) return;
+    if (!left.items.length && !left.fixed.length) {
+      this._closeModal();
+      this._toast(`${st.note} – fertig geprüft`);
+      return;
+    }
+    const next = near?.isConnected ? near : st.root.querySelector(".rvcard");
+    next?.focus({ preventScroll: true });
+    next?.scrollIntoView({ block: "nearest" });
+  }
+
+  /** "Alle freigeben" – with what was chosen on the cards; one that does not go stays. */
+  async _reviewAll(st) {
+    const cards = (this._reviewData()?.items || []).filter((c) => !st.gone.has(c.id));
+    if (!cards.length || st.busy || !confirm(`Alle ${cards.length} Rezepte ins Rezeptbuch übernehmen?`)) return;
+    st.busy = true;
+    st.note = "⏳ Ich übernehme sie …";
+    this._reviewSync();
+    const done = [];
+    const late = []; // answered by somebody else meanwhile
+    let failed = 0;
+    // the unchanged ones at once; what was changed or did not go: one by one
+    const plain = cards.filter((c) => !this._reviewChanges(st, c).changes).map((c) => c.id);
+    if (plain.length > 1) {
+      try {
+        done.push(...((await this._hass.callWS({ type: `${DOMAIN}/review`, ids: plain, action: "release" }))?.done || []));
+      } catch (err) {
+        /* none of them: each one says why below */
+      }
+    }
+    for (const c of cards) {
+      if (done.includes(c.id)) continue;
+      try {
+        await this._hass.callWS({ type: `${DOMAIN}/review`, ids: [c.id], action: "release", ...this._reviewChanges(st, c) });
+        done.push(c.id);
+      } catch (err) {
+        if (err?.code === "recipe_not_found") late.push(c.id);
+        else {
+          failed += 1;
+          this._reviewFailed(st, c, err);
+        }
+      }
+    }
+    st.busy = false;
+    st.note = [
+      done.length || !late.length ? `✓ ${done.length} ${done.length === 1 ? "Rezept steht" : "Rezepte stehen"} jetzt im Rezeptbuch` : "",
+      late.length ? `${late.length} ${late.length === 1 ? "war" : "waren"} schon erledigt` : "",
+      failed ? `${failed} ${failed === 1 ? "braucht" : "brauchen"} noch dich` : "",
+    ].filter(Boolean).join(", ");
+    if (this._review === st) this._reviewGone(st, [...done, ...late], "release");
+    else this._toast(st.note); // (closed meanwhile)
+  }
+
+  /** "✏️ Ändern": the editor, then this sheet again where it was. */
+  async _reviewChange(st, card, fixed, el) {
+    let recipe = null;
+    await this._once(el, async () => {
+      recipe = (await this._service("get_recipe", { recipe: card.id }, true))?.recipe;
+    });
+    for (const b of el.closest(".rvbtns").querySelectorAll("button")) b.disabled = false;
+    if (!recipe || this._review !== st) return;
+    st.top = st.root.querySelector(".modal").scrollTop;
+    const e = st.edits[card.id] || {};
+    const shown = { ...recipe, ...(e.name ? { name: e.name } : {}), ...(e.servings ? { servings: e.servings } : {}), ...(e.kind ? { kind: e.kind, kind_source: "user" } : {}) };
+    this._openEditor(shown, {
+      fresh: !fixed,
+      back: (saved) => {
+        if (!saved) return void this._openReview(card.id, st);
+        delete st.edits[card.id];
+        delete st.errors[card.id];
+        if (fixed) st.gone.add(`ok ${card.id}`); // looked at: no correction to confirm any more
+        st.note = "💾 Gespeichert";
+        return this._reloadNow("recipes").then(() => {
+          const rv = this._reviewData();
+          if (rv?.items.some((c) => !st.gone.has(c.id)) || rv?.fixed.some((c) => !st.gone.has(`ok ${c.id}`))) return this._openReview(card.id, st);
+          this._closeModal();
+          this._toast("💾 Gespeichert – fertig geprüft");
+        });
+      },
+    });
+  }
+
+  async _reviewSetting(input) {
+    const key = input.dataset.rvset;
+    const on = input.checked;
+    input.disabled = true;
+    try {
+      await this._planWs("review_settings", { [key]: on });
+      if (this._data.review) this._data.review[key] = on;
+    } catch (e) {
+      input.checked = !on;
+    }
+    input.disabled = false;
+  }
+
+  /** The small check before ready food becomes a recipe or a meal: name, kind, portions of a
+   *  pack – with plan also the day, the meal and for how many. o: {product_id | item_id,
+   *  name, image, ready ({kind, servings, recipe_id}), hint ({kind, servings} of an article
+   *  that is no food by the rules), price: a line about the price, plan, packs: how many of
+   *  it are in the stock}. */
+  _openReady(o) {
+    const ready = o.ready || o.hint || { kind: "meal", servings: 1 };
+    const known = ready.recipe_id ? this._recipe(ready.recipe_id) : null;
+    const kind0 = known ? recipeKind(known) : ready.kind || "meal";
+    const mealFor = (kind) => {
+      const slot = { breakfast: "fruehstueck", snack: "snack" }[kind];
+      return this._data.all_meals.some((m) => m.id === slot) ? slot : this._data.default_meal;
+    };
+    const st = { kind: kind0, servings: known?.servings || ready.servings || 1, eaters: this._data.default_servings || 2, meal: mealFor(kind0), date: this._today(), picked: false };
+    // what is at home is enough for so many
+    const have = () => (o.packs ? Math.floor(o.packs * st.servings + 1e-6) : 0);
+    if (have()) st.eaters = Math.min(st.eaters, have());
+    const emoji = dishEmoji(o.name);
+    const head = `<div class="rvtop"><span class="rvimg">${this._img(o.image, emoji === "🍽️" ? KIND_LABELS[kind0].split(" ")[0] : emoji)}</span><div class="rvmain"><div class="rvname">${esc(known?.name || o.name)}</div>${o.price ? `<div class="meta">${esc(o.price)}</div>` : ""}${known ? `<div class="meta">📖 Schon im Rezeptbuch · ${esc(readyText(st))}</div>` : ""}</div></div>`;
+    const choice = () => `${this._kindChips(st.kind, (k) => `data-kind="${k}" data-rvk="kind-${k}"`)}
+      <div class="stepline">${this._stepper("servings", st.servings, "Portionen je Packung")}<span>${st.servings === 1 ? "Portion" : "Portionen"} je Packung</span></div>`;
+    const eaters = () => {
+      const packs = Math.ceil(st.eaters / st.servings - 1e-9);
+      return `<span>Für</span>${this._stepper("eaters", st.eaters, "Für wie viele Personen", 50)}<span>${st.eaters === 1 ? "Person" : "Personen"}</span><span class="meta">${packs === 1 ? "eine Packung" : `${packs} Packungen`}${have() && have() < st.eaters ? `, im Vorrat ist genug für ${have()}` : ""}</span>`;
+    };
+    // a dish takes the place, a dessert or a side joins what is there
+    const there = () => {
+      const entry = (this._data.plan[st.date] || {})[st.meal];
+      if (!entry) return "";
+      const title = esc(entryTitle(entry, st.date));
+      return PART_KINDS.has(st.kind) ? `➕ Kommt zu „${title}“ dazu.` : `Dort steht schon „${title}“ – wird ersetzt.`;
+    };
+    const body = `${head}
+      ${known ? "" : `<label class="field">Name<input class="rname" value="${esc(o.name)}" maxlength="120" autocomplete="off"></label><div class="lfield rchoice" style="display:flex;flex-direction:column;gap:12px">${choice()}</div>`}
+      ${o.plan ? `<div class="grid2"><label class="field">Tag<input type="date" class="rdate" value="${st.date}"></label><label class="field">Mahlzeit<select class="rmeal">${this._mealOptions(st.meal)}</select></label></div>
+      <div class="stepline reat">${eaters()}</div><div class="hint rthere" aria-live="polite">${there()}</div>` : `<div class="hint">Steht dann unter Rezepte und kann eingeplant werden. Der Preis kommt immer frisch vom Artikel.</div>`}`;
+    // (the error above the buttons: on a small phone the end of the sheet is behind them)
+    const footer = `<div class="ferr" role="alert" hidden></div><button class="btn" data-close>Abbrechen</button><button class="btn primary rgo">${o.plan ? "🍽️ Einplanen" : "💾 Speichern"}</button>`;
+    this._showModal(o.plan ? "🍽️ Einplanen" : "🍕 Als Rezept speichern", body, footer, (root) => {
+      const err = root.querySelector(".ferr");
+      const put = (sel, html) => {
+        const box = root.querySelector(sel);
+        if (!box) return;
+        const key = box.contains(this.shadowRoot.activeElement) ? this.shadowRoot.activeElement.dataset.rvk : null;
+        box.innerHTML = html;
+        if (key) box.querySelector(`[data-rvk="${key}"]:not([disabled])`)?.focus({ preventScroll: true });
+      };
+      const draw = () => {
+        put(".rchoice", choice());
+        put(".reat", eaters());
+        put(".rthere", there());
+      };
+      root.querySelector(".mbody").addEventListener("click", (ev) => {
+        const chip = ev.target.closest("[data-kind]");
+        const step = ev.target.closest("[data-step]");
+        if (chip) {
+          st.kind = chip.dataset.kind;
+          if (o.plan && !st.picked) root.querySelector(".rmeal").value = st.meal = mealFor(st.kind);
+        } else if (step) st[step.dataset.step] += Number(step.dataset.delta);
+        else return;
+        draw();
+      });
+      root.querySelector(".rdate")?.addEventListener("change", (ev) => {
+        st.date = ev.target.value;
+        draw();
+      });
+      root.querySelector(".rmeal")?.addEventListener("change", (ev) => {
+        st.meal = ev.target.value;
+        st.picked = true;
+        draw();
+      });
+      root.querySelector(".rgo").addEventListener("click", async (ev) => {
+        const name = known ? known.name : root.querySelector(".rname").value.trim();
+        const fail = (text, sel) => {
+          err.textContent = text;
+          err.hidden = false;
+          root.querySelector(sel)?.focus();
+        };
+        err.hidden = true;
+        if (!name) return fail("Bitte einen Namen eingeben.", ".rname");
+        if (o.plan && !st.date) return fail("Bitte einen Tag aussuchen.", ".rdate");
+        try {
+          await this._once(ev.currentTarget, async () => {
+            let recipe = known;
+            if (!recipe) {
+              const res = await this._hass.callWS({ type: `${DOMAIN}/product_to_recipe`, ...(o.item_id ? { item_id: o.item_id } : { product_id: o.product_id }), name, servings: st.servings, kind: st.kind });
+              recipe = res.recipe;
+            }
+            if (!o.plan) return this._toast(`🍕 „${recipe.name}“ steht jetzt im Rezeptbuch`);
+            const res = await this._callService("plan_meal", { date: st.date, meal: st.meal, recipe: recipe.id, servings: st.eaters });
+            const when = `${this._dateLabel(st.date)}, ${this._mealLabel(st.meal)}`;
+            this._toast(res?.entry?.added_as_extra ? `➕ ${recipe.name} zu ${res.entry.title}: ${when}` : `📅 ${recipe.name}: ${when}`);
+          });
+          this._pr.stale = true;
+          if (this._modal?.root === root) this._closeModal();
+        } catch (e) {
+          const text = {
+            recipe_exists: "Ein Rezept mit diesem Namen gibt es schon. Gib ihm einen anderen Namen.",
+            inventory_item_not_found: `„${o.name}“ ist nicht mehr im Vorrat.`,
+            product_not_found: `Den Artikel „${o.name}“ gibt es nicht mehr.`,
+          }[e?.code];
+          fail(text || errText(e), e?.code === "recipe_exists" ? ".rname" : null);
+        }
+      });
+    }, { cls: "rvmodal" });
   }
 
   _openCookWith(prefill = "") {
@@ -6997,7 +7691,7 @@ class EssensplanerPanel extends HTMLElement {
     const till = week.till ?? week.total ?? 0;
     const ratio = budget ? till / budget : 0;
     return `<div class="card budgetcard">
-        <div><div class="meta">${other ? `KW ${isoWeek(start)}` : "Diese Woche"} an der Kasse</div><div class="big">≈ ${eur(till)}</div></div>
+        <div><div class="meta">${other ? `KW ${isoWeek(start)}` : "Diese Woche"} an der Kasse</div><div class="big">≈ ${eur(till)}</div>${week.no_price ? `<div class="hint">${esc(noPriceText(week.no_price))}</div>` : ""}</div>
         <div>
           ${budget ? `<div class="meta">Budget ${eur(budget)} · ${week.remaining >= 0 ? `noch <b>${eur(week.remaining)}</b> frei` : `<b style="color:var(--ep-red)">${eur(-week.remaining)} drüber</b>`}</div>
           <div class="progress" style="height:10px;max-width:none;margin-top:6px"><div style="width:${Math.min(100, Math.round(ratio * 100))}%;background:${ratio > 1 ? "#c62828" : ratio > 0.85 ? "#ef6c00" : "#2e7d32"}"></div></div>` : `<div class="hint">Kein Wochenbudget festgelegt – einstellen unter ${this._settingsLink("planning", "⚙️ Wochenbudget")}.</div>`}
@@ -7005,6 +7699,14 @@ class EssensplanerPanel extends HTMLElement {
         <div class="meta bsave">${week.savings ? `🏷️ ${eur(week.savings)} durch Angebote gespart${other ? "" : " · "}` : ""}${other ? "" : `Nächste Woche bisher ≈ ${eur(next.till ?? next.total ?? 0)}`}</div>
         ${anyDay ? `<div class="bars">${bars}</div>` : ""}
       </div>`;
+  }
+
+  /** 1.11: a tap on an offer opens its article (e.g. to plan the pizza), when the product
+   *  database has it: the attributes of the card and of its title (for the keyboard). */
+  _offerOpens(o) {
+    if (!o.article_id) return { cls: "", card: "", title: "" };
+    const open = `data-action="pr-open" data-id="${esc(o.article_id)}"`;
+    return { cls: "opens", card: open, title: `${open} data-enter="pr-open" role="button" tabindex="0" aria-label="${esc(o.title || o.product)} – Details"` };
   }
 
   _renderRecipeOffers() {
@@ -7060,10 +7762,11 @@ class EssensplanerPanel extends HTMLElement {
       .map((o) => {
         const img = safeUrl(o.image);
         const tagged = (o.branches || []).map((id) => branchLabels[id]).filter(Boolean);
-        return `<div class="card offer">
+        const open = this._offerOpens(o);
+        return `<div class="card offer ${open.cls}" ${open.card}>
           <div class="oimg" ${img ? `style="background-image:url('${img}')"` : ""}>${img ? "" : "🏷️"}</div>
           <div style="flex:1;min-width:0">
-            <div class="ot">${esc(o.title)}</div>
+            <div class="ot" ${open.title}>${esc(o.title)}</div>
             <span class="store">${esc(o.store || "?")}</span>${o.loyalty_note ? ` <span class="meta">(${esc(o.loyalty_note)})</span>` : o.loyalty ? ' <span class="meta">(mit App/Karte)</span>' : ""}
             ${tagged.length ? `<div class="branchtags">${tagged.map((b) => `<span class="bdg" title="Gilt für diesen Laden">${b.main ? "⭐" : "📍"} ${esc(b.label)}</span>`).join("")}</div>` : ""}
             <div><span class="pr">${eur(o.price)}</span>${o.old_price ? `<span class="old">${eur(o.old_price)}</span>` : ""}${o.discount ? `<span class="disc">−${o.discount}%</span>` : ""}</div>
@@ -7270,6 +7973,7 @@ class EssensplanerPanel extends HTMLElement {
       <div class="meta">${[
         v.ticked >= 1 ? `≈ ${eur(v.ticked)} davon sind schon eingekauft` : "",
         v.kept >= 1 ? `≈ ${eur(v.kept)} davon bleiben im Schrank` : "",
+        v.no_price ? noPriceText(v.no_price).replace(/^E/, "e").slice(0, -1) : "",
         v.allowance != null && !v.budget_note ? `Budget für diese Tage ${eur(v.allowance)}` : "",
         v.occasions_total ? `Anlässe kosten extra ≈ ${eur(v.occasions_total)}` : "",
       ].filter(Boolean).join(" · ")}</div>
@@ -7290,6 +7994,16 @@ class EssensplanerPanel extends HTMLElement {
           .map((x, n) => `<div class="planleft"><span>${this._planFoodName(x)}</span>${x.portions ? "" : `<button class="btn small" data-p="use" data-v="${n}" ${dis}>🍳 Gericht dafür</button>`}${x.item_id ? `<button class="btn small" data-p="freeze" data-v="${esc(x.item_id)}" ${dis}>❄️ Einfrieren</button>` : ""}</div>`)
           .join("")}</div>`
       : "";
+  }
+
+  /** What a proposed dish costs on top (1.11): at home, a missing price said, never "free"
+   *  without a reason. */
+  _planExtra(r) {
+    if (r.home) return "alles im Vorrat";
+    const missing = r.no_price?.length ? `Preis fehlt: ${esc(someNames(r.no_price))}` : "";
+    if (r.extra >= 0.05) return [`≈ ${eur(r.extra)} extra`, missing].filter(Boolean).join(" · ");
+    if (missing || r.extra == null) return missing;
+    return r.no_price ? "kostet nichts extra: Packung ist schon eingeplant" : "kostet nichts extra";
   }
 
   _planRowHtml(st, r, dis) {
@@ -7315,7 +8029,7 @@ class EssensplanerPanel extends HTMLElement {
       r.cooks_for?.length ? `<span class="pbadge">🍲 reicht auch für ${esc(r.cooks_for.join(" und "))}</span>` : "",
       r.invented ? '<span class="pbadge">🤖 neu erfunden</span>' : r.trial ? '<span class="pbadge">🔁 abgewandelt</span>' : "",
     ].join("");
-    const facts = left ? "" : [r.extra != null ? (r.extra >= 0.05 ? `≈ ${eur(r.extra)} extra` : "kostet nichts extra") : "", r.minutes ? `${r.minutes} min` : "", r.servings && r.servings !== this._data.default_servings ? `${r.servings} Portionen` : ""].filter(Boolean).join(" · ");
+    const facts = left ? "" : [this._planExtra(r), r.minutes ? `${r.minutes} min` : "", r.servings && r.servings !== this._data.default_servings ? portionsText(r.servings) : ""].filter(Boolean).join(" · ");
     const why = [...(r.reasons || []), r.check].filter(Boolean).join(" · ");
     const buttons = r.auto
       ? ""
@@ -7426,7 +8140,7 @@ class EssensplanerPanel extends HTMLElement {
       ? `<div class="notice warn">Nicht übernommen:<ul class="planskip">${res.skipped.map((x) => `<li>${esc(shortDate(x.date))}: ${esc(x.title)} – ${esc(why[x.reason] || "ging nicht")}</li>`).join("")}</ul></div>`
       : "";
     const body = `<div class="costbox"><span class="big">✓ ${n} ${n === 1 ? "Mahlzeit" : "Mahlzeiten"} geplant</span></div>${skipped}
-      ${n ? `<div>Soll ich gleich die Einkaufsliste für ${esc(shortDate(v.start))} bis ${esc(shortDate(v.end))} machen?${res.skipped.length ? "" : ` Sie kostet etwa ${eur(v.till + (v.occasions_total || 0))}.`}</div>` : ""}`;
+      ${n ? `<div>Soll ich gleich die Einkaufsliste für ${esc(shortDate(v.start))} bis ${esc(shortDate(v.end))} machen?${res.skipped.length ? "" : ` Sie kostet etwa ${eur(v.till + (v.occasions_total || 0))}${v.no_price ? ` und das, was noch keinen Preis hat (${v.no_price})` : ""}.`}</div>` : ""}`;
     this._showModal("✨ Vorschlag", body, `<button class="btn" data-close>Fertig</button>${n ? '<button class="btn primary mklist">🛒 Einkaufsliste erstellen</button>' : ""}`, (root) => {
       root.querySelector(".mklist")?.addEventListener("click", async (ev) => {
         const btn = ev.currentTarget;
@@ -8594,8 +9308,9 @@ class EssensplanerPanel extends HTMLElement {
       acts = `<button class="btn small" data-action="so-add" data-id="${esc(o.id)}" aria-label="Auf die Einkaufsliste" title="Auf die Einkaufsliste">➕<span class="albl"> Auf die Einkaufsliste</span></button>
           ${counts ? `<button class="btn small" data-action="so-pin" data-id="${esc(o.id)}" aria-label="Zählt schon" title="Passt zu deinen Rezepten oder der Einkaufsliste – zählt schon für Planung, Budget und Einkaufsliste">✓<span class="albl"> Zählt schon</span></button>` : `<button class="btn small" data-action="so-pin" data-id="${esc(o.id)}" aria-label="Merken" title="Als eigenes Angebot merken – zählt dann für Planung, Budget und Einkaufsliste">📌<span class="albl"> Merken</span></button>`}`;
     }
-    return `<div class="card soffer ${o.current ? "" : "later"} ${product ? "prcard" : ""}">
-        ${product ? `<div class="sotop" data-action="pr-open" data-enter="pr-open" data-id="${esc(o.id)}" role="button" tabindex="0" aria-label="${esc(o.title || o.product)} – Details">${top}</div>${fav}` : `<div class="sotop">${top}</div>`}
+    const open = this._offerOpens(product ? { ...o, article_id: o.id } : o);
+    return `<div class="card soffer ${o.current ? "" : "later"} ${product ? "prcard" : open.cls}" ${product ? "" : open.card}>
+        <div class="sotop" ${open.title}>${top}</div>${fav}
         <div class="soprice">${price}${ref && o.price != null && ref > o.price ? `<span class="old" title="${product || !o.old_price ? "Normalpreis" : "Streichpreis"}">${eur(ref)}</span>` : ""}${o.discount ? `<span class="disc">−${o.discount}%</span>` : ""}${unit ? `<span class="up">${esc(unit)}</span>` : ""}</div>
         <div class="someta"><span class="sostore">${retailerDot(o.retailer, o.store).replace('class="rdot"', 'class="rdot xs"')}<span class="sn">${esc(where)}</span></span>${badges.join("")}</div>
         <div class="acts">${acts}</div>
@@ -8986,7 +9701,7 @@ class EssensplanerPanel extends HTMLElement {
             <div class="pname">${esc(p.product || p.title)}</div>
             <div class="meta">${esc([pack, p.category].filter(Boolean).join(" · "))}</div>
             <div class="prprice">${p.price != null ? `<span class="pr">${eur(p.price)}</span>` : '<span class="meta">kein Preis</span>'}${p.old_price && p.price != null && p.old_price > p.price ? `<span class="old">${eur(p.old_price)}</span>` : ""}${p.discount ? `<span class="disc">−${p.discount}%</span>` : ""}${unit ? `<span class="up">${esc(unit)}</span>` : ""}</div>
-            <div class="badges"><span class="bdg">${retailerDot(p.retailer, p.store).replace('class="rdot"', 'class="rdot xs"')} ${esc(p.store)}</span>${until ? `<span class="bdg ${p.current ? "warn" : "ok"}">🏷️ Angebot ${esc(until)}</span>` : ""}${p.stale && p.price != null ? '<span class="bdg warn">Preis länger nicht bestätigt</span>' : ""}${p.manual ? '<span class="bdg">✍️ eigener Artikel</span>' : ""}</div>
+            <div class="badges"><span class="bdg">${retailerDot(p.retailer, p.store).replace('class="rdot"', 'class="rdot xs"')} ${esc(p.store)}</span>${until ? `<span class="bdg ${p.current ? "warn" : "ok"}">🏷️ Angebot ${esc(until)}</span>` : ""}${p.stale && p.price != null ? '<span class="bdg warn">Preis länger nicht bestätigt</span>' : ""}${p.manual ? '<span class="bdg">✍️ eigener Artikel</span>' : ""}${p.ready ? `<span class="bdg">${esc(readyText(p.ready))}</span>` : ""}${this._recipe(p.ready?.recipe_id) ? '<span class="bdg ok">📖 Schon im Rezeptbuch</span>' : ""}</div>
             ${regular && (p.on_offer || p.stale) ? `<div class="meta">${esc(regular)}</div>` : regular ? `<div class="meta">${esc(regular.replace(/^Normalpreis [^·]*· ?/, "") || "")}</div>` : ""}
           </div>
         </div>
@@ -8997,18 +9712,39 @@ class EssensplanerPanel extends HTMLElement {
         ${picks.length ? `<div class="meta">${esc(picks.join(" · "))}</div>` : ""}`;
     };
     const p0 = detail.product;
-    const footer = `${p0.manual ? `<button class="btn danger" data-pdel>🗑 Löschen</button><button class="btn" data-pedit>✏️ Bearbeiten</button>` : ""}<button class="btn" data-precipe title="Fertiggericht: ein Rezept mit diesem Artikel als Zutat">🍕 Als Rezept speichern</button><button class="btn primary" data-padd>➕ Auf die Einkaufsliste</button>`;
-    this._showModal(`📦 Artikel bei ${p0.store || this._retailerName(p0.retailer)}`, `<div class="prdetail">${body()}</div>`, footer, (root) => {
+    // 1.11: ready food can be planned as it is; an article that is a recipe already opens it
+    const footer = () => {
+      const { ready, kind } = detail.product;
+      const food = !["drugstore", "household", "nonfood"].includes(kind);
+      const recipe = this._recipe(ready?.recipe_id) ? `<button class="btn" data-popen>📖 Rezept öffnen</button>` : food ? `<button class="btn" data-precipe title="Ein Rezept mit diesem Artikel als Zutat">🍕 Als Rezept speichern</button>` : "";
+      return `${p0.manual ? `<button class="btn danger" data-pdel>🗑 Löschen</button><button class="btn" data-pedit>✏️ Bearbeiten</button>` : ""}${recipe}${ready ? `<button class="btn" data-pplan>🍽️ Einplanen</button>` : ""}<button class="btn primary" data-padd>➕ Auf die Einkaufsliste</button>`;
+    };
+    this._showModal(`📦 Artikel bei ${p0.store || this._retailerName(p0.retailer)}`, `<div class="prdetail">${body()}</div>`, footer(), (root) => {
       const box = root.querySelector(".prdetail");
+      const foot = root.querySelector(".mfoot");
       const reload = async () => {
         try {
           detail = await this._hass.callWS({ type: `${DOMAIN}/product_detail`, product_id: detail.product.id });
-          if (this._modal?.root === root) box.innerHTML = body();
+          if (this._modal?.root !== root) return;
+          box.innerHTML = body();
+          foot.innerHTML = footer();
         } catch (err) {
           /* the product is gone: keep what is shown */
         }
       };
+      box.addEventListener("change", (ev) => {
+        if (!ev.target.matches("[data-peat]")) return;
+        box.querySelector(".peatn").hidden = !KIND_LABELS[ev.target.value];
+      });
       box.addEventListener("click", async (ev) => {
+        const step = ev.target.closest("[data-step]");
+        if (step) {
+          const line = step.closest(".peatn");
+          line.dataset.n = Number(line.dataset.n) + Number(step.dataset.delta);
+          line.innerHTML = this._eatStepHtml(Number(line.dataset.n));
+          (line.querySelector(`[data-rvk="${step.dataset.rvk}"]:not([disabled])`) || line.querySelector(".icon:not([disabled])")).focus({ preventScroll: true });
+          return;
+        }
         const sortBtn = ev.target.closest("[data-psort]");
         if (sortBtn) {
           const keysText = box.querySelector("[data-pkeys]")?.value || "";
@@ -9020,6 +9756,7 @@ class EssensplanerPanel extends HTMLElement {
               category: box.querySelector("[data-pcat]")?.value || null,
               kind: box.querySelector("[data-pkind]")?.value || null,
               keys: keysText.split(",").map((k) => k.trim()).filter(Boolean),
+              ...this._eatChoice(box, detail.product),
             });
             this._toast(`✋ ${detail.product.title} eingeordnet – die KI ändert das nicht mehr`);
             this._pr.stale = true;
@@ -9043,34 +9780,29 @@ class EssensplanerPanel extends HTMLElement {
         const twin = ev.target.closest("[data-twin]");
         if (twin) this._openProduct(twin.dataset.twin);
       });
-      root.querySelector("[data-padd]").addEventListener("click", async (ev) => {
-        try {
-          await this._productToList(ev.currentTarget, detail.product);
-          this._closeModal();
-        } catch (e) {
-          /* toast shown */
+      foot.addEventListener("click", async (ev) => {
+        const btn = ev.target.closest("button");
+        if (!btn) return;
+        const p = detail.product;
+        if (btn.matches("[data-popen]")) return this._openRecipe(p.ready.recipe_id);
+        if (btn.matches("[data-precipe], [data-pplan]")) {
+          return this._openReady({ product_id: p.id, name: p.title, image: p.image, ready: p.ready, hint: detail.ready_hint, price: this._productPriceText(p), plan: btn.matches("[data-pplan]") });
         }
-      });
-      root.querySelector("[data-precipe]").addEventListener("click", async (ev) => {
-        const btn = ev.currentTarget;
-        btn.disabled = true;
-        try {
-          const res = await this._hass.callWS({ type: `${DOMAIN}/product_to_recipe`, product_id: detail.product.id });
-          this._toast(`🍕 Rezept „${res?.recipe?.name || detail.product.title}“ gespeichert – zu finden unter 📖 Rezepte`);
-          this._closeModal();
-        } catch (err) {
-          this._toast(errText(err));
-        } finally {
-          btn.disabled = false;
+        if (btn.matches("[data-pedit]")) {
+          const key = (detail.keys || [])[0];
+          return this._openProductForm({ ...p, ingredient: key ? key.name : "", favorite: (detail.favorite_for || []).length > 0 });
         }
-      });
-      root.querySelector("[data-pedit]")?.addEventListener("click", () => {
-        const key = (detail.keys || [])[0];
-        this._openProductForm({ ...detail.product, ingredient: key ? key.name : "", favorite: (detail.favorite_for || []).length > 0 });
-      });
-      root.querySelector("[data-pdel]")?.addEventListener("click", async (ev) => {
+        if (btn.matches("[data-padd]")) {
+          try {
+            await this._productToList(btn, p);
+            this._closeModal();
+          } catch (e) {
+            /* toast shown */
+          }
+          return;
+        }
+        if (!btn.matches("[data-pdel]")) return;
         if (!confirm(`„${detail.product.title}“ aus deinen Artikeln löschen? Auch sein ⭐ und was beim Einkauf gelernt wurde, sind dann weg.`)) return;
-        const btn = ev.currentTarget;
         btn.disabled = true;
         try {
           await this._hass.callWS({ type: `${DOMAIN}/product_delete`, product_id: detail.product.id });
@@ -9084,6 +9816,42 @@ class EssensplanerPanel extends HTMLElement {
         }
       });
     });
+  }
+
+  /** "2,29 € bei REWE · Stand 04.11." – an offer says until (or from) when it is valid. */
+  _productPriceText(p) {
+    if (p.price == null) return "";
+    const until = validText(p, this._today());
+    const offer = until && (p.on_offer || p.regular_price == null); // else it is the regular price
+    const notes = [offer ? `🏷️ Angebot ${until}` : p.regular_seen ? `Stand ${dayText(p.regular_seen)}` : ""];
+    if (until && !offer && p.offer_price != null) notes.push(`🏷️ ${eur(p.offer_price)} ${until}`);
+    return [`${eur(p.price)} bei ${p.store || this._retailerName(p.retailer)}`, ...notes].filter(Boolean).join(" · ");
+  }
+
+  _eatStepHtml(n) {
+    return `${this._stepper("eat", n, "Portionen je Packung")}<span>${n === 1 ? "Portion" : "Portionen"} je Packung</span>`;
+  }
+
+  /** 1.11: "Als Essen: Mahlzeit · 1 Portion" and the choice – a kind, "nur eine Zutat", or
+   *  what the rules make of it. */
+  _eatHtml(p, hint) {
+    if (!("ready" in p) || ["drugstore", "household", "nonfood"].includes(p.kind)) return "";
+    const eat = p.eat?.kind ? p.eat : null; // chosen before
+    // (its recipe may have been changed since: what counts now is in ready)
+    const n = p.ready?.servings || eat?.servings || hint?.servings || 1;
+    const now = eat ? p.ready?.kind || eat.kind : "";
+    const option = (value, label) => `<option value="${value}" ${value === now ? "selected" : ""}>${esc(label)}</option>`;
+    return `<div>Als Essen: <b>${esc(p.ready ? readyText(p.ready) : "nein, nur eine Zutat")}</b>${eat ? ' <span class="meta">von dir gewählt</span>' : ""}</div>
+      <label class="field">Als Essen verwenden<select data-peat>${option("", eat ? "Automatisch" : "Passt so (automatisch)")}${READY_KINDS.map((k) => option(k, KIND_LABELS[k])).join("")}${option("none", "🧺 Nur eine Zutat")}</select></label>
+      <div class="stepline peatn" data-n="${n}" ${KIND_LABELS[now] ? "" : "hidden"}>${this._eatStepHtml(n)}</div>`;
+  }
+
+  /** {eat} for product_classify when the choice changed. */
+  _eatChoice(box, p) {
+    const kind = box.querySelector("[data-peat]")?.value;
+    if (kind === undefined || (!kind && !p.eat?.kind)) return {};
+    if (!kind) return { eat: null };
+    return { eat: kind === "none" ? { kind } : { kind, servings: Number(box.querySelector(".peatn").dataset.n) || 1 } };
   }
 
   /** 1.5.1: who sorted the product and "✋ So einordnen" (aisle, kind, ingredients). */
@@ -9104,6 +9872,7 @@ class EssensplanerPanel extends HTMLElement {
         <label class="field">Art<select data-pkind>${kinds}</select></label>
       </div>
       <label class="field">Zutat(en) – kommagetrennt, leer = keine<input data-pkeys value="${esc(keys)}" placeholder="z. B. Butter"></label>
+      ${this._eatHtml(p, detail.ready_hint)}
       <div class="row"><button class="btn small" data-psort>✋ So einordnen</button><span class="hint">Was du hier einstellst, ändert die KI nie.</span></div>
     </div>`;
   }
@@ -9921,8 +10690,8 @@ class EssensplanerPanel extends HTMLElement {
       </div>`;
     const cost = o.cost || {};
     const sum = `<div class="ocsum">
-        <span class="big">≈ ${eur(cost.total || 0)}</span>
-        <span class="meta">${eur(cost.per_person || 0)} pro Person · ${o.persons || guests} Personen, ${o.servings || guests} Portionen · Schätzung</span>
+        <span class="big">${cost.total >= 0.005 || !cost.unknown?.length ? `≈ ${eur(cost.total || 0)}` : "Preis fehlt"}</span>
+        <span class="meta">${cost.per_person >= 0.005 ? `${eur(cost.per_person)} pro Person · ` : ""} ${o.persons || guests} Personen, ${o.servings || guests} Portionen · Schätzung</span>
         ${cost.on_offer?.length ? `<span class="meta">🏷️ Im Angebot: ${esc(cost.on_offer.slice(0, 4).join(", "))}</span>` : ""}
         ${cost.unknown?.length ? `<span class="meta">Ohne Preis: ${esc(cost.unknown.slice(0, 5).join(", "))}${cost.unknown.length > 5 ? " …" : ""}</span>` : ""}
       </div>`;
@@ -9948,7 +10717,7 @@ class EssensplanerPanel extends HTMLElement {
     const o = st.view;
     const info = (o.courses || []).find((c) => c.id === course) || { ...this._courseInfo(course), cost: null };
     const items = (o.items || []).filter((i) => i.course === course);
-    const head = `<h4>${esc(info.emoji || this._courseInfo(course).emoji)} ${esc(info.label || this._courseInfo(course).label)}${items.length && info.cost != null ? `<span class="meta">≈ ${eur(info.cost)}</span>` : ""}</h4>`;
+    const head = `<h4>${esc(info.emoji || this._courseInfo(course).emoji)} ${esc(info.label || this._courseInfo(course).label)}${items.length && info.cost >= 0.005 ? `<span class="meta">≈ ${eur(info.cost)}</span>` : ""}</h4>`;
     const adding = st.add?.course === course;
     const addBtn = adding ? this._occAddHtml(st) : `<div><button class="btn small" data-oc="add" data-course="${course}">${esc(COURSE_ADD[course])}</button></div>`;
     if (course === "extra") {
@@ -9970,7 +10739,7 @@ class EssensplanerPanel extends HTMLElement {
     const icon = i.course === "drink" ? drinkEmoji(i) : recipe ? dishEmoji(recipe.name) : i.product ? "📦" : "📝";
     const thumb = i.image && safeUrl(i.image) ? `<span class="othumb" ${bg(i.image)}></span>` : `<span class="othumb" aria-hidden="true">${icon}</span>`;
     const product = i.product ? [i.product.title, i.product.retailer ? this._retailerName(i.product.retailer) : ""].filter(Boolean).join(" · ") : "";
-    const sub = [product, i.cost != null ? `≈ ${eur(i.cost)}` : ""].filter(Boolean).join(" · ");
+    const sub = [product, i.cost >= 0.005 ? `≈ ${eur(i.cost)}` : ""].filter(Boolean).join(" · ");
     const title = [i.hint, i.note, i.ai ? "🤖 von der KI vorgeschlagen" : "", i.missing ? "nicht mehr vorhanden" : ""].filter(Boolean).join(" · ");
     const inner = `${thumb}<span>${esc(i.title)}${i.ai ? " 🤖" : ""}</span>${sub ? `<span class="meta">${esc(sub)}</span>` : ""}${i.course === "drink" ? alcBadge(i.alcohol) : ""}`;
     const main = recipe ? `<button class="on" data-oc="recipe" data-id="${esc(recipe.id)}" title="${esc(title || "Rezept öffnen")}">${inner}</button>` : `<span class="on" title="${esc(title)}">${inner}</span>`;
@@ -10041,7 +10810,7 @@ class EssensplanerPanel extends HTMLElement {
     const all = st.extras?.items || [];
     const missing = all.filter((e) => (e.course || "extra") === "extra");
     const rows = [
-      ...items.map((i) => `<div class="exrow"><label><input type="checkbox" checked data-oc="extra-off" data-uid="${esc(i.uid)}"><span>${esc(i.title)}${i.product ? ` <span class="meta">📦 ${esc(i.product.title)}</span>` : ""}${i.reason ? `<span class="why">🤖 ${esc(i.reason)}</span>` : ""}</span><span class="meta">${i.cost != null ? `≈ ${eur(i.cost)}` : ""}</span></label><span class="ocr2">${this._occAmtHtml(st, i)}</span></div>`),
+      ...items.map((i) => `<div class="exrow"><label><input type="checkbox" checked data-oc="extra-off" data-uid="${esc(i.uid)}"><span>${esc(i.title)}${i.product ? ` <span class="meta">📦 ${esc(i.product.title)}</span>` : ""}${i.reason ? `<span class="why">🤖 ${esc(i.reason)}</span>` : ""}</span><span class="meta">${i.cost >= 0.005 ? `≈ ${eur(i.cost)}` : ""}</span></label><span class="ocr2">${this._occAmtHtml(st, i)}</span></div>`),
       ...missing.map((e) => `<label class="missing"><input type="checkbox" data-oc="extra-on" data-n="${all.indexOf(e)}"><span>${esc(e.title)}</span><span class="meta">${esc(qtyText(e))}</span></label>`),
     ];
     if (rows.length) return `<div class="extras">${rows.join("")}</div>`;
@@ -10085,7 +10854,7 @@ class EssensplanerPanel extends HTMLElement {
     const recipe = s.recipe_id ? this._recipe(s.recipe_id) : null;
     const why = (s.reasons || []).join(" · ") || s.reason || "";
     const img = recipe?.image && safeUrl(recipe.image) ? this._img(recipe.image, dishEmoji(s.title)) : dishEmoji(s.title);
-    return `<button class="sg" data-oc="add-sugg" data-n="${n}"><span class="sthumb">${img}</span><span class="sgt"><b>${esc(s.title)}</b>${s.ai ? " 🤖" : ""}${why ? `<div class="why">${esc(why)}</div>` : ""}</span><span class="pp">${s.cost != null ? `<b>≈ ${eur(s.cost)}</b>` : ""}<span class="meta">＋ dazu</span></span></button>`;
+    return `<button class="sg" data-oc="add-sugg" data-n="${n}"><span class="sthumb">${img}</span><span class="sgt"><b>${esc(s.title)}</b>${s.ai ? " 🤖" : ""}${why ? `<div class="why">${esc(why)}</div>` : ""}</span><span class="pp">${s.cost >= 0.005 ? `<b>≈ ${eur(s.cost)}</b>` : ""}<span class="meta">＋ dazu</span></span></button>`;
   }
 
   /** A suggested drink (drinks_suggest) as a button row. */
@@ -10139,7 +10908,7 @@ class EssensplanerPanel extends HTMLElement {
           .map((s, n) => {
             const why = (s.reasons || []).join(" · ") || s.reason || s.hint || "";
             const amount = s.servings_ai ? `${s.servings_ai} Port.` : s.product_id && s.quantity ? `${num(s.quantity)} Pck.` : qtyText(s);
-            const right = [s.ai ? amount : "", s.cost != null ? `≈ ${eur(s.cost)}` : s.ai ? "" : qtyText(s)].filter(Boolean).join(" · ");
+            const right = [s.ai ? amount : "", s.cost >= 0.005 ? `≈ ${eur(s.cost)}` : s.ai ? "" : qtyText(s)].filter(Boolean).join(" · ");
             return `<div class="ocrow"><span class="oi"><b>${esc(s.title)}</b>${s.ai ? " 🤖" : ""}${c === "drink" ? ` ${alcBadge(s.alcohol, s.kids)}` : ""}${why ? `<div class="why">${esc(why)}</div>` : ""}</span>${right ? `<span class="meta">${esc(right)}</span>` : ""}<button class="btn small" data-oc="menu-add" data-course="${c}" data-n="${n}" aria-label="${esc(s.title)} hinzufügen">＋</button></div>`;
           })
           .join("");

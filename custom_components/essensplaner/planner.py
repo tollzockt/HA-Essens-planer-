@@ -567,6 +567,9 @@ class Thing:
     pack: float
     price: float | None
     keep: float  # the share of the money of a rest that counts as still there
+    # 1.11: a thing nobody knows a price of: what it may cost – only for the search, a dish
+    # is not cheap because a price is missing
+    rough: float = 0.0
 
 
 @dataclass(slots=True)
@@ -612,6 +615,8 @@ class Dish:
     wants: frozenset[str] = frozenset()
     family: str = ""  # family_id(): one dish of a family per plan
     guests: bool = False  # chosen by hand although it does not fit the profile
+    # 1.11: what it needs without an amount ("Petersilie"): (thing, the lots that have some)
+    loose: tuple[tuple[int, tuple[int, ...]], ...] = ()
 
 
 @dataclass(slots=True)
@@ -771,7 +776,8 @@ class _Rater:
         trace: dict[int, dict[str, Any]] | None = None,
     ) -> tuple[dict[int, float], list[float]]:
         """What the week still needs per thing, and what is left of every lot. trace: per
-        slot what it took of the lots and what it has to buy. The meals planned before and
+        slot what it took of the lots and what it has to buy (loose: without an amount, no
+        part of the bill). The meals planned before and
         after these days only take from the stock: their shopping is another list."""
         p = self.p
         left = self.amounts[:]
@@ -790,6 +796,12 @@ class _Rater:
                     continue
                 needs = p.dishes[dish].needs
                 factor = cooks.get(index, 1)
+                if trace is not None:
+                    trace[index]["loose"].extend(
+                        thing
+                        for thing, lots in p.dishes[dish].loose
+                        if not any(left[lot] > 1e-6 and day <= until[lot] for lot in lots)
+                    )
             else:
                 needs = p.planned[index].needs
                 factor = 1
@@ -818,14 +830,17 @@ class _Rater:
                         trace[index]["buy"].append((need.thing, amount))
         return missing, left
 
-    def bill(self, missing: dict[int, float]) -> tuple[float, float, float]:
+    def bill(self, missing: dict[int, float], rough: bool = False) -> tuple[float, float, float]:
         """(price of the whole packs, how much of it stays on the shelf, the money of
-        fresh rests nobody uses)."""
+        fresh rests nobody uses). rough (the search): with the estimates of things nobody
+        knows a price of – the shopping list has none for them."""
         till = kept = waste = 0.0
         things = self.p.things
         for index, amount in missing.items():
             thing = things[index]
             if thing.price is None:
+                if rough:
+                    till += math.ceil(amount / thing.pack - 1e-6) * thing.rough
                 continue
             packs = math.ceil(amount / thing.pack - 1e-6)
             if packs < 1:
@@ -855,7 +870,7 @@ class _Rater:
         weights = p.weights
         slots, dishes = p.slots, p.dishes
         missing, left = self.shopping(chosen, links)
-        till, kept, waste = self.bill(missing)
+        till, kept, waste = self.bill(missing, rough=True)
         score = -weights.price * (till - kept + WASTE * waste)
         if p.allowance is not None and till > p.allowance:
             score -= weights.over * (till - p.allowance)
@@ -1213,6 +1228,8 @@ class Row:
     rescues: list[int]
     stock: list[int]
     shares: list[tuple[int, int]]  # (thing, other slot) that use the same pack
+    # 1.11: the things that have to be bought for it (none: everything is at home)
+    buys: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -1232,7 +1249,7 @@ def report(problem: Problem, solution: Solution) -> Report:
     rater = _Rater(problem)
     chosen, links = solution.dishes, solution.links
     trace: dict[int, dict[str, Any]] = {
-        i: {"lots": [], "buy": []} for i in range(len(problem.slots))
+        i: {"lots": [], "buy": [], "loose": []} for i in range(len(problem.slots))
     }
     missing, left = rater.shopping(chosen, links, trace)
     till, kept, _waste = rater.bill(missing)
@@ -1245,7 +1262,8 @@ def report(problem: Problem, solution: Solution) -> Report:
     for index, dish in enumerate(chosen):
         source = links.get(index)
         if source is not None:
-            rows.append(Row(index, chosen[source], source, 0.0, [], [], []))
+            # (the day it is cooked on buys the food)
+            rows.append(Row(index, chosen[source], source, 0.0, [], [], [], _buys(trace[source])))
             continue
         if dish < 0:
             continue
@@ -1277,6 +1295,7 @@ def report(problem: Problem, solution: Solution) -> Report:
                 _once(lot for lot, take in took if lot in wanted and _much(problem, lot, take)),
                 _once(lot for lot, _take in took if lot not in wanted),
                 shares,
+                _buys(trace[index]),
             )
         )
     # what these dishes use in time; what nobody uses although they could
@@ -1297,6 +1316,11 @@ def report(problem: Problem, solution: Solution) -> Report:
         not_saved,
         _relaxed(problem, rater, solution),
     )
+
+
+def _buys(found: dict[str, Any]) -> list[int]:
+    """The things a dish has to buy, those without an amount last (trace of shopping())."""
+    return _once([*(thing for thing, _amount in found["buy"]), *found["loose"]])
 
 
 def _once(found: Iterable[int]) -> list[int]:
@@ -1410,7 +1434,7 @@ class _Builder:
         self.end = request.start + timedelta(days=max(1, request.days) - 1)
         self.buy = shopping_day_for(manager, request.start)  # 1.9.0, "Einkaufstage"
         self.things: list[Thing] = []
-        self.by_key: dict[str, int] = {}
+        self.by_key: dict[tuple[str, Any], int] = {}
         self.entries: list[Any] = []
         self.memo: dict[Any, Any] = {}
         self.lots: list[Lot] = []
@@ -1476,26 +1500,30 @@ class _Builder:
     # -- things and needs -----------------------------------------------
 
     def _thing(self, item: dict[str, Any]) -> tuple[int, Any]:
-        """The thing an aggregated ingredient is (its pack and price)."""
+        """The thing an aggregated ingredient is (its pack and price; 1.11: those of its
+        article). Without any price it counts as whole packs of a rough price."""
         from . import packs
         from .pricing import to_pricing_base
+        from .ready import rough_entry
 
+        manager = self.m
         key = item["key"]
-        found = self.by_key.get(key)
+        article = manager.linked_article(item.get("product_id"))
+        ident = (key, article["id"] if article else None)
+        found = self.by_key.get(ident)
         if found is not None:
             return found, self.entries[found]
-        manager = self.m
         category = item.get("category") or guess_category(item["name"])
         kind = packs.shelf(item["name"], category).kind
         entry = None
-        if retailer := manager.main_retailer:
+        if article is None and (retailer := manager.main_retailer):
             from .products import best_for
 
             best = best_for(manager, key, retailer, None, self.buy, None, category, True)
             if best is not None:
                 entry = best["entry"]
         if entry is None:
-            entry = manager.best_price(item["name"], self.buy)[0]
+            entry = manager.best_price(item["name"], self.buy, product_id=item.get("product_id"))[0]
         pack, unit = (None, "")
         if entry is not None:
             pack, unit = to_pricing_base(entry.amount, entry.unit)
@@ -1510,31 +1538,65 @@ class _Builder:
                 float(pack),
                 None if entry is None else float(entry.price),
                 KEEP_MEDIUM if kind == packs.MEDIUM else KEEP_STABLE,
+                0.0 if entry is not None else rough_entry(item["name"], category)["price"],
             )
         )
         self.entries.append((entry, float(pack), unit))
-        self.by_key[key] = index
+        self.by_key[ident] = index
         return index, self.entries[index]
+
+    def _rough_packs(self, item: dict[str, Any]) -> float:
+        """How many packs of a thing without a price are needed (by its rough pack)."""
+        from .pricing import SOURCE_ROUGH, PriceEntry, rough_need
+        from .ready import rough_entry
+
+        category = item.get("category")
+        entry = PriceEntry(**rough_entry(item["name"], category), source=SOURCE_ROUGH)
+        packs = rough_need(item["amounts"], item["key"], entry, category)
+        return float(max(1, math.ceil(packs - 1e-6)))
 
     def needs(
         self, ingredients: list[tuple[dict[str, Any], str]], uses: Iterable[Any] = ()
     ) -> tuple[Need, ...]:
         """The needs of scaled ingredients."""
+        return self._needs(ingredients, uses)[0]
+
+    def _needs(
+        self, ingredients: list[tuple[dict[str, Any], str]], uses: Iterable[Any] = ()
+    ) -> tuple[tuple[Need, ...], tuple[tuple[int, tuple[int, ...]], ...]]:
+        """(the needs of scaled ingredients, Dish.loose: what they need without an amount).
+        A dish of nothing but things without an amount needs one pack of each for the search
+        – the list has no price for them."""
         from . import inventory
         from .pricing import package_need
 
         result: list[Need] = []
+        bare: list[tuple[dict[str, Any], tuple[int, ...]]] = []
         opened = {use.raw: use for use in uses if use.key in self.rests}
-        for item in aggregate(ingredients, self.m.pantry):
+        for item in aggregate(inventory.with_lines(self.m, ingredients)[0], self.m.pantry):
             amounts = item.get("amounts") or {}
+            article = inventory.article_ids(self.m, item.get("product_id"))
             if not amounts:
+                some = tuple(
+                    number
+                    for number, pool in enumerate(self.pools)
+                    if pool.serves(item["key"], set(), article)
+                )
+                if self.m.linked_article(item.get("product_id")) is None:
+                    bare.append((item, some))
+                    continue
+                # a certain article: one of it, a bit in the stock is enough
+                index, (_entry, pack, _unit) = self._thing(item)
+                result.append(Need(index, pack, tuple((number, 0.01) for number in some)))
                 continue
             index, (entry, pack, unit) = self._thing(item)
             category = item.get("category")
             if entry is None:
-                amount = 1.0
+                amount = self._rough_packs(item)
             else:
-                amount = package_need(amounts, item["key"], pack, unit, entry.spice, category)
+                amount = package_need(
+                    amounts, item["key"], pack, unit, entry.spice, category, entry
+                )
             if amount <= 0:
                 continue
             lots: list[tuple[int, float]] = []
@@ -1542,13 +1604,13 @@ class _Builder:
                 lots.append((self.rests[use.key], use.need))
             units = set(amounts)
             for number, pool in enumerate(self.pools):
-                if not inventory._fits(pool.item, item["key"], units):
+                if not pool.serves(item["key"], units, article):
                     continue
                 total = 0.0
                 for own, value in amounts.items():
                     if not value or value <= 0:
                         continue
-                    need = inventory._need_in(value, own, pool, item["key"], category)
+                    need = inventory._need_in(value, own, pool, item["key"], category, article)
                     if need is None:
                         # one of a thing of unknown size covers it ("1 Senf")
                         if pool.unit in ("g", "ml"):
@@ -1559,7 +1621,23 @@ class _Builder:
                 if total > 0:
                     lots.append((number, total))
             result.append(Need(index, amount, tuple(lots)))
-        return tuple(result)
+        if result:
+            return tuple(result), tuple((self._thing(item)[0], some) for item, some in bare)
+        for item, some in bare:
+            lots = [(number, 0.01) for number in some]
+            result.append(Need(self._bare_thing(item), 1.0, tuple(lots)))
+        return tuple(result), ()
+
+    def _bare_thing(self, item: dict[str, Any]) -> int:
+        """A thing without an amount as one pack that the list has no price of."""
+        ident = (item["key"], "bare")
+        if ident not in self.by_key:
+            known = self.things[self._thing(item)[0]]
+            self.by_key[ident] = len(self.things)
+            rough = known.rough if known.price is None else known.price
+            self.things.append(Thing(known.key, known.name, False, 1.0, None, 0.0, rough))
+            self.entries.append((None, 1.0, ""))
+        return self.by_key[ident]
 
     # -- dishes ---------------------------------------------------------
 
@@ -1574,10 +1652,11 @@ class _Builder:
             if self.rests
             else ()
         )
+        needs, loose = self._needs(self.m._scaled_ingredients(recipe, servings), uses)
         return Dish(
             recipe["id"],
             recipe["name"],
-            self.needs(self.m._scaled_ingredients(recipe, servings), uses),
+            needs,
             features_of(recipe),
             frozenset(m for m in self.r.meals if self.m._fits_meal(recipe, m)),
             is_ready_meal(recipe),
@@ -1588,6 +1667,7 @@ class _Builder:
             gives=leftovers.gives(recipe),
             wants=leftovers.wants(recipe),
             family=family_id(recipe),
+            loose=loose,
         )
 
     def portions(self, servings: int, skip: set[tuple[str, str]]) -> list[Dish]:

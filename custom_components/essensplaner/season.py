@@ -567,6 +567,11 @@ def _line_produce(line: dict[str, Any]) -> str | None:
     note = fold(str(line.get("note") or ""))
     if note and any(word in _PROCESSED_WORDS for word in note.split()):
         return None
+    if line.get("product_id"):
+        from .ready import dish_for
+
+        if dish_for(str(line.get("name") or "")) is not None:
+            return None  # ready food: "Fruchtjoghurt Erdbeere"
     return produce_of(str(line.get("name") or ""))
 
 

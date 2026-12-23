@@ -1813,7 +1813,7 @@ def item_products(
     the item's amount in whole packs, cheapest first (an offer first at the same price).
     [{id, title, name, brand, image, retailer, store, pack, pack_amount, pack_unit, price,
     on_offer, cost, packs, unit_price, base_unit, valid_to}]."""
-    from .products import _fits_key, _per_unit, _store_of, product_entry, product_pack
+    from .products import _fits_key, _per_unit, _store_of, offer_here, product_entry, product_pack
 
     store = _store_of(manager)
     if store is None:
@@ -1851,7 +1851,7 @@ def item_products(
     category = guess_category(name) if name else None
     rows: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     for product in found.values():
-        entry = product_entry(product, day)
+        entry = product_entry(product, day, None, offer_here(manager, product))
         if entry is None:
             continue
         own_key = key or ingredient_key(str(product.get("name") or ""))
@@ -1904,9 +1904,6 @@ def item_costs(
     costs: dict[str, float | None] = {}
     on_offer: list[str] = []
     unknown: list[str] = []
-    from .products import _store_of, product_entry  # imports the manager
-
-    store = None
     for item in occasion.get("items") or []:
         cost: float | None = None
         recipe = manager.recipe(item.get("recipe_id"))
@@ -1915,12 +1912,12 @@ def item_costs(
             cost = result["total"] if result["items"] else None
             on_offer += [o["ingredient"] for o in result["on_offer"]]
         elif item.get("product_id"):
-            store = store or _store_of(manager)
-            product = store.get(item["product_id"]) if store is not None else None
-            entry = product_entry(product, day) if product else None
-            if entry is not None:
-                cost = round(entry.price * max(1.0, float(item.get("quantity") or 1)), 2)
-                if entry.offer:
+            # 1.11: like the article of a recipe – also its last known price or the one of
+            # an announced offer, and its twin at another store when that is cheaper
+            found = manager.linked_price(item["product_id"], _item_name(item), day)
+            if found is not None:
+                cost = round(found.entry.price * max(1.0, float(item.get("quantity") or 1)), 2)
+                if found.entry.offer:
                     on_offer.append(str(item.get("title")))
         else:
             cost = _free_cost(

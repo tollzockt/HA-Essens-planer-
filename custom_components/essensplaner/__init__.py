@@ -9,7 +9,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import async_call_later, async_track_time_change
 from homeassistant.helpers.storage import Store
@@ -36,6 +36,7 @@ from .const import (
     CONF_REGISTER_INTENTS,
     CONF_SHOW_PANEL,
     DOMAIN,
+    EVENT_UPDATED,
     STORAGE_KEY,
     STORAGE_VERSION,
 )
@@ -54,6 +55,7 @@ from .panel import (
 )
 from .products import ProductStore, async_seed_safe
 from .receipts import ReceiptStore, async_register_views
+from .review import REVIEW_CHANGES
 from .rewe import (
     RETAILER as REWE,
     SOURCE_REWE,
@@ -99,9 +101,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: EssensplanerConfigEntry)
     migrate_features(hass, manager)
     if not manager.products.data.get("seeded"):
         # 1.5: fill the product database once from what is stored already (no requests)
-        entry.async_create_background_task(
-            hass, async_seed_safe(manager), "essensplaner_products_seed"
-        )
+        entry.async_create_background_task(hass, _async_seed(manager), "essensplaner_products_seed")
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
@@ -141,10 +141,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: EssensplanerConfigEntry)
 
     @callback
     def _new_day(now: datetime) -> None:
-        """Expired offers go; items bought on an offer that ended are assigned again."""
+        """Expired offers go; items bought on an offer that ended are assigned again; ready
+        food that is no recipe yet is proposed (1.11.0)."""
         manager.new_day()
+        manager.refresh_proposals()
 
     entry.async_on_unload(async_track_time_change(hass, _new_day, hour=0, minute=1, second=0))
+
+    @callback
+    def _review(event: Event) -> None:
+        """The stock, the shopping, a receipt or a ⭐ changed: look for ready food soon
+        (1.11.0, review.py)."""
+        if event.data.get("change") in REVIEW_CHANGES:
+            manager.schedule_review()
+
+    entry.async_on_unload(hass.bus.async_listen(EVENT_UPDATED, _review))
+    entry.async_on_unload(manager.cancel_review)
 
     async def _async_ai_sort() -> None:
         try:
@@ -197,6 +209,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: EssensplanerConfigEntry)
         )
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
+
+
+async def _async_seed(manager: EssensplanerManager) -> None:
+    """Fill the product database, then repair the recipes made from an article and propose
+    the ready food the household has (1.11.0; async_load() does it with a filled one)."""
+    await async_seed_safe(manager)
+    if manager.unloaded:
+        return
+    if manager.repair_article_recipes():
+        manager._changed("review")
+    manager.refresh_proposals()
 
 
 # seconds after start until the first offers / REWE / ALDI SÜD / EDEKA check

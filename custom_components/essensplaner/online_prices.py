@@ -43,7 +43,7 @@ from .articles import cached_live_fetch
 from .const import DOMAIN, HTTP_USER_AGENT
 from .ingredients import fold, ingredient_key, parse_ingredient
 from .netio import BodyTooLarge, async_read_body
-from .offers import OfferError, leaflet_week_end, offer_matches
+from .offers import OfferError, leaflet_week_end, offer_matches, split_pack
 from .pricing import offer_pack, piece_weight_known, plausible_pack, unit_price
 
 if TYPE_CHECKING:
@@ -56,6 +56,11 @@ STATUS_PENDING = "pending"
 STATUS_OK = "ok"
 STATUS_ERROR = "error"
 STATUS_BLOCKED = "blocked"
+
+# 1.11: this share of the searches of a refresh is for articles that recipes are made with
+# (article_terms()); one whose price is not older than this many days needs none
+ARTICLE_SHARE = 0.2
+ARTICLE_FRESH_DAYS = 3
 
 # defaults of the tunables (each adapter module may set its own)
 DEFAULTS: dict[str, float] = {
@@ -155,6 +160,14 @@ def learn_price(product: dict[str, Any]) -> float:
 
 
 def product_matches(name: str, key: str) -> bool:
+    """True if a product is the thing an ingredient key names (search_hit()) – 1.11: and
+    the same sort of food: a "Bistro Baguette Salami" has no price of a "Baguette"."""
+    from .ready import same_food  # imports the catalog, which needs this module
+
+    return search_hit(name, key) and same_food(key, name)
+
+
+def search_hit(name: str, key: str) -> bool:
     """True if a product name fits an ingredient key (like offers.offer_matches()).
 
     Keys without a word of 3+ letters ('ei' for Eier) match a word of the name with the
@@ -306,6 +319,27 @@ def refresh_terms(
     return terms
 
 
+def article_terms(
+    manager: EssensplanerManager, retailer: str, limit: int, searched: dict[str, str]
+) -> list[tuple[str, str]]:
+    """(search term, product id): the articles of this chain that recipes are made with, by
+    their own name (1.11: their prices stay right without anybody doing anything) – the
+    oldest price first, none that is fresh. searched: {product id: ISO day it was searched
+    without being found}; such a one waits its turn like the others."""
+    from .products import linked_articles, product_title  # they import this module
+
+    fresh = (manager.today() - timedelta(days=ARTICLE_FRESH_DAYS)).isoformat()
+    found: list[tuple[str, str, str]] = []
+    for product in linked_articles(manager, retailer):
+        seen = str((product.get("regular") or {}).get("seen") or "")[:10]
+        last = max(seen, str(searched.get(product["id"]) or ""))
+        term = split_pack(product_title(product))[0].strip()
+        if term and last < fresh:
+            found.append((last, term, product["id"]))
+    found.sort()
+    return [(term, pid) for _last, term, pid in found[: max(0, limit)]]
+
+
 def default_base(manager: EssensplanerManager, key: str) -> str | None:
     """Base unit (g / ml / Stück) of the key's estimate."""
     default = manager.defaults_index().lookup(key)
@@ -327,6 +361,29 @@ def _ingest_products(
         ingest_shop_products(manager, retailer, products, key, source)
     except Exception:
         _LOGGER.exception("Storing the products of %s failed", source)
+
+
+def _ingest_article(
+    manager: EssensplanerManager,
+    retailer: str,
+    pid: str,
+    products: list[dict[str, Any]],
+    source: str,
+) -> dict[str, Any] | None:
+    """The price of an article from the search for it (never fails the refresh)."""
+    from .products import ingest_article  # the product database imports this module
+
+    try:
+        return ingest_article(manager, retailer, pid, products, source)
+    except Exception:
+        _LOGGER.exception("Storing the price of an article of %s failed", source)
+        return None
+
+
+def _linked_ids(manager: EssensplanerManager, retailer: str) -> set[str]:
+    from .products import linked_articles
+
+    return {product["id"] for product in linked_articles(manager, retailer)}
 
 
 # ----------------------------------------------------------------------
@@ -693,7 +750,8 @@ class OnlinePriceSource:
         store_id: str,
         now: datetime,
     ) -> bool:
-        """Search every refresh term and learn the cheapest matching product.
+        """Search every refresh term and learn the cheapest matching product; first a few
+        articles of recipes by their own name (1.11, article_terms()).
 
         Returns True if new offers were stored (open items were assigned again already).
         """
@@ -706,10 +764,24 @@ class OnlinePriceSource:
         max_failures = int(self.setting("MAX_FAILURES"))
         no_article_searches = int(self.setting("NO_ARTICLE_SEARCHES"))
         offers: dict[str, dict[str, Any]] = {}
-        terms = refresh_terms(
-            manager, int(self.setting("MAX_TERMS")), int(self.setting("MAX_SHOPPING_TERMS"))
+        max_terms = int(self.setting("MAX_TERMS"))
+        # 1.11: a few articles of recipes first – in place of the last ingredients, within
+        # the same limit of requests
+        looked: dict[str, str] = dict(previous.get("articles") or {})
+        wanted = article_terms(
+            manager, self.retailer, max(1, int(max_terms * ARTICLE_SHARE)), looked
         )
-        for term, key in terms:
+        names = {ingredient_key(term) for term, _pid in wanted}
+        terms: list[tuple[str, str, str | None]] = [(term, "", pid) for term, pid in wanted]
+        terms += [
+            (term, key, None)
+            for term, key in refresh_terms(
+                manager, max_terms - len(wanted), int(self.setting("MAX_SHOPPING_TERMS"))
+            )
+            if ingredient_key(split_pack(term)[0]) not in names
+        ]
+        plain = 0  # searches for an ingredient that were answered
+        for term, key, pid in terms:
             if requests and delay > 0:
                 await asyncio.sleep(delay)  # be polite to the shop
             requests += 1
@@ -727,7 +799,19 @@ class OnlinePriceSource:
             succeeded += 1
             failures = 0
             articles += len(products)
-            if not articles and succeeded >= no_article_searches:
+            if pid is not None:
+                hit = _ingest_article(manager, self.retailer, pid, products, self.source)
+                if hit is None:
+                    looked[pid] = manager.today().isoformat()
+                    continue
+                looked.pop(pid, None)
+                found += 1
+                learned += 1
+                if self.offer_source and hit.get("id") and hit["price"] < learn_price(hit):
+                    offers.setdefault(hit["id"], self.as_offer(manager, hit, ingredient_key(term)))
+                continue
+            plain += 1
+            if not articles and plain >= no_article_searches:
                 break  # nothing priced at all: the store id is wrong (see below)
             if self.offer_source:
                 for product in reduced_products(products, key):
@@ -756,8 +840,15 @@ class OnlinePriceSource:
             "client": self.client_version,
             "no_articles": False,
         }
+        # {product id: day} of the articles the shop did not find (article_terms())
+        linked = _linked_ids(manager, self.retailer) if looked else set()
+        meta["articles"] = {pid: day for pid, day in looked.items() if pid in linked}
+        if not meta["articles"]:
+            del meta["articles"]
+        # (an article that is not sold any more says nothing about the store)
+        asked = requests - len(wanted)
         no_articles = (
-            stop is None and succeeded >= min(no_article_searches, requests) and not articles
+            stop is None and asked > 0 and plain >= min(no_article_searches, asked) and not articles
         )
         complete = bool(succeeded and stop is None and not no_articles)
         if complete:

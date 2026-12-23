@@ -2880,6 +2880,8 @@ def store_offers_view(
     match: "text" (the panel's search box: any text of the offer) or "key" (a product
     question: offers of the product itself, see _key_query()).
     """
+    from .products import offer_article  # the products import the catalog
+
     catalog: OfferCatalog = manager.catalog
     today = manager.today()
     # 1.5.1: "Aktuell" like the leaflets – on Sunday the offers from Monday are this week's
@@ -2933,6 +2935,9 @@ def store_offers_view(
     selected.sort(key=_SORT_KEYS.get(sort, _SORT_KEYS["saving"]))
     limit = max(1, min(int(limit), MAX_VIEW_LIMIT))
     offset = max(0, int(offset))
+    page = selected[offset : offset + limit]
+    for offer in page:  # 1.11.0: a tap opens the stored article
+        offer["article_id"] = offer_article(manager, offer)
     branch_zip = manager._offer_plan()[1]
     stores = []
     for branch in manager.selected_branches():
@@ -2963,7 +2968,7 @@ def store_offers_view(
         "total": len(selected),
         "offset": offset,
         "limit": limit,
-        "offers": selected[offset : offset + limit],
+        "offers": page,
         "stores": stores,
         "unique": {"current": unique[0], "upcoming": unique[1]},
         "meta": {

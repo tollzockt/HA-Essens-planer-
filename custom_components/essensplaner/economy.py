@@ -46,9 +46,10 @@ from .ingredients import (
     scale_ingredient,
     to_base,
 )
-from .inventory import bought_days, waiting
+from .inventory import bought_days, home_meals, waiting
 from .offers import leaflet_week_end, manual_offer, offer_matches, store_allowed
 from .pricing import (
+    SOURCE_ROUGH,
     LayeredPriceBook,
     PriceBook,
     PriceEntry,
@@ -57,6 +58,8 @@ from .pricing import (
     offer_as_entry,
     offer_valid_on,
     package_cost,
+    rough_need,
+    to_pricing_base,
     unit_price,
 )
 from .profile import WEEKDAYS, eats_meat
@@ -64,6 +67,7 @@ from .retailers import DEFAULT_STORES, RETAILERS, STORES, resolve_retailer, reta
 
 if TYPE_CHECKING:
     from .manager import EssensplanerManager
+    from .products import ArticlePrice
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -198,8 +202,11 @@ class EconomyMixin:
     default_prices: list[dict[str, Any]]
     _price_book: PriceBook | None
     _offer_index: dict[str, list[dict[str, Any]]] | None
-    _cost_cache: dict[tuple, dict[str, Any]]
-    _till_cache: dict[tuple[date, date], float]
+    # recipe_cost(): (what a linked article's price depends on, the cost)
+    _cost_cache: dict[tuple, tuple[Any, dict[str, Any]]]
+    _till_cache: dict[tuple[date, date, int], float]
+    _till_unpriced: dict[tuple[date, date, int], int]
+    _home_cache: tuple[Any, Any, frozenset[tuple[str, str]]] | None
     week_spent: dict[str, dict[str, dict[str, Any]]]
     _offer_name_cache: dict[tuple[str, str | None], list[dict[str, Any]]]
     _offer_day_cache: dict[Any, Any]
@@ -308,6 +315,8 @@ class EconomyMixin:
         self._offer_index = None
         self._cost_cache = {}
         self._till_cache = {}
+        self._till_unpriced = {}
+        self._home_cache = None
         self._offer_name_cache = {}
         self._offer_day_cache = {}
         self._store_books = {}
@@ -351,7 +360,8 @@ class EconomyMixin:
     ) -> list[dict[str, Any]]:
         """Offers usable for an ingredient (on a given day, optionally of one retailer).
         1.9.0, with shopping days: for a meal on this day – valid on the day it is bought
-        (buy_day()); lead_days 0 asks for the day itself."""
+        (buy_day()); lead_days 0 asks for the day itself. 1.11: a ready dish is no offer for
+        an ingredient ("Bistro Baguette Salami" for "Baguette") and the other way round."""
         self._ensure_price_context()
         index = self._offers_index()
         if not index:
@@ -369,13 +379,19 @@ class EconomyMixin:
                         if (
                             other_key
                             and (other_key in key.split() or offer_matches(name, other_key))
-                            # fresh tomato offers are no offers for "gehackte Tomaten"
-                            and not self.names_other_product(name, other_key)
+                            # fresh tomato offers are no offers for "gehackte Tomaten" –
+                            # but the pizza found for "Salami" is one for "Pizza Salami"
+                            and (
+                                not self.names_other_product(name, other_key)
+                                or not _same_food(other_key, name)
+                            )
                         ):
                             found.extend(offers)
                 if not is_nonfood_category(guess_category(name)):
                     # a drugstore / household product never prices food ("Babyöl" for Öl)
                     found = [o for o in found if not _nonfood_offer(o)]
+                # (once each: an offer can have several keys a name is made of)
+                found = list({id(o): o for o in found if _offers_food(o, name)}.values())
                 cache[(name, "*")] = found
             active = self.active_retailers()
             cache[cache_key] = [o for o in found if self._offer_in_scope(o, retailer, active)]
@@ -443,12 +459,22 @@ class EconomyMixin:
         name: str,
         day: date | None = None,
         retailer: str | None = None,
+        product_id: Any = None,
     ) -> tuple[PriceEntry | None, PriceEntry | None]:
         """(cheapest usable entry, regular entry) for an ingredient.
 
         retailer: compare with that retailer's prices and offers only. Without it the main
         branch's prices (or the general prices) and the offers of all selected stores.
+        product_id (1.11): the article it is bought as – then its price counts
+        (linked_price()), never one of something with a similar name; (None, None) when
+        nobody knows one.
         """
+        if self.linked_article(product_id) is not None:
+            found = self.linked_price(product_id, name, day, retailer)
+            if found is None:
+                own = self._typed_price(name, retailer)
+                return own, own
+            return found.entry, found.regular
         regular = self.regular_book(retailer).lookup(name)
         best = regular
         best_unit = unit_price(regular) if regular else None
@@ -474,6 +500,47 @@ class EconomyMixin:
                 # different units (e.g. Stück vs g): trust the offer over a rough estimate
                 best, best_unit = entry, per
         return best, regular
+
+    # ------------------------------------------------------------------
+    # Articles (1.11): an ingredient or shopping item with a product_id
+    # ------------------------------------------------------------------
+
+    def linked_article(self: EssensplanerManager, product_id: Any) -> dict[str, Any] | None:
+        """The product an ingredient or a shopping item is bought as (its product_id); None
+        without one, or when the product database does not know it (any more)."""
+        store = getattr(self, "products", None)
+        return store.get(product_id) if store is not None and product_id else None
+
+    def linked_price(
+        self: EssensplanerManager,
+        product_id: Any,
+        name: str,
+        day: date | None = None,
+        retailer: str | None = None,
+        category: str | None = None,
+    ) -> ArticlePrice | None:
+        """What the article of an ingredient costs for a meal on a day (products.
+        linked_price()); its offers count like those of offers_for(): valid on the day it is
+        bought with shopping days, else up to three days before."""
+        from .products import linked_price
+
+        day, lead_days, offers = day or self.today(), 3, True
+        if self.shopping_days:
+            buy, lead_days = self.buy_day(name, day, category), 0
+            offers = buy is not None
+            day = buy or shopping_day_for(self, day)
+        return linked_price(
+            self, product_id, day, lead_days=lead_days, retailer=retailer, offers=offers, name=name
+        )
+
+    def _typed_price(
+        self: EssensplanerManager, name: str, retailer: str | None = None
+    ) -> PriceEntry | None:
+        """A real price stored under the full name of an article nobody knows a price of."""
+        entry = self.regular_book(retailer).lookup(name)
+        if entry is None or not entry.real or ingredient_key(entry.name) != ingredient_key(name):
+            return None
+        return entry
 
     # ------------------------------------------------------------------
     # Costs
@@ -504,51 +571,72 @@ class EconomyMixin:
         servings: int | None = None,
         day: date | None = None,
     ) -> dict[str, Any]:
-        """Estimated cost of a recipe (proportional to the used amounts)."""
+        """Estimated cost of a recipe (proportional to the used amounts).
+
+        1.11: an ingredient with an article (product_id) costs what this article costs; its
+        item gets product {id, title, store, retailer, price, state (offer | price | last |
+        coming), seen}. An ingredient without any price is estimated by its sort of food
+        (source "rough", rough True; its name stays in unknown), and one without an amount
+        counts as one pack when nothing else costs anything: a recipe is only free when it
+        needs nothing but the pantry (salt, water).
+        """
         self._ensure_price_context()
         base = recipe.get("servings") or self.default_servings
         target = servings or base
         day = day or self.today()
         cache_key = (recipe["id"], recipe.get("updated"), target, self._offer_day_key(day))
-        if cache_key in self._cost_cache:
-            return self._cost_cache[cache_key]
+        stamp = None
+        if any(i.get("product_id") for i in recipe.get("ingredients", [])):
+            # the prices of its articles change with the product database and by the day
+            cache_key = (*cache_key, day)
+            stamp = (getattr(self.products, "revision", 0), self.today())
+        known = self._cost_cache.get(cache_key)
+        if known is not None and known[0] == stamp:
+            return known[1]
         factor = target / base if base else 1
         total = 0.0
         regular_total = 0.0
         unknown: list[str] = []
         on_offer: list[dict[str, Any]] = []
         items: list[dict[str, Any]] = []
+
+        def add(ingredient: dict[str, Any]) -> None:
+            nonlocal total, regular_total
+            name = ingredient["name"]
+            cost, regular_cost, entry, article = self._ingredient_price(ingredient, day)
+            total += cost
+            regular_total += regular_cost
+            if entry.source == SOURCE_ROUGH:
+                unknown.append(name)
+            item = {"name": name, "cost": round(cost, 2), "source": entry.source}
+            if article is not None:
+                item["product"] = article
+            if entry.offer:
+                item["offer"] = _offer_short(entry.offer)
+                on_offer.append({"ingredient": name, **_offer_short(entry.offer)})
+            items.append(item)
+
+        without: list[dict[str, Any]] = []  # an ingredient without an amount
         for raw in recipe.get("ingredients", []):
             ingredient = scale_ingredient(raw, factor)
             name = ingredient.get("name", "")
-            if not name or ingredient.get("amount") is None or is_pantry_item(name, self.pantry):
+            if not name or is_pantry_item(name, self.pantry):
                 continue
-            best, regular = self.best_price(name, day)
-            if best is None:
-                unknown.append(name)
-                continue
-            cost = ingredient_cost(ingredient, best)
-            if cost is None and regular is not None and best is not regular:
-                best = regular
-                cost = ingredient_cost(ingredient, regular)
-            if cost is None:
-                unknown.append(name)
-                continue
-            regular_cost = ingredient_cost(ingredient, regular) if regular else None
-            total += cost
-            regular_total += regular_cost if regular_cost is not None else cost
-            item = {
-                "name": name,
-                "cost": round(cost, 2),
-                "source": best.source,
-            }
-            if best.offer:
-                item["offer"] = _offer_short(best.offer)
-                on_offer.append({"ingredient": name, **_offer_short(best.offer)})
-            items.append(item)
+            if ingredient.get("amount") is None:
+                without.append(ingredient)
+            else:
+                add(ingredient)
+        if total < 0.005:
+            for ingredient in without:
+                add(ingredient)
+        if items:
+            total = max(total, 0.01)
+            regular_total = max(regular_total, total if total <= 0.01 else 0.0)
         result = {
             "total": round(total, 2),
-            "per_serving": round(total / target, 2) if target else None,
+            "per_serving": round(max(total / target, 0.01 if items else 0.0), 2)
+            if target
+            else None,
             "servings": target,
             "regular_total": round(regular_total, 2),
             "savings": round(max(0.0, regular_total - total), 2),
@@ -556,15 +644,60 @@ class EconomyMixin:
             "unknown": unknown,
             "items": sorted(items, key=lambda i: -i["cost"]),
             "estimate": True,
+            "rough": any(i["source"] == SOURCE_ROUGH for i in items),
         }
-        self._cost_cache[cache_key] = result
+        self._cost_cache[cache_key] = (stamp, result)
         return result
+
+    def _ingredient_price(
+        self: EssensplanerManager, ingredient: dict[str, Any], day: date
+    ) -> tuple[float, float, PriceEntry, dict[str, Any] | None]:
+        """(cost, regular cost, the price it is from, its article (article_view()) if it has
+        one) of an ingredient of a recipe (1.11). Without an amount one pack; without a price
+        an estimate by its sort of food (SOURCE_ROUGH) – never nothing."""
+        from .ready import rough_entry  # imports the catalog, which needs this module
+
+        name, article = ingredient["name"], None
+        if self.linked_article(ingredient.get("product_id")) is not None:
+            found = self.linked_price(
+                ingredient["product_id"], name, day, None, ingredient.get("category")
+            )
+            if found is not None:
+                from .products import article_view
+
+                best, regular = found.entry, found.regular
+                article = article_view(found)
+            else:
+                best = regular = self._typed_price(name)
+        else:
+            best, regular = self.best_price(name, day)
+        for entry in (best, regular):
+            if entry is None:
+                continue
+            cost = _cost_of(ingredient, entry)
+            if cost is None:
+                continue
+            usual = _cost_of(ingredient, regular) if regular is not None else None
+            return cost, usual if usual is not None else cost, entry, article
+        category = ingredient.get("category")
+        rough = PriceEntry(**rough_entry(name, category), source=SOURCE_ROUGH)
+        packs = 1.0
+        if ingredient.get("amount") is not None:
+            key = ingredient_key(name)
+            amount, unit = to_pricing_base(
+                ingredient["amount"], ingredient.get("unit") or "", ingredient.get("note", ""), key
+            )
+            packs = rough_need({unit: amount or 0.0}, key, rough, category or guess_category(name))
+        cost = packs * rough.price
+        return cost, cost, rough, article
 
     def plan_costs(self: EssensplanerManager, start: date, days: int) -> dict[str, Any]:
         """Cost of the planned meals in a date range.
 
         1.5: the occasions of a day are part of its total ({id, title, emoji, cost});
-        occasions_total is their share (see week_overview() for the budget).
+        occasions_total is their share (see week_overview() for the budget). 1.11: a coming
+        meal the stock covers completely has "home" True – its cost is what the food is
+        worth, nothing of it is bought any more (it is not part of the till).
         """
         from .occasions import occasion_cost, occasions_on, template_info
 
@@ -572,6 +705,7 @@ class EconomyMixin:
         total = 0.0
         savings = 0.0
         occasions_total = 0.0
+        home = self.home_meals()
         for offset in range(max(1, days)):
             day = start + timedelta(days=offset)
             day_total = 0.0
@@ -601,6 +735,8 @@ class EconomyMixin:
                 meal = {**_meal_short(view), "cost": cost["total"], "on_offer": cost["on_offer"]}
                 if cost["leftover"]:
                     meal["leftover"] = True
+                if (day.isoformat(), view["meal"]) in home:
+                    meal["home"] = True
                 meals.append(meal)
             total += day_total
             out_days.append(
@@ -618,6 +754,15 @@ class EconomyMixin:
             "savings": round(savings, 2),
             "occasions_total": round(occasions_total, 2),
         }
+
+    def home_meals(self: EssensplanerManager) -> frozenset[tuple[str, str]]:
+        """inventory.home_meals() – once for every change."""
+        cache_key = (self.today(), getattr(self.products, "revision", 0))
+        cached = self._home_cache
+        # (plan_with() and purchase() put another plan and stock there for a while)
+        if cached is None or cached[0] != cache_key or cached[1] is not self.plan:
+            cached = self._home_cache = (cache_key, self.plan, home_meals(self))
+        return cached[2]
 
     def _note_spent(self: EssensplanerManager, updated: bool = False) -> None:
         """Remember what the ticked-off shopping of the plan cost once it is in the stock or
@@ -733,10 +878,13 @@ class EconomyMixin:
         from .occasions import occasion_cost, occasions_on
 
         today = self.today()
-        cached = self._till_cache.get((start, today))
+        # (a price of the product database changes the total, too)
+        cache_key = (start, today, getattr(self.products, "revision", 0))
+        cached = self._till_cache.get(cache_key)
         if cached is not None:
             return cached
         total = 0.0
+        unpriced = 0
         with_occasions = self.occasions_in_budget
         used: dict[str, float] = {}
         for offset in range(7):
@@ -750,20 +898,33 @@ class EconomyMixin:
                 total += sum(occasion_cost(self, o)["total"] for o in occasions_on(self, day))
         records = self.week_spent.get(start.isoformat(), {})
         again: set[str] = set()
+        bought: set[str] = set()
         end = start + timedelta(days=6)
         if end >= today:
             first = max(start, today)
             list_ = self.purchase(first, (end - first).days + 1, include_occasions=with_occasions)
             for item in list_["list"]:
                 paid = sum(self.booked(item).values())
-                if item.get("occasion_amounts") and not paid:
+                if paid:
+                    bought.add(item["key"])  # (another article of the same name, 1.11)
+                elif item.get("occasion_amounts"):
                     again.add(item["key"])  # an occasion's shopping is bought anyway
                 total += (item.get("price") or 0.0) - paid
+                if item.get("price") is None and not paid and item["status"] != "completed":
+                    unpriced += 1
             for occasion in list_.get("occasions_separate") or []:
                 total += self.own_list_cost(occasion["id"])
-        total += _beyond(records.values(), used, again)
-        self._till_cache[(start, today)] = total = round(total, 2)
+        total += _beyond(records.values(), used, again - bought)
+        self._till_cache[cache_key] = total = round(total, 2)
+        self._till_unpriced[cache_key] = unpriced
         return total
+
+    def week_unpriced(self: EssensplanerManager, start: date) -> int:
+        """How many things the week still needs that nobody knows a price of (1.11): they come
+        on top of week_till(), as the preview of a week says it, too."""
+        self.week_till(start)
+        key = (start, self.today(), getattr(self.products, "revision", 0))
+        return self._till_unpriced.get(key, 0)
 
     def own_list_cost(self: EssensplanerManager, occasion_id: str) -> float:
         """An occasion with its own shopping list in use: what stands on it, ticked off or not."""
@@ -784,10 +945,14 @@ class EconomyMixin:
         cost = self.entry_cost(day, meal, entry)
         if cost is None:
             return 0.0
+        rough = 0.0
         for item in cost["items"]:
+            if item["source"] == SOURCE_ROUGH:
+                rough += item["cost"]  # had no price on the list either (1.11)
+                continue
             key = ingredient_key(item["name"])
             used[key] = used.get(key, 0.0) + item["cost"]
-        return float(cost["total"])
+        return max(0.0, float(cost["total"]) - rough)
 
     def spent_before(self: EssensplanerManager, day: date, exact: bool = False) -> float:
         """What the calendar week of a day costs apart from the shopping for its meals from
@@ -833,6 +998,7 @@ class EconomyMixin:
         costs["budget"] = budget
         if till:
             costs["till"] = counted = self.week_till(start)
+            costs["no_price"] = self.week_unpriced(start)  # they come on top (1.11)
         costs["budget_total"] = round(counted, 2)
         costs["occasions_in_budget"] = self.occasions_in_budget
         costs["remaining"] = round(budget - counted, 2) if budget else None
@@ -957,7 +1123,9 @@ class EconomyMixin:
         list; an item with its own "cook_day" for that one). Returns the total."""
         total = 0.0
         for item in items:
-            best, regular = self.best_price(item["name"], self.item_cook_day(item, day))
+            best, regular = self.best_price(
+                item["name"], self.item_cook_day(item, day), product_id=item.get("product_id")
+            )
             item["price"] = None
             item["offer"] = None
             for entry in (best, regular):
@@ -1247,6 +1415,7 @@ class EconomyMixin:
         of that branch); without a matching branch a part of the store name (1.2).
         """
         from .catalog import leaflet_week_day
+        from .products import offer_article
 
         today = self.today()
         # 1.5.1: like the leaflets – on Sunday the offers from Monday are this week's
@@ -1297,7 +1466,8 @@ class EconomyMixin:
                 o.get("valid_to") or "",
             )
         )
-        return result[:limit]
+        # 1.11.0: its article in the product database (a tap opens it)
+        return [{**offer, "article_id": offer_article(self, offer)} for offer in result[:limit]]
 
     def _offer_store_filter(
         self: EssensplanerManager, store: str
@@ -1332,9 +1502,10 @@ class EconomyMixin:
         names = []
         for recipe in self.recipes.values():
             for ingredient in recipe.get("ingredients", []):
-                ikey = ingredient_key(ingredient.get("name", ""))
+                name = ingredient.get("name", "")
+                ikey = ingredient_key(name)
                 if ikey and any(
-                    ikey == k or offer_matches(ingredient.get("name", ""), k) for k in keys
+                    ikey == k or (offer_matches(name, k) and _same_food(k, name)) for k in keys
                 ):
                     names.append(recipe["name"])
                     break
@@ -1437,6 +1608,34 @@ def shopping_day_for(manager: EssensplanerManager, day: date) -> date:
         if shop.weekday() in days:
             return shop
     return today
+
+
+def _cost_of(ingredient: dict[str, Any], entry: PriceEntry) -> float | None:
+    """ingredient_cost(), without an amount one pack (a teaspoon of a spice)."""
+    if ingredient.get("amount") is not None:
+        return ingredient_cost(ingredient, entry)
+    if entry.spice:
+        return ingredient_cost({**ingredient, "amount": 1, "unit": "TL"}, entry)
+    return entry.price
+
+
+def _same_food(name: str, other: str, description: str = "") -> bool:
+    """ready.same_food() (1.11)."""
+    from .ready import same_food  # imports the catalog, which needs this module
+
+    return same_food(name, other, description)
+
+
+def _offers_food(offer: dict[str, Any], name: str) -> bool:
+    """Is the product of an offer the sort of food an ingredient names? Its brand can tell,
+    too: "Zitrone" of "Gaffels Fassbrause" is no lemon."""
+    from .ready import only_tastes_of  # like _same_food()
+
+    product = str(offer.get("product") or offer.get("title") or "")
+    brand = str(offer.get("brand") or "")
+    return _same_food(name, product, str(offer.get("description") or "")) and not (
+        brand and only_tastes_of(name, f"{brand} {product}")
+    )
 
 
 def _offer_short(offer: dict[str, Any]) -> dict[str, Any]:

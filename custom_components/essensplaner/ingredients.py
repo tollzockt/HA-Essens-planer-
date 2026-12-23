@@ -706,6 +706,9 @@ def _in_word(part: str, word: str) -> bool:
     )
 
 
+_TAP_WATER = frozenset({"leitungswasser", "kochwasser", "nudelwasser"})
+
+
 def is_pantry_item(name: str, pantry: list[str]) -> bool:
     """Return True if the ingredient is a pantry staple."""
     key = ingredient_key(name)
@@ -715,6 +718,8 @@ def is_pantry_item(name: str, pantry: list[str]) -> bool:
             continue
         if key == skey or key.startswith(f"{skey} ") or key.endswith(f" {skey}"):
             return True
+        if skey == "wasser" and key in _TAP_WATER:
+            return True  # nobody buys it (1.11)
     return False
 
 
@@ -1613,6 +1618,12 @@ def to_base(amount: float | None, unit: str) -> tuple[float | None, str]:
     return amount, unit
 
 
+def item_line(item: dict[str, Any]) -> str:
+    """What sets an aggregated item apart from the others: its key – and its article ("line")
+    where different ones have the same name (1.11, inventory.with_lines())."""
+    return str(item.get("line") or item["key"])
+
+
 def aggregate(
     entries: list[tuple[dict[str, Any], str]],
     pantry: list[str] | None = None,
@@ -1620,7 +1631,8 @@ def aggregate(
     """Merge ingredient entries into shopping items.
 
     entries: list of (ingredient, recipe_title) – ingredients already scaled. The product an
-    ingredient is bought as (product_id, 1.5) is carried over (the first one per item).
+    ingredient is bought as (product_id, 1.5) is carried over (the first one per item);
+    ingredients of different articles ("line", 1.11) are items of their own.
     """
     pantry = pantry or []
     merged: dict[str, dict[str, Any]] = {}
@@ -1629,10 +1641,12 @@ def aggregate(
         if not name or is_pantry_item(name, pantry):
             continue
         key = ingredient_key(name)
+        line = ingredient.get("line")
         item = merged.setdefault(
-            key,
+            line or key,
             {
                 "key": key,
+                **({"line": line} if line else {}),
                 "name": name,
                 "names": [],
                 "category": ingredient.get("category") or guess_category(name),

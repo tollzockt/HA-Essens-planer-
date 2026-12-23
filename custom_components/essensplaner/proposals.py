@@ -956,6 +956,10 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
                     leftover_of=None,
                     cooks_for=cooks_for.get(key, []),
                     extra=number.extra if number else None,
+                    # 1.11: home: nothing has to be bought for it; no_price: what has to
+                    # be and has no price on the list (filled below)
+                    home=number is not None and not number.buys,
+                    no_price=[],
                     new=know and not recipe.get("last_cooked"),
                 )
                 if (portion := _portion(proposal, pick)) is not None:
@@ -969,6 +973,7 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
                             *([shown["hint"]] if shown.get("hint") else []),
                         ],
                         extra=0.0,
+                        home=True,
                         new=False,
                     )
                 elif pick.source is not None:
@@ -993,6 +998,22 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
         drafts=list(proposal.drafts.values()),
     )
     till = bill["total_price"]
+    unpriced = {
+        i["key"] for i in bill["list"] if i.get("price") is None and i.get("status") != "completed"
+    }
+    # two articles of one name (1.11): only the one without a price
+    twice = {i["key"] for i in bill["list"] if i.get("price") is not None} & unpriced
+    for row in rows:
+        number = numbers.get((row["date"], row["meal"]))
+        if row["state"] == NEW and number is not None and number.source is None:
+            things = [problem.things[i] for i in number.buys]
+            row["no_price"] = list(
+                dict.fromkeys(
+                    t.name
+                    for t in things
+                    if t.key in unpriced and (t.price is None or t.key not in twice)
+                )
+            )
     end = proposal.start + timedelta(days=proposal.days - 1)
     with manager.plan_with(overlay, list(proposal.drafts.values())):
         allowance = planner.allowance(manager, proposal.start, end, bill["list"])
@@ -1031,6 +1052,7 @@ def view(manager: EssensplanerManager, proposal: Proposal) -> dict[str, Any]:
         "till": till,
         "ticked": round(sum(i["price"] for i in ticked), 2),
         "kept": round(min(report.kept, till), 2),
+        "no_price": len(unpriced),  # things on the list nobody knows a price of (1.11)
         "occasions_total": round(occasions_total, 2),
         "allowance": allowance,
         "over_budget": bool(allowance is not None and cost > allowance + 0.005),

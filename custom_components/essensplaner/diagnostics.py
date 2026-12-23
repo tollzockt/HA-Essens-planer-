@@ -50,6 +50,12 @@ async def async_get_config_entry_diagnostics(
         "counts": {
             "recipes": len(manager.recipes),
             "trial_recipes": len(manager.trial_recipes),
+            # "Neue Rezepte prüfen" (1.11.0): counts and settings only
+            "review_recipes": len(manager.review_recipes),
+            "review_rejected": len(manager.review_rejected),
+            "review_fixed": sum(1 for r in manager.recipes.values() if r.get("fixed")),
+            "review_products": manager.review_products,
+            "review_imports": manager.review_imports,
             "plan_days": len(manager.plan),
             "planned_next_7_days": sum(len(d["meals"]) for d in manager.plan_range(today, 7)),
             "shopping_items": len(manager.shopping),

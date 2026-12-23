@@ -962,10 +962,140 @@ async def _record_rests(manager: Any, rec: Recorder) -> None:
         manager.plan, manager.trial_recipes = saved[1]
 
 
+# 1.11.0, ?ready=1: ready food – (chain, name, brand, pack, regular price, aisle, where it is:
+# packs in stock, "favorite", "bought" or "recipe" (one of an older version)). All made up.
+READY_FOOD = [
+    ("REWE", "Bistro Baguette Salami", "Casa Lunga", "250 g", 2.29, "Tiefkühl", 2),
+    ("Lidl", "Fruchtjoghurt Erdbeere", "Wiesental", "500 g", 1.79, "Milch & Käse", 1),
+    ("REWE", "Grand Dessert Schoko", "Wiesental", "190 g", None, "Milch & Käse", "favorite"),
+    ("Lidl", "Ravioli in Tomatensauce", "Musterhof", "800 g", None, "Vorrat", 1),
+    ("REWE", "Lasagne Bolognese", "Casa Lunga", "400 g", 2.99, "Tiefkühl", "bought"),
+    ("REWE", "Pizza Salami", "Casa Lunga", "330 g", 2.49, "Tiefkühl", "recipe"),
+    ("Lidl", "Milchreis Zimt", "Wiesental", "200 g", 0.45, "Milch & Käse", "recipe"),
+]
+IMPORT_URL = "https://www.example.org/rezepte/flammkuchen-mit-lauch"
+IMPORT_RECIPE = {
+    "name": "Flammkuchen mit Lauch und Speck",
+    "servings": 4,
+    "total_time": 45,
+    "tags": ["Hauptgericht", "Ofen"],
+    "ingredients": [
+        "250 g Mehl",
+        "125 ml Wasser",
+        "3 EL Öl",
+        "200 g Schmand",
+        "1 Stange Lauch",
+        "125 g Speckwürfel",
+        "1 Prise Muskat",
+    ],
+    "steps": [
+        "Mehl, Wasser und Öl verkneten, 20 Minuten ruhen lassen.",
+        "Dünn ausrollen, mit Schmand bestreichen, Lauch und Speck darauf verteilen.",
+        "Bei 230 Grad 15 Minuten backen.",
+    ],
+    "image": "https://img.example.org/flammkuchen.jpg",
+    "source_url": IMPORT_URL,
+}
+
+
+def _fill_ready(manager: Any) -> list[str]:
+    """The ready food of READY_FOOD, two recipes as older versions made them from an article
+    (corrected by the update), a waiting import. Returns the product ids."""
+    from custom_components.essensplaner import inventory
+    from custom_components.essensplaner.products import (
+        PICK_BOUGHT,
+        product_to_recipe,
+        record_pick,
+        save_manual,
+    )
+
+    store, ids = manager.products, []
+    for number, (chain, name, brand, pack, price, aisle, where) in enumerate(READY_FOOD, 1):
+        product = save_manual(
+            manager,
+            {
+                "store": chain,
+                "name": name,
+                "brand": brand,
+                "pack": pack,
+                "category": aisle,
+                "image": f"https://img.example.org/ready-{number}.jpg",
+                "favorite": where == "favorite",
+                **({"price": price} if price else {}),
+            },
+        )
+        ids.append(product["id"])
+        if isinstance(where, int):
+            place = "gefrierschrank" if aisle == "Tiefkühl" else "kuehlschrank"
+            inventory.add(manager, product_id=product["id"], count=where, location=place)
+        elif where == "bought":
+            day = date(2026, 11, 2)
+            record_pick(manager, product["keys"][0], product["id"], PICK_BOUGHT, day)
+        elif where == "favorite":  # only an offer that starts next week
+            product["offer"] = {
+                "price": 0.49,
+                "id": f"ready-{number}",
+                "source": "marktguru",
+                "valid_from": "2026-11-09",
+                "valid_to": "2026-11-14",
+            }
+        elif where == "recipe":
+            recipe = manager.recipes[product_to_recipe(manager, product["id"])["id"]]
+            recipe.pop("fixed_v", None)
+            recipe["servings"] = manager.default_servings
+            if chain == "Lidl":
+                recipe["ingredients"][0].pop("product_id")  # lost by an edit
+    store.revision += 1
+    manager.repair_article_recipes()
+    manager.refresh_proposals(notify=False)
+    return ids
+
+
+async def _record_ready(manager: Any, rec: Recorder) -> None:
+    """1.11.0, ?ready=1: ready food in the stock, as recipes and as proposals, "Neue Rezepte
+    prüfen" – the data as "data@ready"; the changes are done by the harness itself."""
+    store = manager.products
+    saved = _snapshot(manager), copy.deepcopy((manager.plan, manager.recipes))
+    before = copy.deepcopy(store.data)
+    try:
+        ids = _fill_ready(manager)
+        recipe, created = manager.upsert_imported_recipe(copy.deepcopy(IMPORT_RECIPE))
+        answer = {"recipe": manager.recipe_view(recipe), "created": created, "review": True}
+        rec.services.setdefault("import_recipe", []).append(
+            {"params": {"url": IMPORT_URL}, "result": json.loads(json.dumps(answer, default=str))}
+        )
+        data = (await rec._send(rec.client, "data", {}))["result"]
+        keys = "recipes recipe_costs recipe_rough review inventory"
+        rec.ws_static("data@ready", {k: data[k] for k in keys.split() if k in data})
+        for card in (*data["review"]["items"], *data["review"]["fixed"]):
+            await rec.service("get_recipe", recipe=card["id"])
+        for pid in ids:
+            await rec.ws_call("product_detail", product_id=pid)
+        for query in ("salami", "dessert"):
+            await rec.ws_call("products", kind="all", sort="price", offset=0, limit=60, query=query)
+        first = data["review"]["items"][-1]["id"]
+        for command, params in (
+            ("review", {"ids": [first], "action": "release"}),
+            ("review_settings", {"products": True}),
+            ("product_to_recipe", {"product_id": ids[0]}),
+        ):
+            rec.admin_only.append(f"-{command}")  # everybody may; no second call
+            await rec.ws_call(command, **params)
+    finally:
+        manager.review_recipes.clear()
+        manager.review_rejected.clear()
+        _restore(manager, saved[0])
+        manager.plan, manager.recipes = saved[1]
+        store.data = before
+        store._reindex()
+        manager._article_index = None
+
+
 async def _record_changes(hass: Any, manager: Any, rec: Recorder) -> None:
     """Samples of answers of changing services (the data above stays as recorded)."""
     await _record_proposals(manager, rec)
     await _record_rests(manager, rec)
+    await _record_ready(manager, rec)
     await rec.service("replan_meal", date="2026-11-09", meal="abendessen")
     await rec.service("auto_plan", start_date="2026-11-11", days=5, meals=["abendessen"])
     await rec.service("generate_shopping_list", start_date="2026-11-04", days=7)

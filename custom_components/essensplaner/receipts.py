@@ -17,12 +17,16 @@ deleted.
 
 1.5.1: every user of the household may add receipts (panel, services, upload); a receipt
 remembers who added it (added_by, added_by_id) and is deleted by that user or an admin.
+
+1.11: ready food is no ingredient. A line like "BISTRO BAGUETTE SALAMI" is the known article
+of the chain (ArticleFinder: the one of a recipe first), else it keeps a name of its own.
 """
 
 from __future__ import annotations
 
 import asyncio
 from datetime import date, timedelta
+from functools import lru_cache
 from http import HTTPStatus
 import logging
 from pathlib import Path
@@ -44,11 +48,19 @@ import voluptuous as vol
 
 from . import ai
 from .ai import extract_json  # moved to ai.py in 1.5
-from .catalog import KeyMatcher
+from .catalog import KIND_DRINKS, KIND_FOOD, KIND_UNKNOWN, KeyMatcher, classify_offer
 from .const import AI_FEATURE_RECEIPTS, DOMAIN, STORAGE_KEY
 from .ingredients import _singular, fold, guess_category, ingredient_key
-from .offers import names_other_compound, offer_matches, parse_pack_text, short_key
-from .pricing import lookup_keys, make_entry, pack_text, unit_price
+from .offers import names_other_compound, offer_matches, parse_pack_text, short_key, split_pack
+from .pricing import lookup_keys, make_entry, pack_text, to_pricing_base, unit_price
+from .products import (
+    PACK_CLOSE_SHARE,
+    RECEIPT_TOLERANCE,
+    ProductStore,
+    linked_articles,
+    product_title,
+)
+from .ready import dish_for, dish_of, known_pack, ready_of, same_food
 from .retailers import (
     ALDI_NORD,
     ALDI_SUED,
@@ -1038,6 +1050,256 @@ def _vocabulary(names: list[str], weak: list[str] | tuple[str, ...] = ()) -> dic
     return vocabulary
 
 
+# a line that names all of a known article is this article, also when its price moved more
+# than products.RECEIPT_TOLERANCE – with its whole title (the user chose it) even more
+CLEAR_TOLERANCE = 0.5
+TITLE_TOLERANCE = 1.0
+# who knows an article: a recipe, the household (bought, in stock), a ⭐, only the offers
+_RANK_RECIPE, _RANK_HOME, _RANK_FAVORITE, _RANK_OTHER = range(4)
+
+
+@lru_cache(maxsize=4096)
+def _title_words(title: str) -> tuple[str, ...]:
+    """The words of an article's title, like those of a receipt line (name_tokens())."""
+    return tuple(word for word in name_tokens(title) if len(word) >= 3)
+
+
+def _prints(token: str, word: str) -> bool:
+    """Is a word of a receipt line this word of a title: whole, cut off ("SAL" of salami) or
+    the end of a compound ("PIZZA" of Steinofenpizza)?"""
+    if word.startswith(token) or _singular(token) == _singular(word):
+        return True
+    if len(token) < 4 or len(word) < 4:
+        return False
+    return word.endswith(token) or (token.startswith(word) and len(token) - len(word) <= 2)
+
+
+def _printed(tokens: list[str], words: tuple[str, ...]) -> set[int] | None:
+    """Which words of a title a receipt line prints; None when it prints a word that is not
+    in the title ("BISTRO BAGUETTE THUNF." is no Bistro Baguette Salami)."""
+    found: set[int] = set()
+    for token in tokens:
+        hits = [i for i, word in enumerate(words) if _prints(token, word)]
+        if hits:
+            found.add(next((i for i in hits if i not in found), hits[0]))
+            continue
+        # two words in one: "KRAEUTERBAGUETTE"
+        pair = next(
+            (
+                {i, j}
+                for i, first in enumerate(words)
+                for j, second in enumerate(words)
+                if i != j and len(token) > len(first) and f"{first}{second}".startswith(token)
+            ),
+            None,
+        )
+        if pair is None:
+            return None
+        found |= pair
+    return found
+
+
+class ArticleFinder:
+    """Finds the known article of a chain a receipt line of ready food means (1.11): the one
+    a recipe is made with first, then what was bought or is in stock, then a ⭐, then the
+    others. Every word of the line – also cut off, as receipts print them – is in its
+    title, it is the same dish (ready.same_food()) and costs about as much as before: a
+    line that names it in full may differ by CLEAR_TOLERANCE, any other one by
+    RECEIPT_TOLERANCE. Ingredients are found by their key (products.ingest_receipt())."""
+
+    def __init__(self, manager: EssensplanerManager, retailer: str | None) -> None:
+        store = getattr(manager, "products", None)
+        self.manager = manager
+        self.retailer = retailer
+        self.store: ProductStore | None = store if isinstance(store, ProductStore) else None
+        self._ranks: dict[str, int] | None = None
+
+    def _rank(self, pid: str) -> int:
+        if self._ranks is None:
+            store = self.store
+            assert store is not None and self.retailer is not None
+            stock = {store.resolve(item.get("product_id")) for item in self.manager.inventory}
+            ranks: dict[str, int] = dict.fromkeys(store.favorite_ids(), _RANK_FAVORITE)
+            ranks.update(dict.fromkeys(store.bought_ids(), _RANK_HOME))
+            ranks.update({known: _RANK_HOME for known in stock if known})
+            linked = linked_articles(self.manager, self.retailer)
+            ranks.update({product["id"]: _RANK_RECIPE for product in linked})
+            self._ranks = ranks
+        return self._ranks.get(pid, _RANK_OTHER)
+
+    def find(
+        self,
+        name: str,
+        price: float,
+        pack: tuple[float, str] | None = None,
+        like: str | None = None,
+    ) -> dict[str, Any] | None:
+        """The article a line (or what the user calls it) means at this price of one pack,
+        None for an unknown one. pack: the size the line prints – another one is another
+        article. like: what the user calls the line: only an article that is this food,
+        unless the line names all of it."""
+        tokens = [token for token in name_tokens(name) if len(token) >= 3]
+        if self.store is None or not self.retailer or not tokens or price <= 0:
+            return None
+        texts = self.store.search_text()
+        starts = [token[:3] for token in tokens]
+        title = fold(name)
+        # whole words of ingredients on a line that names no dish: "EIER", "REWE TOMATEN"
+        index = self.manager.defaults_index()
+        named = [token for token in tokens if index.exact(token) is not None]
+        if dish_of(" ".join(tokens)) or dish_of("".join(tokens)):
+            named = []
+        best: tuple[tuple[Any, ...], dict[str, Any]] | None = None
+        for product in self.store.by_retailer(self.retailer):
+            text = texts.get(product["id"], "")
+            if not all(start in text for start in starts):
+                continue
+            whole = product_title(product)
+            words = _title_words(whole)
+            if not (printed := _printed(tokens, words)):
+                continue
+            exact = title in (fold(whole), fold(product["name"]))
+            if not exact and not all(
+                any(_singular(token) == _singular(w) or w.endswith(token) for w in words)
+                for token in named
+            ):
+                continue  # "TOMATEN" is no cut off "Tomatensuppe"
+            brand = set(fold(str(product.get("brand") or "")).split())
+            rest = [w for i, w in enumerate(words) if i not in printed and w not in brand]
+            clear = exact or (not rest and max(len(printed), len(tokens)) >= 2)
+            rank = self._rank(product["id"])
+            if rest and len(printed) < 2 and rank == _RANK_OTHER:
+                continue  # "PIZZA" is any one
+            if like is not None and not clear and not same_food(like, whole):
+                continue
+            said = [word for i, word in enumerate(words) if i in printed]
+            if not self._is_food(product, said, rest, rank, clear):
+                continue
+            known = known_pack(product)
+            if pack is not None and known is not None and not _same_pack(pack, known):
+                continue
+            off = self._price_off(product, price)
+            limit = CLEAR_TOLERANCE if clear else RECEIPT_TOLERANCE
+            if off is None or off > (TITLE_TOLERANCE if exact else limit):
+                if off is not None or not clear:
+                    continue
+                off = limit  # nobody knew a price of it yet
+            score = (not exact, rank, not clear, off, product["id"])
+            if best is None or score < best[0]:
+                best = (score, product)
+        return best[1] if best else None
+
+    def find_item(self, item: dict[str, Any]) -> dict[str, Any] | None:
+        """The article of a saved line {name, key, product, price …}: by what the user calls
+        it, else by what the receipt prints – when that is the food the user means, or the
+        line names all of the article ("Baguette" typed for a "BISTRO BAGUETTE SALAMI")."""
+        price = own_price(item)
+        if price is None or item.get("weight"):
+            return None
+        line = str(item.get("name") or "")
+        called = str(item.get("product") or item.get("key") or line)
+        pack = line_pack(line) or self._typed_pack(item)
+        found = self.find(called, price[0], pack)
+        if found is None and line:
+            found = self.find(line, price[0], pack, called)
+        return found
+
+    def _typed_pack(self, item: dict[str, Any]) -> tuple[float, str] | None:
+        """The pack size of a saved line, unless it is only the usual one of the ingredient
+        or nobody knew it ("1 Stück")."""
+        if not item.get("amount") or not item.get("unit"):
+            return None
+        pack = (float(item["amount"]), str(item["unit"]))
+        usual = self.manager.defaults_index().get(str(item.get("key") or ""))
+        if pack == (1.0, "Stück") or (usual and pack == (usual.amount, usual.unit)):
+            return None
+        return pack
+
+    @staticmethod
+    def _is_food(
+        product: dict[str, Any], said: list[str], rest: list[str], rank: int, clear: bool
+    ) -> bool:
+        """Is the article ready food, and do the words the line prints of its title (said;
+        rest: the others) name the same dish?"""
+        whole = product_title(product)
+        description = str(product.get("description") or "")
+        frozen = product.get("category") == "Tiefkühl"
+        ready = ready_of(product)
+        if ready is None or not ready.propose:
+            # an ingredient somebody made a recipe of: only when the line names it in full
+            return clear and rank == _RANK_RECIPE
+        dish = dish_for(whole, description, frozen)
+        if dish is None:
+            return clear  # the user says it is food
+        its = dish_for(" ".join(said), description, frozen)
+        if its is not None:
+            return its.id == dish.id or same_food(" ".join(said), whole, description)
+        # only the word of the dish is missing ("RISTORANTE SALAMI", "BISTRO SAL"): for
+        # what the household knows, and never by the words of an ingredient alone
+        return (
+            rank < _RANK_OTHER
+            and len(rest) <= 1 < len(said)
+            and any(guess_category(word) == "Sonstiges" for word in said)
+        )
+
+    def _price_off(self, product: dict[str, Any], price: float) -> float | None:
+        """How far a price is from what an article cost (regular, its offer or one of its
+        brand line, else at last): 0.5 is half as much more, or that much less; None when
+        nobody knows a price of it."""
+        assert self.store is not None
+        known = [(product.get("regular") or {}).get("price")]
+        known += [
+            (p.get("offer") or {}).get("price")
+            for p in (product, *self.store.line_offers(product["id"]))
+            if p["retailer"] == self.retailer
+        ]
+        if not any(known):
+            known = [entry[1] for entry in (product.get("history") or [])[-1:]]
+        return min((max(price / float(p), float(p) / price) - 1 for p in known if p), default=None)
+
+    def key_of(self, product: dict[str, Any]) -> str:
+        """The key the prices of an article are kept under: one that means it, never the
+        ingredient older versions filed it under ("baguette")."""
+        title = product_title(product)
+        for key in product.get("keys") or []:
+            if same_food(key, title):
+                return str(key)
+        name = split_pack(str(product["name"]))[0] or str(product["name"])
+        key = self.manager.variant_key(name)
+        return key if same_food(key, title) else ready_key(name)
+
+
+def _same_pack(a: tuple[float, str], b: tuple[float, str]) -> bool:
+    """Are two pack sizes about the same (or not to be compared)?"""
+    (mine, unit), (other, base) = to_pricing_base(*a), to_pricing_base(*b)
+    if not mine or not other or not (unit == base or {unit, base} <= {"g", "ml"}):
+        return True
+    return abs(mine - other) <= PACK_CLOSE_SHARE * max(mine, other) + 1e-6
+
+
+def ready_key(name: str) -> str:
+    """The key ready food without an article is kept under ("bistro baguette salami")."""
+    key = ingredient_key(name)
+    for _ in range(3):  # _resolve_key() reads it as a name again
+        if (again := ingredient_key(key)) == key:
+            break
+        key = again
+    return key
+
+
+def ready_name(line: str) -> str | None:
+    """The name of ready food nobody knows an article of, as the receipt prints it ("MILCH
+    REIS ZIMT" -> "Milch Reis Zimt"); None for an ingredient or something not to eat."""
+    text = " ".join(_PACK_TOKEN_RE.sub(" ", line.replace(".", ". ")).split()).strip(" ,;*-/")
+    if dish_of(" ".join(name_tokens(line))) is None:
+        return None
+    if classify_offer(text) not in (KIND_FOOD, KIND_DRINKS, KIND_UNKNOWN):
+        return None
+    if text.isupper():
+        text = re.sub(r"[^\W\d_]+", lambda word: word.group(0).capitalize(), text)
+    return text[:80] or None
+
+
 class ReceiptMapper:
     """Maps receipt article names of one retailer to ingredient keys.
 
@@ -1088,6 +1350,7 @@ class ReceiptMapper:
                 all_names.append(name)
         self.vocabulary = _vocabulary(all_names, alias_names)
         self.aliases = manager.receipts.aliases_for(retailer)
+        self.finder = ArticleFinder(manager, retailer)
         self._matcher: KeyMatcher | None = None
 
     def _product(self, key: str, name: str) -> str:
@@ -1149,6 +1412,36 @@ class ReceiptMapper:
         if found is None:
             found = self._fuzzy(" ".join(token for token, _ in marked))
         return found or none
+
+    def map_line(self, item: dict[str, Any]) -> dict[str, Any]:
+        """map() of a line with its price, plus "article" (1.11): the known article of the
+        chain it means (None: no ready food, or unknown). Its key is the one of the article
+        unless the line names an ingredient that is this food ("FISCHSTAEBCHEN"); ready food
+        without an article keeps a name of its own. What the user assigned stays."""
+        name = str(item.get("name") or "")
+        mapping = self.map(name)
+        article = None
+        price = own_price(item)
+        if price is not None and not item.get("weight"):
+            pack = line_pack(name)
+            if mapping["match"] == "alias":
+                article = self.finder.find(mapping["product"], price[0], pack)
+            article = article or self.finder.find(
+                name, price[0], pack, mapping["product"] if mapping["match"] == "alias" else None
+            )
+        found = {**mapping, "article": article}
+        if mapping["match"] == "alias":
+            return found
+        sure = mapping["key"] and mapping["confidence"] >= MIN_CONFIDENCE
+        if article is not None:
+            title = product_title(article)
+            if not (sure and same_food(mapping["key"], title)):
+                found.update({"key": self.finder.key_of(article), "product": title})
+                found.update({"match": "article", "confidence": 0.9})
+        elif not sure and (own := ready_name(name)):
+            found.update({"key": ready_key(own), "product": own})
+            found.update({"match": "ready", "confidence": 0.6})
+        return found
 
     def _map_tokens(self, marked: list[tuple[str, str]]) -> dict[str, Any] | None:
         """The exact match of the longest word group (see map())."""
@@ -1273,10 +1566,14 @@ def _pack_for(
     key: str | None,
     retailer: str | None,
     name: str,
+    article: dict[str, Any] | None = None,
 ) -> tuple[float, str, str]:
-    """(amount, unit, source line|store|estimate|none) of one piece of an article."""
+    """(amount, unit, source line|store|estimate|none) of one piece of an article (article:
+    the known one, 1.11)."""
     if size := line_pack(name):
         return size[0], size[1], "line"
+    if article is not None and (size := known_pack(article)):
+        return size[0], size[1], "store"
     if key and retailer:
         for bucket in (
             manager.store_prices_user.get(retailer, {}),
@@ -1392,12 +1689,14 @@ def receipt_offer(
     key: str | None,
     day: date,
     item: dict[str, Any],
+    article: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """The leaflet offer of the receipt's chain for this article that was valid on the
     receipt's day at the line's price (an offer price is no regular price), else None:
     the same key, the same price (to the cent) and, when both names tell it, the same
-    brand or variety (see _same_article()). Weighed articles and lines the user marked
-    as regular price ("regular") are not checked."""
+    brand or variety (see _same_article()). article (1.11, ArticleFinder): its own offer
+    and those of its brand line, too. Weighed articles and lines the user marked as
+    regular price ("regular") are not checked."""
     if not (retailer and key) or item.get("weight") or item.get("regular"):
         return None
     try:
@@ -1409,6 +1708,8 @@ def receipt_offer(
     if price <= 0:
         return None
     text = day.isoformat()
+    if article is not None and (found := _article_offer(manager, article, price, text)):
+        return found
     candidates = [*manager.offers, *manager.catalog.current_offers(day)]
     for offer in candidates:
         if not isinstance(offer, dict) or offer.get("online_only"):
@@ -1429,6 +1730,25 @@ def receipt_offer(
         keys = offer.get("keys") or [ingredient_key(str(offer.get("product") or ""))]
         if key in keys and _same_article(offer, key, str(item.get("name") or "")):
             return offer
+    return None
+
+
+def _article_offer(
+    manager: EssensplanerManager, article: dict[str, Any], price: float, day: str
+) -> dict[str, Any] | None:
+    """The offer of an article or of its brand line at its chain that ran on the day at this
+    price (1.11), like the offers of receipt_offer()."""
+    for product in (article, *manager.products.line_offers(article["id"])):
+        offer = product.get("offer") or {}
+        if (
+            product["retailer"] == article["retailer"]
+            and offer.get("price") is not None
+            and abs(float(offer["price"]) - price) <= OFFER_TOLERANCE + 1e-6
+            and str(offer.get("valid_from") or "")[:10] <= day
+            and day <= str(offer.get("valid_to") or "9999")[:10]
+        ):
+            usual = (article.get("regular") or {}).get("price")
+            return {**offer, "product": product_title(product), "old_price": usual}
     return None
 
 
@@ -1575,20 +1895,24 @@ def _proposal_item(
     result = {**item, "key": None, "product": None, "match": None, "status": "ignored"}
     result.update({"amount": None, "unit": None, "pack": None, "pack_source": None})
     result.update({"own_price": None, "current": None, "warning": None, "offer": None})
+    result["product_id"] = None
     if item["ignored"]:
         return result
-    mapping = mapper.map(name)
+    mapping = mapper.map_line(item)
+    article = mapping["article"]
     key = mapping["key"] if mapping["confidence"] >= MIN_CONFIDENCE else None
     if item.get("weight"):
         amount, unit, source = round(float(item["weight"]) * 1000, 1), "g", "weight"
     else:
-        amount, unit, source = _pack_for(manager, key, retailer, name)
+        amount, unit, source = _pack_for(manager, key, retailer, name, article)
     result.update(
         {
             "key": key,
             "product": mapping["product"] if key else None,
             "suggestion": mapping["product"] if mapping["key"] and not key else None,
             "match": mapping["match"] if key else None,
+            # 1.11: the article whose price it sets (ready food, see ArticleFinder)
+            "product_id": article["id"] if key and article is not None else None,
             "confidence": round(min(float(item.get("confidence") or 1), mapping["confidence"]), 2),
             "status": "mapped" if key else "unknown",
             "amount": amount,
@@ -1602,7 +1926,7 @@ def _proposal_item(
         result["own_price"] = {"price": price[0], "amount": price[1], "unit": price[2]}
         if key and not _plausibility(manager, key, price):
             result["warning"] = "Preis weicht stark vom Richtwert ab – Packungsgröße prüfen."
-        if offer := receipt_offer(manager, retailer, key, day, result):
+        if offer := receipt_offer(manager, retailer, key, day, result, article):
             result["offer"] = {
                 "product": offer.get("product") or offer.get("title"),
                 "price": offer.get("price"),
@@ -1618,6 +1942,14 @@ def _proposal_item(
             "amount": entry.amount,
             "unit": entry.unit,
             "source": entry.source,
+        }
+    if key and article is not None and (usual := article.get("regular") or {}).get("price"):
+        pack = known_pack(article) or (1.0, "Stück")
+        result["current"] = {
+            "price": usual["price"],
+            "amount": pack[0],
+            "unit": pack[1],
+            "source": usual.get("source"),
         }
     return result
 
@@ -1884,7 +2216,7 @@ async def async_save_receipt(
         if item["ignored"]:
             item["status"] = "ignored"
             continue
-        automatic = mapper.map(item["name"])
+        automatic = mapper.map_line(item)
         if item["key"] is None:
             item["status"] = "unknown"
             continue
@@ -1892,8 +2224,9 @@ async def async_save_receipt(
         item["key"], item["product"] = key, item["product"] or product
         if automatic["key"] != key or automatic["confidence"] < MIN_CONFIDENCE:
             store.remember_alias(retailer, item["name"], key, item["product"])
+        article = mapper.finder.find_item(item)
         if item["amount"] is None and not item["weight"]:
-            amount, unit, _ = _pack_for(manager, key, retailer, item["name"])
+            amount, unit, _ = _pack_for(manager, key, retailer, item["name"], article)
             item["amount"], item["unit"] = amount, unit
         if not item["unit"]:
             item["unit"] = "Stück"
@@ -1902,7 +2235,7 @@ async def async_save_receipt(
             item["status"] = "skipped"
             continue
         # an offer price of the store on that day is no regular price (history only)
-        offer = receipt_offer(manager, retailer, key, day, item) is not None
+        offer = receipt_offer(manager, retailer, key, day, item, article) is not None
         status = manager.put_receipt_price(
             retailer, key, item["product"], *price, receipt_id=receipt_id, day=day, offer=offer
         )

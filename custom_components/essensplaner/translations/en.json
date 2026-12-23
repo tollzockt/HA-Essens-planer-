@@ -603,6 +603,10 @@
         "kind": {
           "name": "Kind",
           "description": "Meal, breakfast, snack, dessert, drink, side or component (sauce, dip, herb butter). Only meals, breakfasts and snacks are planned on their own; “auto” = by the rules (tags, name, ingredients)."
+        },
+        "review": {
+          "name": "Check first",
+          "description": "The recipe does not go into the recipe book yet but waits under 'Check new recipes' (in place of one with this name that an action added before)."
         }
       }
     },
@@ -697,6 +701,10 @@
         "favorite": {
           "name": "Favorite",
           "description": "Mark as favorite."
+        },
+        "review": {
+          "name": "Check first",
+          "description": "The new recipe waits under 'Check new recipes' instead of going straight into the recipe book (default: your setting there)."
         }
       }
     },

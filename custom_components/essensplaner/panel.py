@@ -23,6 +23,9 @@ from .const import (
     PANEL_URL_PATH,
 )
 from .ingredients import CATEGORY_ORDER
+from .kinds import KINDS
+from .ready import EAT_NONE
+from .review import ACTIONS, MAX_SERVINGS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,6 +34,14 @@ _STATIC_REGISTERED = f"{DOMAIN}_static_registered"
 _CARD_REGISTERED = f"{DOMAIN}_card_registered"
 # {"module_url": registered module, "removal": task removing the panel after a reload}
 _PANEL_STATE = f"{DOMAIN}_panel"
+# what the user may change when an article or a waiting recipe gets into the book (1.11.0)
+_RECIPE_CHANGES = {
+    vol.Optional("name"): vol.Any(None, str),
+    vol.Optional("servings"): vol.Any(
+        None, vol.All(vol.Coerce(int), vol.Range(min=1, max=MAX_SERVINGS))
+    ),
+    vol.Optional("kind"): vol.Any(None, vol.In(KINDS)),
+}
 
 
 def _version() -> str:
@@ -1499,6 +1510,16 @@ def ws_product_save(
             None, vol.In(["food", "drinks", "drugstore", "household", "nonfood"])
         ),
         vol.Optional("keys"): vol.Any(None, [str]),
+        # 1.11.0 "Als Essen": what it is eaten as and the portions of one pack
+        vol.Optional("eat"): vol.Any(
+            None,
+            {
+                vol.Required("kind"): vol.In([*KINDS, EAT_NONE]),
+                vol.Optional("servings"): vol.Any(
+                    None, vol.All(vol.Coerce(int), vol.Range(min=1, max=MAX_SERVINGS))
+                ),
+            },
+        ),
     }
 )
 @callback
@@ -1508,7 +1529,9 @@ def ws_product_classify(
     """The user sorts a product (1.5.1, "🗂️ Einordnung" in the product detail): category
     (an aisle), kind (food | drinks | drugstore | household | nonfood), keys (ingredient
     names, [] = none). From then on checked by "user": the AI and the rules never change
-    it. Result {product (card)}. Error product_not_found."""
+    it. eat (1.11.0, "Als Essen"): {kind: a recipe kind | "none" (an ingredient), servings?:
+    portions of one pack} – it wins over the rules; None: by the rules again. Result
+    {product (card)}. Error product_not_found."""
     if (manager := _loaded_manager(hass, connection, msg)) is None:
         return
     from .products import classify_product, product_card
@@ -1520,6 +1543,7 @@ def ws_product_classify(
             category=msg.get("category"),
             kind=msg.get("kind"),
             keys=msg.get("keys"),
+            **({"eat": msg["eat"]} if "eat" in msg else {}),
         )
     except HomeAssistantError as err:
         _product_error(connection, msg, err)
@@ -1687,7 +1711,9 @@ def ws_shopping_set_product(
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/product_to_recipe",
-        vol.Required("product_id"): str,
+        vol.Exclusive("product_id", "article"): str,
+        vol.Exclusive("item_id", "article"): str,  # 1.11.0: a stock item
+        **_RECIPE_CHANGES,
         vol.Optional("tags"): vol.Any(None, str, [str]),
     }
 )
@@ -1695,19 +1721,89 @@ def ws_shopping_set_product(
 def ws_product_to_recipe(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """ "Als Rezept speichern" (a ready meal): a recipe with the product as its one
-    ingredient, "Nach Packungsanleitung zubereiten." and the product's image; tags default
-    ["Fertiggericht"]. Result {recipe: summary}. Errors product_not_found, recipe_exists."""
+    """ "Als Rezept speichern" / "Einplanen" of a product or a stock item (item_id, 1.11.0): a
+    recipe with the article as its one ingredient, "Nach Packungsanleitung zubereiten." and
+    its image; name?, servings? (of one pack), kind? and tags? of the user, else by
+    ready.ready_of(). An article that has a recipe keeps it (created false), with these
+    changes; one that waits for approval is released. Result {recipe: summary, created}.
+    Errors product_not_found, inventory_item_not_found, recipe_exists."""
     if (manager := _loaded_manager(hass, connection, msg)) is None:
         return
-    from .products import product_to_recipe
+    from .products import save_as_recipe
 
+    if not (msg.get("product_id") or msg.get("item_id")):
+        connection.send_error(
+            msg["id"], websocket_api.ERR_INVALID_FORMAT, "product_id oder item_id fehlt."
+        )
+        return
     try:
-        recipe = product_to_recipe(manager, msg["product_id"], msg.get("tags"))
+        recipe, created = save_as_recipe(
+            manager,
+            msg.get("product_id"),
+            item_id=msg.get("item_id"),
+            name=msg.get("name"),
+            servings=msg.get("servings"),
+            kind=msg.get("kind"),
+            tags=msg.get("tags"),
+        )
     except HomeAssistantError as err:
         _product_error(connection, msg, err)
         return
-    connection.send_result(msg["id"], {"recipe": manager.recipe_summary(recipe)})
+    connection.send_result(
+        msg["id"], {"recipe": manager.recipe_summary(recipe), "created": created}
+    )
+
+
+# ----------------------------------------------------------------------
+# "Neue Rezepte prüfen" (1.11.0, review.py)
+# ----------------------------------------------------------------------
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/review",
+        vol.Required("ids"): vol.All([str], vol.Length(min=1, max=500)),
+        vol.Required("action"): vol.In(ACTIONS),
+        vol.Optional("changes"): vol.Any(None, _RECIPE_CHANGES),
+    }
+)
+@callback
+def ws_review(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """The review of new recipes: action release (into the book with the same id, after the
+    changes), reject (gone, its article is not proposed again) or ok (the user saw what was
+    corrected in a recipe). changes {name?, servings?, kind?}; a name only for one id. Result
+    {done: [ids], left: what the review still shows, recipes: [summary], skipped: [{id, name,
+    reason}]}. Errors recipe_not_found, recipe_exists (nothing of it worked)."""
+    if (manager := _loaded_manager(hass, connection, msg)) is None:
+        return
+    try:
+        result = manager.review_action(msg["ids"], msg["action"], msg.get("changes"))
+    except HomeAssistantError as err:
+        _product_error(connection, msg, err)
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/review_settings",
+        vol.Optional("products"): vol.Any(None, bool),
+        vol.Optional("imports"): vol.Any(None, bool),
+    }
+)
+@callback
+def ws_review_settings(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """What waits for approval: products (ready food is proposed), imports (recipes imported
+    by their link). Result {products, imports}: the settings now."""
+    if (manager := _loaded_manager(hass, connection, msg)) is None:
+        return
+    connection.send_result(
+        msg["id"], manager.set_review_settings(msg.get("products"), msg.get("imports"))
+    )
 
 
 # ----------------------------------------------------------------------
@@ -2151,6 +2247,8 @@ def async_setup_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_product_favorite)
     websocket_api.async_register_command(hass, ws_product_alternatives)
     websocket_api.async_register_command(hass, ws_product_to_recipe)
+    websocket_api.async_register_command(hass, ws_review)
+    websocket_api.async_register_command(hass, ws_review_settings)
     websocket_api.async_register_command(hass, ws_shopping_set_product)
     websocket_api.async_register_command(hass, ws_occasion_save)
     websocket_api.async_register_command(hass, ws_occasion_delete)

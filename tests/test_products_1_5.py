@@ -879,9 +879,8 @@ async def test_alternatives_and_recipe(
     assert (ingredient["amount"], ingredient["unit"], ingredient["note"]) == (1, "Pck.", "350 g")
     assert ingredient["product_id"] == pizza["id"]
     assert manager.recipe_cost(recipe)["total"] > 0
-    with pytest.raises(ServiceValidationError) as err:
-        product_to_recipe(manager, pizza["id"])
-    assert err.value.translation_key == "recipe_exists"
+    # 1.11.0: an article has one recipe, saving it again returns that one
+    assert product_to_recipe(manager, pizza["id"])["id"] == recipe["id"]
 
 
 # ----------------------------------------------------------------------

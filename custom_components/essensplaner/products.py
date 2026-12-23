@@ -20,7 +20,8 @@ regular: {price, source (rewe_online | aldi_online | leaflet | receipt | user), 
 offer: {price, id, source, valid_from, valid_to, zip_codes?, branch_ids?, loyalty?,
 loyalty_note?, app_price?}?, unit_price?, base_unit?, history: [[date, price, "r" | "o"],
 … ≤ HISTORY_MAX], first_seen, last_seen, manual?, checked?: {by: rule | ai | user, at},
-ai_fix?: {at, confidence, before: {category, kind, keys}}, ai_seen?, keys_off?}.
+ai_fix?: {at, confidence, before: {category, kind, keys}}, ai_seen?, keys_off?, eat?: {kind,
+servings?} (1.11.0, "Als Essen": the user's choice, see ready.py)}.
 
 Sorting (1.5.1): the rules classify every product (classify_offer(), guess_category());
 a product of unknown kind is stored too ("unsorted", checked_by() None) and the AI sorts it
@@ -48,11 +49,13 @@ electronics, furniture …) is never stored.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass
 from datetime import date, timedelta
 from functools import lru_cache
 import hashlib
 import logging
+import re
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import HomeAssistant
@@ -82,19 +85,36 @@ from .ingredients import (
     fold,
     guess_category,
     ingredient_key,
+    is_nonfood_category,
+)
+from .kinds import (
+    KIND_BREAKFAST,
+    KIND_COMPONENT,
+    KIND_DESSERT,
+    KIND_DRINK,
+    KIND_MEAL,
+    KIND_SIDE,
+    KIND_SNACK,
+    KINDS,
+    SOURCE_USER as KIND_SOURCE_USER,
+    classify_kind,
 )
 from .offers import leaflet_week_end, names_key_product, parse_pack_text, split_pack
-from .online_prices import learn_price, product_matches
+from .online_prices import learn_price, search_hit
 from .pricing import (
+    UNKNOWN_PACK,
     PriceEntry,
     format_eur,
     item_cost,
     offer_pack,
+    offer_valid_on,
     pack_fit,
     pack_text,
     plausible_pack,
     to_pricing_base,
+    unit_price,
 )
+from .ready import EAT_NONE, MAX_SERVINGS, MULTI_RE, dish_of, known_pack, ready_of, same_food
 from .retailers import ALDI_SUED, RETAILERS, is_store_brand, retailer_for_store_id, retailer_name
 
 if TYPE_CHECKING:
@@ -193,6 +213,42 @@ _FILLER_WORDS = frozenset(
 # pack units besides g / ml / Stück (washing loads, rolls)
 _OTHER_PACK_UNITS = ("WL", "Rolle")
 
+# what the price of an article is (article_price(), 1.11)
+STATE_OFFER = "offer"  # on offer on the day
+STATE_PRICE = "price"  # its regular price
+STATE_LAST = "last"  # its last known price: older than REGULAR_STALE_DAYS, an ended offer
+STATE_COMING = "coming"  # only an announced offer
+# source of an offer added by hand (offers.manual_offer())
+SOURCE_MANUAL = "manual"
+# an offer of a brand line covers its sorts with a pack of about this size (line_offers())
+LINE_PACK_SHARE = 0.1
+# words of a line's name that say nothing about what it is ("Bistro Baguette oder Snack")
+_LINE_WORDS = frozenset({"oder", "und", "z", "b", "zb", "diverse", "div", "tk", "tiefgefroren"})
+# "brands" of offers that are none: every chain has them ("Bio" of an ALDI offer)
+_NO_BRAND_WORDS = (
+    "bio organic oeko vegan vegane veganer vegetarisch veggie glutenfrei laktosefrei light zero "
+    "original originale klassisch classic premium marke ohne eigenmarke diverse div versch "
+    "verschiedene sorten regional regionale heimat natur frisch frische deutsche deutsches aus "
+    "deutschland der die das"
+)
+_NO_BRANDS = frozenset(_NO_BRAND_WORDS.split())
+# what makes a product another one than its brand line: a vegan salami is no "Salami, versch.
+# Sorten", an alcohol-free beer no "Pils" (and the other way round)
+_DIETS = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"\bvegan|\bpflanzlich",
+        r"\bvegetari|\bveggie\b",
+        r"\bgluten ?frei|\bohne gluten\b",
+        r"\b(?:laktose|lactose) ?frei|\bohne laktose\b|\bminus ?l\b",
+        r"\balkohol ?frei|\bohne alkohol\b",
+        r"\bzucker ?frei|\bohne (?:zucker|zuckerzusatz)\b|\bsugar ?free\b|\bzero\b",
+        r"\blight\b|\bzuckerreduziert|\bfettreduziert",
+        r"\bbio\b",
+        r"\b(?:ent)?koffein(?:frei|iert)",
+    )
+)
+
 # the aisle of a kind (a product's category follows its kind)
 _KIND_AISLES = {
     KIND_DRUG: CATEGORY_DRUGSTORE,
@@ -201,13 +257,27 @@ _KIND_AISLES = {
 }
 
 RECIPE_STEP = "Nach Packungsanleitung zubereiten."
+# the tags of a recipe made from a product by its kind (1.11.0): only a meal is a ready meal
+# ("Fertiggericht", like the bundled ones), a yoghurt is a snack or a dessert
 RECIPE_TAG = "Fertiggericht"
-# the course tag of a recipe from a product (1.5, like the bundled ready meals): a dessert
-# or a snack by its name or aisle, a drink is only a drink, else a main dish
-RECIPE_MAIN_TAG = "Hauptgericht"
-RECIPE_DESSERT_TAG = "Dessert"
-RECIPE_SNACK_TAG = "Snack"
-RECIPE_DRINK_TAG = "Getränk"
+RECIPE_KIND_TAGS = {
+    KIND_MEAL: (RECIPE_TAG, "Hauptgericht"),
+    KIND_BREAKFAST: ("Frühstück",),
+    KIND_SNACK: ("Snack",),
+    KIND_DESSERT: ("Dessert",),
+    KIND_DRINK: ("Getränk",),
+    KIND_SIDE: ("Beilage",),
+    KIND_COMPONENT: ("Bestandteil",),
+}
+# occasions.guess_course() -> kind
+_COURSE_KINDS = {"dessert": KIND_DESSERT, "snack": KIND_SNACK, "drink": KIND_DRINK}
+# one portion (g / ml) of food ready.py has no rule for, see ready_hint()
+_USUAL_PORTIONS = {KIND_MEAL: 400, KIND_SIDE: 200, KIND_DESSERT: 150}
+# what such recipes got in 1.5 – 1.10 (folded): the tags nobody chose
+_OLD_AUTO_TAGS = (
+    frozenset({"fertiggericht", "dessert"}),
+    frozenset({"fertiggericht", "snack"}),
+)
 
 
 # ----------------------------------------------------------------------
@@ -339,6 +409,31 @@ def _store_brand(brand: str, retailer: str) -> bool:
     return is_store_brand(brand, retailer)
 
 
+@lru_cache(maxsize=4096)
+def _real_brand(brand: str) -> str:
+    """The folded brand, "" for one that is none ("Bio")."""
+    folded = fold(brand)
+    return "" if set(folded.split()) <= _NO_BRANDS else folded
+
+
+def brand_in_title(name: str, brands: Collection[str]) -> str:
+    """The brand (folded) a product without a brand has in front of its name: "Dr. Oetker
+    Bistro Baguette" (EDEKA's leaflets, 1.11); "" when none of these brands is."""
+    words = fold(name).split()
+    for start in (0, 1) if words and words[0] in _NO_BRANDS else (0,):
+        for end in range(min(len(words) - 1, start + 4), start, -1):
+            if (found := " ".join(words[start:end])) in brands:
+                return found
+    return ""
+
+
+@lru_cache(maxsize=16384)
+def diets(title: str) -> frozenset[int]:
+    """What sort of diet a product is made for (_DIETS)."""
+    folded = fold(title)
+    return frozenset(n for n, diet in enumerate(_DIETS) if diet.search(folded))
+
+
 def _image(value: Any) -> str | None:
     text = str(value or "").strip()
     return text[:500] if text.startswith("https://") else None
@@ -431,6 +526,10 @@ class ProductStore:
         # retailer): [fitting products]} – the shopping list asks the same products for many
         # items and stores (best_for())
         self._price_memo: tuple[tuple[int, str], dict[Any, Any]] | None = None
+        # per revision: {brand: [products with an offer]}, {pid: line_offers()} (1.11)
+        self._line_memo: (
+            tuple[int, dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]] | None
+        ) = None
         self._lock: asyncio.Lock | None = None
 
     @staticmethod
@@ -668,6 +767,59 @@ class ProductStore:
             and other["retailer"] != product["retailer"]
         ]
 
+    def article_ids(self, pid: Any) -> frozenset[str]:
+        """Every id an article has: its own, the old ones (aliases) and those of its twins –
+        what of the stock is this article (1.11). Empty for an unknown product."""
+        product = self.get(pid)
+        if product is None:
+            return frozenset()
+        ids = {product["id"], *(twin["id"] for twin in self.twins(product["id"]))}
+        ids.update(old for old, new in self.aliases.items() if new in ids)
+        return frozenset(ids)
+
+    def line_offers(self, pid: Any) -> list[dict[str, Any]]:
+        """Products with an offer of an article's whole brand line (1.11): "Dr. Oetker Bistro
+        Baguette, versch. Sorten, 250 g" covers "Dr. Oetker Bistro Baguette Salami 250g" –
+        the same brand (never a chain's own; without a brand the one in front of the name),
+        every word of it names the article, too, and about the same pack. The article itself
+        and its twins are left out; cached until the products change."""
+        product = self.get(pid)
+        if product is None:
+            return []
+        if self._line_memo is None or self._line_memo[0] != self.revision:
+            brands: dict[str, list[dict[str, Any]]] = {}
+            unnamed: list[dict[str, Any]] = []
+            for other in self.products.values():
+                brand = _real_brand(str(other.get("brand") or ""))
+                if not brand:
+                    if other.get("offer") and not other.get("brand"):
+                        unnamed.append(other)
+                elif not _store_brand(brand, other["retailer"]):
+                    lines = brands.setdefault(brand, [])
+                    if other.get("offer"):
+                        lines.append(other)
+            for other in unnamed:
+                name = str(other.get("name") or "")
+                brand = brand_in_title(name, brands)
+                if brand and not _store_brand(fold(name), other["retailer"]):
+                    brands[brand].append(other)
+            self._line_memo = (self.revision, brands, {})
+        _revision, brands, known = self._line_memo
+        found = known.get(product["id"])
+        if found is None:
+            brand = _real_brand(str(product.get("brand") or ""))
+            name = f" {fold(str(product.get('name') or ''))} "
+            named = [brand] if brand else [b for b in brands if f" {b} " in name]
+            if _store_brand(brand or name.strip(), product["retailer"]):
+                named = []
+            found = known[product["id"]] = [
+                other
+                for own in named
+                for other in brands.get(own, ())
+                if other["id"] != product["id"] and _covers(other, product, own)
+            ]
+        return found
+
     def favorite_ids(self) -> set[str]:
         """Products that are someone's ⭐."""
         return {pid for pid in self.favorites.values() if pid in self.products}
@@ -885,14 +1037,17 @@ def _add_history(product: dict[str, Any], iso: str, price: float, kind: str) -> 
 
 def _set_regular(product: dict[str, Any], price: float, source: str, iso: str) -> bool:
     """Set the regular price unless a fresh one of a more trusted source or a newer one is
-    known. Returns True if set."""
+    known (a receipt of a later day is newer than a typed price, as in the price book).
+    Returns True if set."""
     current = product.get("regular")
     if current and current.get("price") is not None:
         day = _parse_day(iso) or dt_util.now().date()
         fresh = _regular_fresh(current, day)
         if fresh and iso < str(current.get("seen") or ""):
             return False  # older information
-        if fresh and _REGULAR_RANK.get(source, 0) < _REGULAR_RANK.get(current.get("source"), 0):
+        paid = source == SOURCE_RECEIPT and iso > str(current.get("seen") or "")
+        rank = _REGULAR_RANK.get(source, 0)
+        if fresh and not paid and rank < _REGULAR_RANK.get(current.get("source"), 0):
             return False
     product["regular"] = {"price": price, "source": source, "seen": iso}
     _add_history(product, iso, price, "r")
@@ -1227,13 +1382,12 @@ def ingest_shop_products(
     limit: int = SHOP_LIMIT,
 ) -> int:
     """Store the products of an online shop search (REWE online prices, ALDI SÜD) that fit
-    the searched ingredient (online_prices.product_matches): their shop price as regular
+    the searched ingredient (online_prices.search_hit): their shop price as regular
     price, a reduction as offer until the end of the leaflet week. Returns the count."""
     store = _store_of(manager)
     if store is None or not key or not retailer:
         return 0
     day = manager.today()
-    iso = day.isoformat()
     count = 0
     for product in products:
         if count >= limit:
@@ -1241,51 +1395,120 @@ def ingest_shop_products(
         if not isinstance(product, dict) or product.get("online_only"):
             continue
         name = str(product.get("product") or product.get("title") or "").strip()
-        price = _price(product.get("price"))
-        if not name or price is None or not product_matches(name, key):
+        if not name or not search_hit(name, key):
             continue
-        kind = classify_offer(name, "", retailer, product.get("categories"))
-        if kind == KIND_NONFOOD:
-            continue
-        regular = _price(learn_price(product)) or price
-        offer = None
-        if regular > price:
-            offer = {
-                "price": price,
-                "id": str(product.get("id") or f"{retailer}:{fold(name)}"),
-                "source": source,
-                "valid_from": iso,
-                "valid_to": leaflet_week_end(day).isoformat(),
-            }
-        unit = None
-        if product.get("unit_price") and product.get("base_unit"):
-            unit = (float(product["unit_price"]), str(product["base_unit"]))
-        stored = _upsert(
-            store,
-            day,
-            retailer=retailer,
-            name=name,
-            source=source,
-            brand=str(product.get("brand") or ""),
-            pack=offer_pack(product),
-            stable=stable_id(product, retailer),
-            keys=[key],
-            kind=kind,
-            image=product.get("image"),
-            description=None,
-            deposit=product.get("deposit"),
-            unit=unit,
-            regular=(regular, source if source in REGULAR_SOURCES else SOURCE_LEAFLET),
-            offer=offer,
-            own_name=True,
-        )
-        if stored is not None:
+        # 1.11: a "Bistro Baguette" found for "Baguette" is an ingredient of its own
+        own_key = key if same_food(key, name) else manager.variant_key(split_pack(name)[0])
+        if _ingest_shop_product(store, day, retailer, product, [own_key], source) is not None:
             count += 1
     if count:
         if len(store.products) > MAX_PRODUCTS:
             prune_products(manager, day)
         store.save_later()
     return count
+
+
+def _ingest_shop_product(
+    store: ProductStore,
+    day: date,
+    retailer: str,
+    product: dict[str, Any],
+    keys: list[str],
+    source: str,
+) -> dict[str, Any] | None:
+    """Store one product of an online shop (ingest_shop_products()); None: not stored."""
+    name = str(product.get("product") or product.get("title") or "").strip()
+    price = _price(product.get("price"))
+    if not name or price is None:
+        return None
+    kind = classify_offer(name, "", retailer, product.get("categories"))
+    if kind == KIND_NONFOOD:
+        return None
+    regular = _price(learn_price(product)) or price
+    offer = None
+    if regular > price:
+        offer = {
+            "price": price,
+            "id": str(product.get("id") or f"{retailer}:{fold(name)}"),
+            "source": source,
+            "valid_from": day.isoformat(),
+            "valid_to": leaflet_week_end(day).isoformat(),
+        }
+    unit = None
+    if product.get("unit_price") and product.get("base_unit"):
+        unit = (float(product["unit_price"]), str(product["base_unit"]))
+    return _upsert(
+        store,
+        day,
+        retailer=retailer,
+        name=name,
+        source=source,
+        brand=str(product.get("brand") or ""),
+        pack=offer_pack(product),
+        stable=stable_id(product, retailer),
+        keys=keys,
+        kind=kind,
+        image=product.get("image"),
+        description=None,
+        deposit=product.get("deposit"),
+        unit=unit,
+        regular=(regular, source if source in REGULAR_SOURCES else SOURCE_LEAFLET),
+        offer=offer,
+        own_name=True,
+    )
+
+
+def linked_articles(manager: EssensplanerManager, retailer: str) -> list[dict[str, Any]]:
+    """The products of a chain that recipes are made with (product_id of an ingredient),
+    also of recipes on trial and of those that wait for approval (1.11)."""
+    store = _store_of(manager)
+    if store is None:
+        return []
+    found: dict[str, dict[str, Any]] = {}
+    trials = getattr(manager, "trial_recipes", None) or {}
+    waiting = getattr(manager, "review_recipes", None) or {}
+    for recipe in (*manager.recipes.values(), *trials.values(), *waiting.values()):
+        for ingredient in recipe.get("ingredients") or []:
+            pid = ingredient.get("product_id") if isinstance(ingredient, dict) else None
+            product = store.get(pid) if pid else None
+            if product is not None and product["retailer"] == retailer:
+                found[product["id"]] = product
+    return list(found.values())
+
+
+def ingest_article(
+    manager: EssensplanerManager,
+    retailer: str,
+    pid: str,
+    products: list[dict[str, Any]],
+    source: str,
+) -> dict[str, Any] | None:
+    """The search for an article by its own name (1.11, OnlinePriceSource): its price from the
+    results – only this very product (the chain's id of it, else the same signature), never
+    one with a similar name. Returns the found product of the search, None when it is not
+    among them (then its price stays as it is)."""
+    store = _store_of(manager)
+    known = store.get(pid) if store is not None else None
+    if store is None or known is None:
+        return None
+
+    def same(product: dict[str, Any], by_id: bool) -> bool:
+        if by_id:
+            stable = stable_id(product, retailer)
+            return bool(stable) and store.resolve(f"{retailer}:{stable}") == known["id"]
+        name = str(product.get("product") or product.get("title") or "")
+        pack = _valid_pack(offer_pack(product)) or _valid_pack(split_pack(name)[1])
+        return signature(name, str(product.get("brand") or ""), pack) == known.get("sig")
+
+    found = [p for p in products if isinstance(p, dict) and not p.get("online_only")]
+    hit = next((p for by_id in (True, False) for p in found if same(p, by_id)), None)
+    if hit is None:
+        return None
+    day = manager.today()
+    if _ingest_shop_product(store, day, retailer, hit, list(known["keys"]), source) is None:
+        return None
+    store.save_later()
+    return hit
 
 
 def ingest_live_results(
@@ -1311,11 +1534,15 @@ def _receipt_match(
     key: str,
     price: float,
     pack: tuple[float, str] | None,
+    name: str = "",
 ) -> dict[str, Any] | None:
     """The product of the chain with this key whose price is within RECEIPT_TOLERANCE of
-    the receipt price (per g / ml / piece when both packs are known), closest first."""
+    the receipt price (per g / ml / piece when both packs are known), closest first – 1.11:
+    never a ready dish for the line (name) of an ingredient, nor the other way round."""
     best: tuple[float, dict[str, Any]] | None = None
     for product in store.by_key(key, [retailer]):
+        if not same_food(name or key, product_title(product)):
+            continue
         regular = product.get("regular") or {}
         offer = product.get("offer") or {}
         reference = _price(regular.get("price")) or _price(offer.get("price"))
@@ -1340,17 +1567,19 @@ def _receipt_match(
 def ingest_receipt(
     manager: EssensplanerManager, receipt: dict[str, Any], record: bool = True
 ) -> list[str]:
-    """Link the saved lines of a receipt to products: a product of the chain with the same
-    ingredient key and a price within ±15 % gets the receipt price (regular, or an offer
-    price only into the history), else a receipt product is created. Each one gets a
-    "bought" pick (record). Returns the product ids."""
-    from .receipts import own_price  # the receipts call this module
+    """Link the saved lines of a receipt to products: the known article of the chain that
+    ready food means (1.11, receipts.ArticleFinder), a product with the same ingredient key
+    and a price within ±15 % gets the receipt price (regular, or an offer price only into
+    the history), else a receipt product is created. Each one gets a "bought" pick (record).
+    Returns the product ids."""
+    from .receipts import ArticleFinder, own_price  # the receipts call this module
 
     store = _store_of(manager)
     retailer = str(receipt.get("retailer") or "")
     if store is None or not retailer:
         return []
     day = _parse_day(receipt.get("date")) or manager.today()
+    finder = ArticleFinder(manager, retailer)
     linked: list[str] = []
     for item in receipt.get("items") or []:
         if not isinstance(item, dict) or not item.get("key"):
@@ -1364,10 +1593,15 @@ def ingest_receipt(
         key = str(item["key"])
         pack = _valid_pack((amount, unit))
         offer_line = item.get("status") == "offer"
-        match = _receipt_match(store, retailer, key, value, pack)
         name = str(item.get("product") or item.get("name") or "")
+        match = finder.find_item(item)
+        if match is None and dish_of(name) is None:
+            # (a ready dish is only the one it is called: no pizza for another one)
+            match = _receipt_match(store, retailer, key, value, pack, name)
         if match is None and classify_offer(name, "", retailer) == KIND_NONFOOD:
             continue
+        if match is not None and not same_food(key, product_title(match)):
+            key = finder.key_of(match)  # typed as "Baguette": the article is no baguette
         product = _upsert(
             store,
             day,
@@ -1491,7 +1725,7 @@ async def async_seed_safe(manager: EssensplanerManager) -> None:
 
 
 def protected_ids(manager: EssensplanerManager) -> set[str]:
-    """Products used by open shopping items, recipes and occasions."""
+    """Products used by open shopping items, recipes (also waiting ones) and occasions."""
     store = _store_of(manager)
     found: set[str] = set()
     for item in manager.shopping:
@@ -1500,7 +1734,8 @@ def protected_ids(manager: EssensplanerManager) -> set[str]:
         if (pid := product_for_item(manager, item)) is not None:
             found.add(pid)
     trials = getattr(manager, "trial_recipes", {})  # 1.9.0: a variant keeps the products too
-    for recipe in (*manager.recipes.values(), *trials.values()):
+    waiting = getattr(manager, "review_recipes", {})  # 1.11.0: and one waiting for approval
+    for recipe in (*manager.recipes.values(), *trials.values(), *waiting.values()):
         for ingredient in recipe.get("ingredients") or []:
             if isinstance(ingredient, dict) and ingredient.get("product_id"):
                 found.add(str(ingredient["product_id"]))
@@ -1723,6 +1958,13 @@ def product_for_hit(
     return store.by_sig(retailer, signature(name, str(offer.get("brand") or ""), pack))
 
 
+def offer_article(manager: EssensplanerManager, offer: dict[str, Any]) -> str | None:
+    """The id of the stored product the card of an offer opens (None: it is no product). Not
+    "product_id": in an offer that is the chain's own id, see stable_id()."""
+    product = product_for_hit(manager, offer, manager.offer_retailer(offer))
+    return product["id"] if product is not None else None
+
+
 def slim_product(
     product: dict[str, Any], entry: PriceEntry | None = None, day: date | None = None
 ) -> dict[str, Any]:
@@ -1779,45 +2021,60 @@ def search_hits(
 # ----------------------------------------------------------------------
 
 
-def product_entry(
-    product: dict[str, Any], day: date, branch_id: str | None = None, offers: bool = True
+def _covers(line: dict[str, Any], product: dict[str, Any], brand: str) -> bool:
+    """Is an offered product the brand line an article belongs to? Two of its words (one for
+    a short name) have to be in the name of the article, and none that is not."""
+    if line.get("sig") == product.get("sig") and line["retailer"] != product["retailer"]:
+        return False  # its twin
+    words = _line_words(str(line.get("name") or ""), brand)
+    own = _line_words(str(product.get("name") or ""), brand)
+    if not words or not words <= own or (len(words) < 2 and len(own) > 2):
+        return False
+    if diets(f"{brand} {line.get('name')}") != diets(f"{brand} {product.get('name')}"):
+        return False
+    line_pack, own_pack = product_pack(line), product_pack(product)
+    return line_pack is not None and own_pack is not None and _same_pack(line_pack, own_pack)
+
+
+def _same_pack(one: tuple[float, str], other: tuple[float, str]) -> bool:
+    """About the same pack size (LINE_PACK_SHARE)?"""
+    amount, unit = to_pricing_base(*one)
+    size, base = to_pricing_base(*other)
+    if not amount or not size or not (unit == base or {unit, base} <= {"g", "ml"}):
+        return False
+    return abs(amount - size) <= LINE_PACK_SHARE * size + 1e-6
+
+
+@lru_cache(maxsize=16384)
+def _line_words(name: str, brand: str) -> frozenset[str]:
+    """The words of a product name that say what it is (singular, without the brand)."""
+    words = ingredient_key(core_name(name, brand)).split()
+    return frozenset(w for w in words if w not in _LINE_WORDS)
+
+
+def _price_entry(
+    product: dict[str, Any],
+    price: float,
+    source: str,
+    offer: dict[str, Any] | None = None,
+    seen: str | None = None,
+    article: bool = False,
 ) -> PriceEntry | None:
-    """The price of a product on a day: its valid offer (for the branch, if the offer
-    names branches), else its fresh regular price (≤ REGULAR_STALE_DAYS old), else None.
-    Without a known pack size there is no price per amount (None). offers False (1.9.0):
-    only the regular price (EconomyMixin.item_buy_day())."""
-    iso = day.isoformat()
-    offer = product.get("offer")
-    use_offer = (
-        offers
-        and _offer_now(offer, iso)
-        and (
-            not branch_id or not (offer or {}).get("branch_ids") or branch_id in offer["branch_ids"]
-        )
-    )
-    regular = product.get("regular")
-    if use_offer:
-        assert offer is not None
-        price = float(offer["price"])
-        source = "offer"
-    elif _regular_fresh(regular, day):
-        assert regular is not None
-        price = float(regular["price"])
-        source = str(regular.get("source") or SOURCE_LEAFLET)
-    else:
-        return None
+    """A price of a product as a price entry (offer: the running offer it is from); None
+    without a known pack size – an article (1.11) then is one pack of unknown size."""
     pack = product_pack(product)
     if pack is None and product.get("unit_price") and product.get("base_unit"):
         pack = offer_pack(
             {"price": price, "unit_price": product["unit_price"], "base_unit": product["base_unit"]}
         )
     if pack is None:
-        return None
+        if not article:
+            return None
+        pack = (1.0, UNKNOWN_PACK)
     title = product_title(product)
     offer_view = None
-    if use_offer:
-        assert offer is not None
-        old = _price((regular or {}).get("price"))
+    if offer is not None:
+        old = _price((product.get("regular") or {}).get("price"))
         offer_view = {
             "id": offer.get("id"),
             "title": title,
@@ -1842,8 +2099,391 @@ def product_entry(
         store=retailer_name(product["retailer"]),
         offer=offer_view,
         store_id=product["retailer"],
-        updated=(regular or {}).get("seen") if not use_offer else None,
+        updated=seen,
+        article=article,
     )
+
+
+def product_entry(
+    product: dict[str, Any], day: date, branch_id: str | None = None, offers: bool = True
+) -> PriceEntry | None:
+    """The price of a product on a day: its valid offer (for the branch, if the offer
+    names branches), else its fresh regular price (≤ REGULAR_STALE_DAYS old), else None.
+    Without a known pack size there is no price per amount (None). offers False (1.9.0):
+    only the regular price (EconomyMixin.item_buy_day())."""
+    iso = day.isoformat()
+    offer = product.get("offer")
+    use_offer = (
+        offers
+        and _offer_now(offer, iso)
+        and (
+            not branch_id or not (offer or {}).get("branch_ids") or branch_id in offer["branch_ids"]
+        )
+    )
+    regular = product.get("regular")
+    if use_offer:
+        assert offer is not None
+        return _price_entry(product, float(offer["price"]), "offer", offer)
+    if _regular_fresh(regular, day):
+        assert regular is not None
+        source = str(regular.get("source") or SOURCE_LEAFLET)
+        return _price_entry(product, float(regular["price"]), source, None, regular.get("seen"))
+    return None
+
+
+@dataclass(frozen=True)
+class ArticlePrice:
+    """What an article costs on a day (1.11): the product the price is of – the article
+    itself, its twin at another chain or an offer of its brand line –, the price, its state
+    (STATE_*) and seen: the day the price is from, for an announced offer its first day."""
+
+    product: dict[str, Any]
+    entry: PriceEntry
+    state: str
+    seen: str | None = None
+    # the regular price it is compared with (None: nobody knows one)
+    regular: PriceEntry | None = None
+
+    @property
+    def sure(self) -> bool:
+        """A price of the day, no older or coming one."""
+        return self.state in (STATE_OFFER, STATE_PRICE)
+
+
+def offer_here(
+    manager: EssensplanerManager, product: dict[str, Any], branch_id: str | None = None
+) -> bool:
+    """Can somebody buy a product with its offer (1.11): at a selected chain, in a selected
+    branch (branch_id: in this one) the offer is for – its branches or their postcode? Like
+    EconomyMixin._offer_in_scope() and the shopping list."""
+    retailer, offer = product["retailer"], product.get("offer") or {}
+    if retailer not in manager.active_retailers():
+        return False
+    zips, pinned = offer.get("zip_codes"), offer.get("branch_ids")
+    if not zips and not pinned:
+        return True
+    by_retailer = _branch_index(manager)[0]
+    if not by_retailer:  # no branches: the chains and the postcode of the options (1.2)
+        return not zips or not manager.zip_code or manager.zip_code in zips
+    where = {"retailer": retailer, "zip_codes": zips, "branch_ids": pinned}
+    ids = _branch_ids(where, by_retailer)
+    return branch_id in ids if branch_id else bool(ids)
+
+
+def _offer_for_meal(offer: dict[str, Any] | None, day: date, lead_days: int, today: date) -> bool:
+    """Can the food for a meal on the day be bought with this offer – like the offers of an
+    ingredient (EconomyMixin.offers_for()): valid on the day or up to lead_days before, and
+    not over yet?"""
+    if not offer or offer.get("price") is None:
+        return False
+    if day >= today and str(offer.get("valid_to") or "9999")[:10] < today.isoformat():
+        return False
+    return offer_valid_on(offer, day, lead_days)
+
+
+def article_price(
+    product: dict[str, Any],
+    day: date,
+    today: date,
+    *,
+    lead_days: int = 0,
+    offers: bool = True,
+    own: PriceEntry | None = None,
+) -> ArticlePrice | None:
+    """What a product costs for a meal on the day, never "nothing is known" while there is any
+    real price of it: its offer, its regular price, its last known one (an old regular
+    price, else an ended offer or the history), else its announced offer. None only for a
+    product without any price. offers False: its offer is for nobody here (offer_here());
+    own: what the user typed (own_price()) is its regular price."""
+    offer = product.get("offer") if isinstance(product.get("offer"), dict) else None
+    regular = product.get("regular") if isinstance(product.get("regular"), dict) else None
+    usual = _price((regular or {}).get("price"))
+    seen = str((regular or {}).get("seen") or "")[:10] or None
+    normal = None
+    if own is not None:
+        normal, seen = own, own.updated
+    elif usual is not None and _regular_fresh(regular, min(day, today)):
+        source = str((regular or {}).get("source") or SOURCE_LEAFLET)
+        normal = _price_entry(product, usual, source, None, seen, True)
+    if offers and _offer_for_meal(offer, day, lead_days, today):
+        assert offer is not None
+        entry = _price_entry(product, float(offer["price"]), STATE_OFFER, offer, None, True)
+        if entry is not None and (own is None or not _less(own, entry)):
+            return ArticlePrice(product, entry, STATE_OFFER, None, normal)
+    if normal is not None:
+        return ArticlePrice(product, normal, STATE_PRICE, seen, normal)
+    known: tuple[float, str | None] | None = (usual, seen) if usual is not None else None
+    announced: tuple[float, str | None] | None = None
+    if known is None:
+        iso = today.isoformat()
+        older = [
+            (h[2] == "r", str(h[0])[:10], value)
+            for h in product.get("history") or []
+            if isinstance(h, list) and len(h) == 3 and (value := _price(h[1])) is not None
+        ]
+        price = _price((offer or {}).get("price"))
+        if offer is not None and price is not None:
+            start = str(offer.get("valid_from") or "")[:10]
+            if start > iso:
+                announced = (price, start)
+            else:
+                older.append((False, min(str(offer.get("valid_to") or iso)[:10], iso), price))
+        # the history holds an announced offer, too; a regular price before an offer's
+        older = [h for h in older if h[1] <= iso]
+        if older:
+            _regular, stamp, value = max(older)
+            known = (value, stamp)
+    for found, state in ((known, STATE_LAST), (announced, STATE_COMING)):
+        if found is not None:
+            entry = _price_entry(product, found[0], state, None, found[1], True)
+            if entry is not None:
+                return ArticlePrice(product, entry, state, found[1], entry)
+    return None
+
+
+def _less(one: PriceEntry, other: PriceEntry) -> bool:
+    """Is a price lower than another one (per g / ml / piece, else per pack)?"""
+    a, b = unit_price(one), unit_price(other)
+    if a is not None and b is not None and (a[1] == b[1] or {a[1], b[1]} <= {"g", "ml"}):
+        return a[0] < b[0] - 1e-9
+    return one.price < other.price - 0.005
+
+
+def _cheaper(found: ArticlePrice, than: ArticlePrice) -> bool:
+    return _less(found.entry, than.entry)
+
+
+def _typed_names(
+    manager: EssensplanerManager,
+    product: dict[str, Any],
+    typed: Collection[str],
+    name: str | None = None,
+) -> list[str]:
+    """Which of the ingredient keys the user typed a price or an offer for (typed) mean an
+    article (1.11): what the recipe calls it, its title, and its name without the brand –
+    unless that is the plain name of a food ("Butter" of a "Kerrygold Butter")."""
+    found: list[str] = []
+    bare = core_name(str(product.get("name") or ""), str(product.get("brand") or ""))
+    for text in (name or "", product_title(product), bare if " " in bare else ""):
+        for key in (ingredient_key(text), ingredient_key(split_pack(text)[0])) if text else ():
+            if key not in typed or key in found:
+                continue
+            if text is not bare or not manager.has_estimate(bare):
+                found.append(key)
+    return found
+
+
+def own_price(
+    manager: EssensplanerManager, product: dict[str, Any], name: str | None = None
+) -> PriceEntry | None:
+    """The price the user typed for an article ("Ein eigener Preis hat Vorrang", 1.11), as
+    the price of one pack of it: that of its chain, else the general one. name: what the
+    recipe or the list calls it."""
+    chain = product["retailer"]
+    at_chain, general = manager.store_prices_user.get(chain) or {}, manager.prices_user
+    if not at_chain and not general:
+        return None
+    names = _typed_names(manager, product, {*at_chain, *general}, name)
+    typed = [
+        i
+        for k in names
+        if (i := at_chain.get(k)) and (i.get("source") or SOURCE_USER) == SOURCE_USER
+    ]
+    typed += [i for k in names if (i := manager._general_for(_only(general, k), chain).get(k))]
+    usual = product.get("regular") or {}
+    paid = str(usual.get("seen") or "")[:10] if usual.get("source") == SOURCE_RECEIPT else ""
+    for k in names:  # the receipt is still the newer one when the shop's price replaced it
+        if (item := at_chain.get(k)) and item.get("source") == SOURCE_RECEIPT:
+            paid = max(paid, str(item.get("receipt_date") or ""))
+    for item in typed:
+        if paid and paid > str(item.get("updated") or "9999")[:10]:
+            continue  # a receipt of a later day is newer, as in _set_regular()
+        price = _price(item.get("price"))
+        if price is None:
+            continue
+        size, unit = float(item.get("amount") or 1), str(item.get("unit") or "Stück")
+        pack = product_pack(product)
+        amount, base = to_pricing_base(size, unit)
+        if pack is None:
+            pack = (size, unit) if base in ("g", "ml") else (1.0, UNKNOWN_PACK)
+        elif (size, unit) != (1.0, "Stück"):  # "1 Stück" of it is a pack
+            own, own_base = to_pricing_base(*pack)
+            if amount and own and (base == own_base or {base, own_base} <= {"g", "ml"}):
+                price = round(price / amount * own, 4)
+            elif base in ("g", "ml"):
+                pack = (size, unit)
+            else:
+                price = round(price / size, 4)  # "2 Pck."
+        return PriceEntry(
+            name=product_title(product),
+            amount=pack[0],
+            unit=pack[1],
+            price=price,
+            source=SOURCE_USER,
+            store=retailer_name(chain),
+            store_id=chain,
+            updated=str(item.get("updated") or "")[:10] or None,
+            article=True,
+        )
+    return None
+
+
+def _only(items: dict[str, Any], key: str) -> dict[str, Any]:
+    return {key: items[key]} if key in items else {}
+
+
+def _manual_offers(manager: EssensplanerManager) -> list[tuple[dict[str, Any], str, str]]:
+    """The offers added by hand: [(offer, its product without a pack, its key)]."""
+    cache = manager._offer_day_cache
+    found = cache.get(SOURCE_MANUAL)
+    if found is None:
+        found = []
+        for offer in manager.offers:
+            if offer.get("source") == SOURCE_MANUAL:
+                text = split_pack(str(offer.get("product") or ""))[0]
+                found.append((offer, text, ingredient_key(text)))
+        cache[SOURCE_MANUAL] = found
+    return found
+
+
+def _own_offers(
+    manager: EssensplanerManager,
+    product: dict[str, Any],
+    chains: Collection[str],
+    branch_id: str | None,
+) -> list[tuple[dict[str, Any], PriceEntry]]:
+    """The offers the user added by hand (add_offer) for an article or its brand line
+    (1.11) at these selected chains, whatever day they are for: [(offer, its price)]. An
+    offer of "Butter" is none of a "Bergland Butter", also when the recipe says "Butter"."""
+    manual = _manual_offers(manager)
+    if not manual:
+        return []
+    title, pack = product_title(product), product_pack(product)
+    names = _typed_names(manager, product, {key for _offer, _name, key in manual})
+    brand = _real_brand(str(product.get("brand") or ""))
+    own = _line_words(str(product.get("name") or ""), brand)
+    active = manager.active_retailers()
+    found = []
+    for offer, text, key in manual:
+        chain, price = manager.offer_retailer(offer), _price(offer.get("price"))
+        if price is None or chain not in chains or chain not in active:
+            continue
+        there = offer.get("branches")
+        if there is not None and (
+            branch_id not in there if branch_id else not there and manager.selected_branches()
+        ):
+            continue
+        if key not in names:
+            words = _line_words(text, brand)
+            if len(words) < 2 or not words <= own or diets(text) != diets(title):
+                continue
+        if not same_food(title, text):
+            continue
+        size = _valid_pack(offer_pack(offer)) or pack or (1.0, UNKNOWN_PACK)
+        if pack is not None and not _same_pack(size, pack):
+            continue
+        entry = PriceEntry(
+            name=title,
+            amount=size[0],
+            unit=size[1],
+            price=price,
+            source=STATE_OFFER,
+            store=offer.get("store"),
+            offer=offer,
+            store_id=chain,
+            article=True,
+        )
+        found.append((offer, entry))
+    return found
+
+
+def linked_price(
+    manager: EssensplanerManager,
+    pid: Any,
+    day: date,
+    *,
+    lead_days: int = 0,
+    retailer: str | None = None,
+    branch_id: str | None = None,
+    offers: bool = True,
+    name: str | None = None,
+) -> ArticlePrice | None:
+    """What the article of an ingredient or a shopping item costs (1.11): its own price, or
+    the same branded article (a twin or an offer of its brand line) at another active chain
+    when that is cheaper – or the only one that can be bought there. Only offers somebody can
+    buy count (offer_here()); what the user typed for it (own_price(), name: what the
+    recipe calls it) is its regular price, an offer he added one of the article. retailer:
+    only at that chain; None when it does not sell the article (never something with a
+    similar name)."""
+    store = _store_of(manager)
+    product = store.get(pid) if store is not None else None
+    if store is None or product is None:
+        return None
+    today = manager.today()
+
+    def price(other: dict[str, Any]) -> ArticlePrice | None:
+        return article_price(
+            other,
+            day,
+            today,
+            lead_days=lead_days,
+            offers=offers and offer_here(manager, other, branch_id),
+            own=own_price(manager, other, name),
+        )
+
+    if retailer is not None:
+        here = _at_retailer(store, product["id"], retailer)
+        own = price(here) if here is not None else None
+        chains = {retailer}
+        twins: list[dict[str, Any]] = []
+    else:
+        own = price(product)
+        chains = set(manager.active_retailers())
+        twins = [t for t in store.twins(product["id"]) if t["retailer"] in chains]
+    best = own
+    # settled: a price somebody can shop for – only a cheaper one replaces it
+    settled = own is not None and own.state != STATE_COMING and own.product["retailer"] in chains
+    for twin in twins:
+        found = price(twin)
+        if found is None:
+            continue
+        if best is None or (found.sure and (not settled or _cheaper(found, best))):
+            best, settled = found, found.sure
+    if offers:
+        for line in store.line_offers(product["id"]):
+            if line["retailer"] not in chains:
+                continue
+            found = price(line) if offer_here(manager, line, branch_id) else None
+            if found is None or found.state != STATE_OFFER:
+                continue
+            if best is None or not settled or _cheaper(found, best):
+                best, settled = found, True
+        for offer, entry in _own_offers(manager, product, chains, branch_id):
+            if _offer_for_meal(offer, day, lead_days, today):
+                found = ArticlePrice(product, entry, STATE_OFFER)
+                if best is None or not settled or _cheaper(found, best):
+                    best, settled = found, True
+    if best is None or best is own:
+        return best
+    # a saving is an offer, and it counts against the article's own regular price
+    regular = best.regular
+    if best.state == STATE_OFFER and own is not None and own.state != STATE_COMING:
+        regular = own.regular or regular
+    return ArticlePrice(best.product, best.entry, best.state, best.seen, regular)
+
+
+def article_view(found: ArticlePrice) -> dict[str, Any]:
+    """An article's price as part of a cost: {id, title, store, retailer, price, state, seen}
+    of the product the price is of."""
+    return {
+        "id": found.product["id"],
+        "title": product_title(found.product),
+        "store": found.entry.store,
+        "retailer": found.entry.store_id or found.product["retailer"],
+        "price": round(found.entry.price, 2),
+        "state": found.state,
+        "seen": found.seen,
+    }
 
 
 def _fits_key(product: dict[str, Any], key: str) -> bool:
@@ -1858,7 +2498,10 @@ def _fits_key(product: dict[str, Any], key: str) -> bool:
 @lru_cache(maxsize=8192)
 def _fits(name: str, description: str, title: str, key: str) -> bool:
     """names_key_product() of a product's name (with its description) or title (cached:
-    the shopping list asks it for every product of an ingredient at every store)."""
+    the shopping list asks it for every product of an ingredient at every store) – and the
+    same sort of food (1.11): a "Bistro Baguette Salami" is bought as no "Baguette"."""
+    if not same_food(key, title, description):
+        return False
     return names_key_product(name, key, description) or names_key_product(title, key)
 
 
@@ -1891,11 +2534,12 @@ def best_for(
         ]
     scored: list[tuple[tuple[Any, ...], float | None, dict[str, Any]]] = []
     for product in candidates:
-        entry_key = ("entry", product["id"], branch_id, offers)
+        usable = offers and (not product.get("offer") or offer_here(manager, product, branch_id))
+        entry_key = ("entry", product["id"], usable)
         if entry_key in memo:
             entry = memo[entry_key]
         else:
-            entry = memo[entry_key] = product_entry(product, day, branch_id, offers)
+            entry = memo[entry_key] = product_entry(product, day, None, usable)
         if entry is None:
             continue
         aisle = category or product.get("category")
@@ -1957,7 +2601,9 @@ def choose_for_item(
 ) -> tuple[dict[str, Any] | None, str | None]:
     """(product, reason) for a shopping item at a chain: the recipe's product (manual) →
     the ⭐ favourite → a pick (picked ≥ 2× or within PICK_RECENT_DAYS days; picked |
-    bought) → the cheapest fitting product (offer | cheapest); (None, None) without one."""
+    bought) → the cheapest fitting product (offer | cheapest); (None, None) without one. A
+    pick counts only as the same sort of food (1.11): up to 1.10 a "Bistro Baguette Salami"
+    was picked for "Baguette"."""
     store = _store_of(manager)
     if store is None or not retailer:
         return None, None
@@ -1974,7 +2620,7 @@ def choose_for_item(
         product = store.get(pid)
         if product is None or product["retailer"] != retailer:
             continue
-        if int(count) >= 2 or str(last) >= recent:
+        if (int(count) >= 2 or str(last) >= recent) and same_food(key, product_title(product)):
             return product, kind
     amounts = item.get("amounts") if isinstance(item.get("amounts"), dict) else {}
     best = best_for(
@@ -1996,6 +2642,15 @@ def choose_for_item(
 # ----------------------------------------------------------------------
 # Own products
 # ----------------------------------------------------------------------
+
+
+def _pack_words(existing: dict[str, Any] | None, pack: str) -> str | None:
+    """The typed multipack ("4 x 175 g") as the description, so servings_for() counts its
+    cups – never over the text of a leaflet."""
+    old = str((existing or {}).get("description") or "")
+    if not MULTI_RE.search(pack) or (old and not MULTI_RE.fullmatch(old)):
+        return None
+    return pack
 
 
 def save_manual(manager: EssensplanerManager, data: dict[str, Any]) -> dict[str, Any]:
@@ -2061,6 +2716,7 @@ def save_manual(manager: EssensplanerManager, data: dict[str, Any]) -> dict[str,
         manual=True,
         own_name=True,
         pid=existing["id"] if existing else None,
+        description=_pack_words(existing, str(data.get("pack") or "")),
     )
     if product is None:
         raise _error("name_required")
@@ -2115,20 +2771,47 @@ def set_keys(
     return final != before
 
 
+_UNSET: Any = object()  # classify_product(): "eat" was not given
+
+
+def _set_eat(product: dict[str, Any], eat: dict[str, Any] | None) -> None:
+    """ "Als Essen" (1.11.0): what the user says a product is as food – {kind: a recipe kind |
+    "none" (an ingredient), servings?: portions of one pack}; None: by the rules again."""
+    kind = eat.get("kind") if isinstance(eat, dict) else None
+    if kind not in (*KINDS, EAT_NONE):
+        product.pop("eat", None)
+        return
+    chosen: dict[str, Any] = {"kind": kind}
+    servings = (eat or {}).get("servings")
+    if kind != EAT_NONE and isinstance(servings, int | float) and servings >= 1:
+        chosen["servings"] = min(int(servings), MAX_SERVINGS)
+    product["eat"] = chosen
+
+
 def classify_product(
     manager: EssensplanerManager,
     pid: Any,
     category: str | None = None,
     kind: str | None = None,
     keys: list[str] | None = None,
+    eat: Any = _UNSET,
 ) -> dict[str, Any]:
     """The user sorts a product (product detail "🗂️ Einordnung"): its aisle (CATEGORY_ORDER),
     kind (SORT_KINDS) and ingredients (names or keys, [] = none). Checked by "user" from
     then on – the AI and the rules never change it again. A ⭐ of an ingredient taken away
-    goes too. Returns the product."""
+    goes too. eat (1.11.0): "Als Essen", see _set_eat() – alone it leaves the rest as it is.
+    Returns the product."""
     store = _store_of(manager)
     product = require_product(manager, pid)
     assert store is not None
+    if eat is not _UNSET:
+        before = product.get("eat")
+        _set_eat(product, eat)
+        manager.article_eat_changed(product, before)
+        if category is None and kind is None and keys is None:
+            store._touch()
+            store.save_later()
+            return product
     store._unindex(product)
     if kind in SORT_KINDS:
         product["kind"] = kind
@@ -2160,51 +2843,178 @@ def classify_product(
     return product
 
 
+def recipe_kind_of(product: dict[str, Any]) -> str:
+    """What a recipe made from a product is: ready.ready_of(), for an ingredient ("Butter")
+    by the rules of kinds.py."""
+    if (ready := ready_of(product)) is not None:
+        return ready.kind
+    if product.get("kind") == KIND_DRINKS:
+        return KIND_DRINK
+    return _kind_by_title(product_title(product), product.get("category") == "Backen & Süßes")
+
+
+# vegetables, dumplings and the like go with something
+_SIDE_RE = re.compile(
+    r"(?:gemuese|erbsen|bohnen|brokkoli|blumenkohl|rosenkohl|rotkohl|sauerkraut|spargel|kloesse|"
+    r"klossteig|knoedel|kartoffeln|kartoffelpueree)$"
+)
+
+
+@lru_cache(maxsize=2048)
+def _kind_by_title(title: str, sweet: bool) -> str:
+    """The kind of what ready.py has no rule for: by the rules of kinds.py, else by its
+    course and its aisle (sweet)."""
+    if (kind := classify_kind({"name": title})) != KIND_MEAL:
+        return kind
+    if _SIDE_RE.search(fold(split_pack(title)[0])):
+        return KIND_SIDE
+    from .occasions import guess_course
+
+    return _COURSE_KINDS.get(guess_course(title), KIND_SNACK if sweet else KIND_MEAL)
+
+
 def recipe_tags(product: dict[str, Any]) -> list[str]:
-    """The tags of a recipe made from a product: "Fertiggericht" and its course –
-    "Getränk" for a drink, "Dessert" / "Snack" by its name or aisle, else "Hauptgericht" (so
-    it fills a meal slot like the bundled ready meals, see manager._fits_meal())."""
-    from .occasions import COURSE_DESSERT, COURSE_DRINK, COURSE_SNACK, guess_course
+    """The tags of a recipe made from a product, by what it is: "Fertiggericht" and
+    "Hauptgericht" for a meal (it fills a meal slot like the bundled ready meals, see
+    manager._fits_meal()), "Dessert", "Snack", "Getränk", "Beilage" …"""
+    return list(RECIPE_KIND_TAGS[recipe_kind_of(product)])
 
+
+def are_auto_tags(tags: Iterable[str]) -> bool:
+    """Are these the tags a recipe made from a product gets by itself (nobody chose any)?"""
+    found = frozenset(fold(str(tag)) for tag in tags)
+    return found in _OLD_AUTO_TAGS or any(
+        found == {fold(tag) for tag in known} for known in RECIPE_KIND_TAGS.values()
+    )
+
+
+def ready_hint(product: dict[str, Any]) -> dict[str, Any] | None:
+    """What an article the rules of ready.py do not know could be as food (1.11): {kind,
+    servings of one pack}, preset when somebody saves it as a recipe – "Kartoffelknödel
+    750 g" are a side for four. None for ready food (see manager.ready_view()) and for what
+    is no food."""
+    if ready_of(product) is not None or is_nonfood_category(str(product.get("category") or "")):
+        return None
+    if product.get("kind") in (KIND_NONFOOD, KIND_DRUG, KIND_HOUSEHOLD):
+        return None
+    kind = recipe_kind_of(product)
+    amount, unit = to_pricing_base(*(known_pack(product) or (0, "")))
+    portion = _USUAL_PORTIONS.get(kind)
+    count = int(amount / portion + 0.5) if portion and unit in ("g", "ml") else 1
+    return {"kind": kind, "servings": max(1, min(MAX_SERVINGS, count))}
+
+
+def food_of_item(manager: EssensplanerManager, item: dict[str, Any]) -> dict[str, Any]:
+    """What a stock item is as an article: its product, else its name, aisle and pack like a
+    product without an id ("stock": the item)."""
+    store = _store_of(manager)
+    product = store.get(item.get("product_id")) if store is not None else None
+    if product is not None:
+        return product
+    unit = item.get("unit") or "Stück"
+    category = item.get("category") or guess_category(item["name"])
+    pack = item.get("pack") or (item.get("amount") if unit in ("g", "ml") else None)
+    return {
+        "name": item["name"],
+        "category": category,
+        "kind": KIND_DRINKS if category == "Getränke" else KIND_FOOD,
+        "pack_amount": pack if unit in ("g", "ml", "Stück") else None,
+        "pack_unit": unit,
+        "stock": item,
+    }
+
+
+def recipe_data(product: dict[str, Any]) -> dict[str, Any]:
+    """The recipe a product makes (for manager._build_recipe()): one pack of it as the one
+    ingredient, with its id – so it always costs what this product costs –, the step "Nach
+    Packungsanleitung zubereiten." and its image; kind, tags and the portions of one pack by
+    ready.ready_of(). What the user said it is ("eat") counts as chosen by the user. A stock
+    item without a product (food_of_item()): its name and its pack."""
     title = product_title(product)
-    course = guess_course(title)
-    if product.get("kind") == KIND_DRINKS or course == COURSE_DRINK:
-        return [RECIPE_DRINK_TAG]
-    if course == COURSE_DESSERT:
-        return [RECIPE_TAG, RECIPE_DESSERT_TAG]
-    if course == COURSE_SNACK or product.get("category") == "Backen & Süßes":
-        return [RECIPE_TAG, RECIPE_SNACK_TAG]
-    return [RECIPE_TAG, RECIPE_MAIN_TAG]
-
-
-def product_to_recipe(
-    manager: EssensplanerManager, pid: Any, tags: list[str] | str | None = None
-) -> dict[str, Any]:
-    """A recipe from a ready meal ("Als Rezept speichern"): one ingredient with the
-    product's id, the step "Nach Packungsanleitung zubereiten." and the product's image.
-    Returns the recipe."""
-    product = require_product(manager, pid)
+    ready = ready_of(product)
+    hint = ready_hint(product) or {}
     pack = product_pack(product)
-    ingredient: dict[str, Any] = {
+    line: dict[str, Any] = {
         "name": product["name"],
         "amount": 1,
         "unit": "Pck.",
         "note": pack_text(*pack) if pack else "",
-        "product_id": product["id"],
+        "category": product.get("category") or "",
     }
     if pack is not None and pack[1] == "Stück":
-        ingredient.update({"amount": pack[0], "unit": "", "note": ""})
+        line.update({"amount": pack[0], "unit": "", "note": ""})
+    if product.get("id"):
+        line["product_id"] = product["id"]
+    elif pack is not None and pack[1] != "Stück":
+        line.update({"amount": pack[0], "unit": pack[1], "note": ""})
+    elif pack is None:
+        line["unit"] = (product.get("stock") or {}).get("unit") or ""
+    data = {
+        "name": title,
+        "servings": ready.servings if ready is not None else hint.get("servings", 1),
+        "ingredients": [line],
+        "steps": [RECIPE_STEP],
+        "tags": recipe_tags(product),
+        "image": product.get("image") or "",
+        "notes": f"{title} von {retailer_name(product['retailer'])}"
+        if product.get("retailer")
+        else "",
+    }
+    if ready is not None and (product.get("eat") or {}).get("kind") == ready.kind:
+        data.update({"kind": ready.kind, "kind_source": KIND_SOURCE_USER})
+    return data
+
+
+def product_to_recipe(
+    manager: EssensplanerManager, pid: Any, tags: list[str] | str | None = None, **changes: Any
+) -> dict[str, Any]:
+    """save_as_recipe() of a product; returns the recipe."""
+    return save_as_recipe(manager, pid, tags=tags, **changes)[0]
+
+
+def save_as_recipe(
+    manager: EssensplanerManager,
+    pid: Any = None,
+    item_id: str | None = None,
+    name: str | None = None,
+    servings: int | None = None,
+    kind: str | None = None,
+    tags: list[str] | str | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """ "Als Rezept speichern" / "Einplanen" of a product (pid) or a stock item (item_id):
+    (the recipe of the book, created). See recipe_data(); name, servings, kind and tags are
+    the user's. An article that has a recipe already keeps it (created False) – with these
+    changes; never a dish the user made of it ("Nudeln für die Kinder" of these spaghetti):
+    then it gets one of its own. One that waits for approval (review.py) is released.
+    Without a name of the user (the sheet sends the title of the article) a taken one gets
+    the store ("Lasagne (Lidl)"). Errors: product_not_found, inventory_item_not_found,
+    recipe_exists, invalid_kind."""
+    from .review import is_article_recipe  # the review imports this module
+
+    if item_id:
+        item = next((i for i in manager.inventory if i["id"] == item_id), None)
+        if item is None or item.get("dish"):  # cooked portions are planned as they are
+            raise _error("inventory_item_not_found", name=item["name"] if item else item_id)
+        product = food_of_item(manager, item)
+    else:
+        product = require_product(manager, pid)
     if isinstance(tags, str):
         tags = [t.strip() for t in tags.split(",") if t.strip()]
-    data = {
-        "name": product_title(product),
-        "ingredients": [ingredient],
-        "steps": [RECIPE_STEP],
-        "tags": list(tags) if tags else recipe_tags(product),
-        "image": product.get("image") or "",
-        "notes": f"{product_title(product)} von {retailer_name(product['retailer'])}",
-    }
-    return manager.add_recipe(data)
+    given = {"name": name, "servings": servings, "kind": kind, "tags": tags}
+    changes = {field: value for field, value in given.items() if value}
+    if (known := manager.article_recipe(product)) is not None and is_article_recipe(known):
+        return manager.change_article_recipe(known["id"], changes), False
+    if not changes and (known := manager.shown_recipe(product)) is not None:
+        return known, False
+    title = product_title(product)
+    if fold(str(changes.get("name") or title)) == fold(title):
+        changes.pop("name", None)
+        if manager.get_recipe_by_name(title) is not None:
+            where = retailer_name(product["retailer"]) if product.get("retailer") else "Vorrat"
+            changes["name"] = f"{title} ({where})"
+    if (waiting := manager.waiting_article(product)) is not None:
+        return manager.release_recipe(waiting["id"], changes), True
+    return manager.add_recipe(manager.with_changes(recipe_data(product), changes)), True
 
 
 # ----------------------------------------------------------------------
@@ -2329,6 +3139,10 @@ def _card(
         "checked_at": (product.get("checked") or {}).get("at"),
         "unsorted": is_unsorted(product),
         "ai_fix": product.get("ai_fix"),
+        # 1.11.0: eaten as it is {kind, servings, recipe_id} (None: an ingredient) and what
+        # the user chose for it ("Als Essen": {kind, servings?} | None)
+        "ready": manager.ready_view(product),
+        "eat": product.get("eat"),
     }
 
 
@@ -2537,9 +3351,10 @@ def _key_name(manager: EssensplanerManager, key: str) -> str:
 
 
 def product_detail(manager: EssensplanerManager, pid: Any) -> dict[str, Any]:
-    """One product (websocket product_detail): {product: card, history: [{date, price,
-    kind: regular | offer}], twins: [card] (the same branded product at other chains),
-    keys: [{key, name}], favorite_for: [key], picks: [{key, count, last, kind}]}."""
+    """One product (websocket product_detail): {product: card, ready (of the card), ready_hint
+    (1.11: what it could be, ready_hint()), history: [{date, price, kind: regular | offer}],
+    twins: [card] (the same branded product at other chains), keys: [{key, name}],
+    favorite_for: [key], picks: [{key, count, last, kind}]}."""
     store = _store_of(manager)
     product = require_product(manager, pid)
     assert store is not None
@@ -2554,6 +3369,8 @@ def product_detail(manager: EssensplanerManager, pid: Any) -> dict[str, Any]:
     ]
     return {
         "product": card,
+        "ready": card["ready"],
+        "ready_hint": ready_hint(product) if card["ready"] is None else None,
         "history": [
             {"date": h[0], "price": h[1], "kind": "offer" if h[2] == "o" else "regular"}
             for h in product.get("history") or []
@@ -2623,7 +3440,10 @@ def product_alternatives(
     bought = store.bought_ids()
     by_retailer, _ = _branch_index(manager)
     found: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
-    for product in store.by_key(key, retailers):
+    pool = list(store.by_key(key, retailers))
+    if (linked := store.get(current)) is not None and linked not in pool:
+        pool.append(linked)  # its name is no ingredient: not found by the key
+    for product in pool:
         if not _fits_key(product, key) and product["id"] != current:
             continue
         entry = product_entry(product, day)

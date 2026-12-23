@@ -89,6 +89,10 @@ add_recipe:
             - drink
             - side
             - component
+    review:
+      default: false
+      selector:
+        boolean:
 
 update_recipe:
   fields:
@@ -129,6 +133,9 @@ import_recipe:
           type: url
     tags: *tags
     favorite: *favorite
+    review:
+      selector:
+        boolean:
 
 get_recipes:
   fields:

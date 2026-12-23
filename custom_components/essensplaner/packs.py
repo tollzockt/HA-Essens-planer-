@@ -354,11 +354,18 @@ def pack_of(
     category: str | None,
     day: date,
     memo: dict[Any, Any],
+    product_id: Any = None,
 ) -> tuple[float, str] | None:
-    """The pack an ingredient is bought in, (amount, unit) in g / ml / Stück: the product of
-    its shopping item, the main store's product (product database), a real price of it,
-    else the estimate's pack (1.9.0: the one the shopping list is priced with), else the
-    usual pack of a fresh thing."""
+    """The pack an ingredient is bought in, (amount, unit) in g / ml / Stück: its article's
+    (product_id, 1.11), the product of its shopping item, the main store's product (product
+    database), a real price of it, else the estimate's pack (1.9.0: the one the shopping
+    list is priced with), else the usual pack of a fresh thing."""
+    article = manager.linked_article(product_id)
+    if article is not None:
+        from .products import product_pack
+
+        if (own := product_pack(article)) and (pack := _base_pack(*own)) is not None:
+            return pack
     if ("pack", key) in memo:
         return memo[("pack", key)]
     found: tuple[float, str] | None = None
@@ -443,9 +450,11 @@ class Use:
     days: int
     freeze: bool
     art: str = ""
-    # the first ingredient's own key and aisle (to find it in the stock, 1.9.0)
+    # the first ingredient's own key and aisle (to find it in the stock, 1.9.0) and the
+    # article it is bought as (inventory.article_ids(), 1.11)
     raw: str = ""
     category: str | None = None
+    article: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -500,6 +509,8 @@ def ingredient_uses(
     memo: dict[Any, Any],
 ) -> list[Use]:
     """The fresh ingredients (already scaled) with a known pack, one Use per ingredient."""
+    from . import inventory
+
     merged: dict[str, Use] = {}
     pantry = manager.pantry
     for ingredient in ingredients:
@@ -512,7 +523,8 @@ def ingredient_uses(
         if found.kind != FRESH:
             continue
         key = ingredient_key(name)
-        pack = pack_of(manager, name, key, category, day, memo)
+        product_id = ingredient.get("product_id")
+        pack = pack_of(manager, name, key, category, day, memo, product_id)
         if pack is None:
             continue
         value, base = to_pricing_base(
@@ -521,22 +533,25 @@ def ingredient_uses(
         need = convert(value, base, pack[1], key, False, category) if value else None
         if not need or need <= 0:
             continue
-        # one pool per kind of thing: "Schlagsahne" and "Sahne" share a cup
-        pool = fold(found.label) if found.label else key
+        # one pool per kind of thing: "Schlagsahne" and "Sahne" share a cup – a cherry
+        # yoghurt is no "Joghurt" (1.11)
+        shared = bool(found.label) and inventory.food_fits(ingredient_key(found.label), name)
+        pool = fold(found.label) if shared else key
         if pool in merged:
             merged[pool].need += need
         else:
             merged[pool] = Use(
                 pool,
-                found.label or name,
+                found.label if shared else name,
                 need,
                 pack[0],
                 pack[1],
                 found.days,
                 found.freeze,
-                found.art if found.label else "",
+                found.art if shared else "",
                 key,
                 category,
+                inventory.article_ids(manager, product_id),
             )
     return list(merged.values())
 
@@ -625,7 +640,9 @@ def plan_packs(
                         (
                             p
                             for p in pools
-                            if p.amount > 0 and inventory.same_thing(p.item["key"], use.raw)
+                            if p.amount > 0
+                            and inventory.same_thing(p.item["key"], use.raw)
+                            and inventory.food_fits(use.raw, p.item["name"])
                         ),
                         None,
                     )
@@ -637,7 +654,12 @@ def plan_packs(
                     continue  # it came out of the stock and is used up
                 if pools and not done:
                     missing, used = inventory._take(
-                        pools, use.raw, use.category, {use.unit: remaining}, day
+                        pools,
+                        use.raw,
+                        use.category,
+                        {use.unit: remaining},
+                        day,
+                        article=use.article,
                     )
                     if used:
                         opened = in_stock.get(use.key)
@@ -844,6 +866,7 @@ def _rest_recipes(
     manager: EssensplanerManager, rest: Rest, planned: set[str]
 ) -> list[dict[str, Any]]:
     """Up to HINT_RECIPES meals that use the rest and are not planned around."""
+    from .inventory import can_use
     from .kinds import KIND_MEAL, recipe_kind
     from .profile import is_ready_meal
 
@@ -857,6 +880,7 @@ def _rest_recipes(
             or recipe["id"] in planned
             or recipe_kind(recipe) != KIND_MEAL
             or is_ready_meal(recipe)
+            or not can_use(recipe, rest.label)
         ):
             continue
         result.append({"id": recipe["id"], "name": recipe["name"]})

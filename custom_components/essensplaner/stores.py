@@ -104,6 +104,7 @@ from .retailers import (
 
 if TYPE_CHECKING:
     from .manager import EssensplanerManager
+    from .products import ArticlePrice
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -252,6 +253,7 @@ REASON_PREFERRED = "preferred"
 REASON_FAVORITE = "favorite"
 # drugstore / household item at the drugstore branch (1.4)
 REASON_DRUGSTORE = "drugstore"
+REASON_PRODUCT = "product"  # 1.11: only this store sells the item's article
 MAX_ALTERNATIVES = 4
 NO_STORE_LABEL = "Ohne Laden"
 # store texts that reset a manual store choice
@@ -342,6 +344,13 @@ def _last_seen(item: dict[str, Any]) -> date | None:
         return date.fromisoformat(max(stamps)[:10])
     except ValueError:
         return None
+
+
+def _same_food(name: str, other: str) -> bool:
+    """ready.same_food() (1.11)."""
+    from .ready import same_food  # imports the catalog, which needs this module
+
+    return same_food(name, other)
 
 
 def _alias_keys(entry: PriceEntry | None) -> list[str]:
@@ -1629,7 +1638,9 @@ class StoresMixin:
         Decided with the bundled estimates: "Oro di Parma Gehackte Tomaten" is the product
         "Gehackte Tomaten", not "Tomaten" ("tomate"); "Kokosmilch" is not "Milch". Used
         wherever an offer or a stored price is matched to an ingredient key, so canned
-        tomatoes never price (or move) fresh ones. Unknown products: False.
+        tomatoes never price (or move) fresh ones. Unknown products: False. 1.11: a ready
+        dish is another product than an ingredient, too (ready.same_food()): "Bistro
+        Baguette Salami" is no "Baguette".
         """
         if not name or not key:
             return False
@@ -1639,7 +1650,9 @@ class StoresMixin:
         defaults = self.defaults_index()
         product = defaults.lookup(name)
         result = False
-        if product is not None and product is not (defaults.get(key) or defaults.lookup(key)):
+        if not _same_food(key, name):
+            result = True
+        elif product is not None and product is not (defaults.get(key) or defaults.lookup(key)):
             result = any(k != key and k.endswith(key) for k in _alias_keys(product))
         if len(cache) > 5000:
             cache.clear()
@@ -2505,12 +2518,18 @@ class StoresMixin:
                 return entry
         elif chosen.get("product_id"):
             # a product picked from the product database (1.5): its current price there
-            from .products import _store_of, product_entry
+            from .products import _store_of, offer_here, own_price, product_entry
 
             store = _store_of(self)
             product = store.get(chosen["product_id"]) if store is not None else None
             if product is not None and product["retailer"] == (chosen.get("retailer") or retailer):
-                entry = product_entry(product, self.today(), branch_id)
+                here = offer_here(self, product, branch_id)
+                entry = product_entry(product, self.today(), None, here)
+                own = own_price(self, product, self._item_name(item))  # typed: it wins (1.11)
+                if own is not None and (
+                    entry is None or entry.offer is None or own.price < entry.price
+                ):
+                    return own
                 if entry is not None:
                     return entry
         return make_entry(
@@ -2553,7 +2572,10 @@ class StoresMixin:
         store's price, not the Richtwert).
         An item that is a product of the product database (1.5: product_id, or a price
         picked with a product) costs that product's price at its chain (or its twin's) –
-        offers of other products there do not count.
+        offers of other products there do not count. 1.11: an item with a product_id is this
+        article everywhere: None at a chain that does not sell it (see assign_stores()),
+        without a retailer what the article costs at the main store or wherever it is sold;
+        sure False: only an old price or the one of an announced offer.
         """
         day = day or self.today()
         offers = True
@@ -2597,6 +2619,19 @@ class StoresMixin:
         chosen = item.get("chosen") if isinstance(item.get("chosen"), dict) else {}
         regular_entry = self._chosen_entry(item, retailer, branch_id)
         own_product = regular_entry is not None and bool(chosen.get("product_id"))
+        if regular_entry is None and self._item_article(item) is not None:
+            article = self._article_price(item, retailer, branch_id, day, offers, lead_days)
+            if article is None:
+                return None
+            usual = consider(article.regular)
+            option = consider(article.entry)
+            if option is None:
+                return None
+            if not article.sure:
+                option["specific"] = False  # an old price is no reason to go there
+            if usual is None or article.entry is article.regular:
+                usual = option
+            return {**option, "regular": usual, "sure": article.sure}
         if regular_entry is None and (item.get("product_id") or chosen.get("product_id")):
             regular_entry = self._own_product_entry(item, retailer, branch_id, day, offers)
             own_product = regular_entry is not None
@@ -2628,6 +2663,80 @@ class StoresMixin:
             return None
         return {**best, "regular": regular}
 
+    def _item_article(self: EssensplanerManager, item: dict[str, Any]) -> dict[str, Any] | None:
+        """The article an item is bought as (its product_id, 1.11). None without one – and for
+        one picked for an offer that is over while nobody knows a price of today: then the
+        list chooses again (1.5)."""
+        article = self.linked_article(item.get("product_id"))
+        chosen = item.get("chosen") if isinstance(item.get("chosen"), dict) else {}
+        if article is None or not chosen.get("offer_id"):
+            return article
+        if self._chosen_entry(item, chosen.get("retailer")) is not None:
+            return article
+        found = self._article_price(item, None, None, self.today())
+        return article if found is not None and found.sure else None
+
+    def _article_price(
+        self: EssensplanerManager,
+        item: dict[str, Any],
+        retailer: str | None,
+        branch_id: str | None,
+        day: date,
+        offers: bool = True,
+        lead_days: int = 0,
+    ) -> ArticlePrice | None:
+        """What the article of an item (its product_id) costs at a chain (1.11,
+        products.linked_price()); None when it does not sell it. Without a chain: at the main
+        store, else wherever it is sold."""
+        from .products import linked_price
+
+        pid, main, name = item["product_id"], self.main_retailer, self._item_name(item)
+        if retailer is None and main is not None:
+            found = linked_price(
+                self, pid, day, lead_days=lead_days, retailer=main, offers=offers, name=name
+            )
+            if found is not None and found.sure:
+                return found
+        return linked_price(
+            self,
+            pid,
+            day,
+            lead_days=lead_days,
+            retailer=retailer,
+            branch_id=branch_id,
+            offers=offers,
+            name=name,
+        )
+
+    def _article_elsewhere(
+        self: EssensplanerManager, item: dict[str, Any], day: date
+    ) -> dict[str, Any] | None:
+        """The price of an item's article at a store that does not sell it (1.11: the
+        user's choice, or no saved store sells it): its regular or last known price – never
+        the price of something else there, and no offer of another store."""
+        from .products import linked_price
+
+        name = self._item_name(item)
+        found = linked_price(self, item["product_id"], day, offers=False, name=name)
+        if found is None:
+            return None
+        category = item.get("category") or guess_category(name)
+        key = item.get("key") or ingredient_key(name)
+        as_packs = item.get("source") != "plan"
+        cost = item_cost(self._item_amounts(item), key, found.entry, category, as_packs)
+        if (cost := counted(item, cost)) is None:
+            return None
+        return {
+            "price": cost[0],
+            "packs": cost[1],
+            "entry": found.entry,
+            "offer": None,
+            "real": True,
+            "specific": False,
+            "regular": None,
+            "sure": False,
+        }
+
     def _own_product_entry(
         self: EssensplanerManager,
         item: dict[str, Any],
@@ -2639,7 +2748,7 @@ class StoresMixin:
         """The price of the item's own product (product_id of the recipe / "Produkt
         wechseln" / shopping_add, or of its picked price) at a chain: the product there or
         its twin (a branded product); None when the chain does not sell it."""
-        from .products import _at_retailer, _store_of, product_entry
+        from .products import _at_retailer, _store_of, offer_here, product_entry
 
         store = _store_of(self)
         chain = retailer or self.main_retailer
@@ -2648,7 +2757,9 @@ class StoresMixin:
         chosen = item.get("chosen") if isinstance(item.get("chosen"), dict) else {}
         for pid in (item.get("product_id"), chosen.get("product_id")):
             if pid and (product := _at_retailer(store, pid, chain)) is not None:
-                return product_entry(product, day, branch_id, offers)
+                return product_entry(
+                    product, day, None, offers and offer_here(self, product, branch_id)
+                )
         return None
 
     def assign_stores(
@@ -2682,8 +2793,13 @@ class StoresMixin:
         is sold there, else the favourite's own chain, else a chain with its twin; ignored
         when none of them is a saved branch.
 
+        1.11: an item with an article of its own (product_id) is never priced by another
+        food. Where the main branch does not sell it, it goes to the cheapest store that
+        does (reason product, or offer); without such a store it stays at its store with the
+        last known price of the article.
+
         Sets branch_id, retailer, store_label, store_reason (main|offer|cheaper|manual|
-        preferred|favorite|drugstore), saving, price/packs/offer at that store and up to 4
+        preferred|favorite|drugstore|product), saving, price/packs/offer there and up to 4
         alternatives, then the product of the item (attach_products()).
         Without an active split the assignment fields are removed (1.2 behaviour).
         Descriptions are not touched (see update_shopping_description()).
@@ -2760,6 +2876,9 @@ class StoresMixin:
                 if override is None and preferred is None
                 else None
             )
+            article = self._item_article(item) is not None
+            if article and favorite is not None and costs.get(favorite["id"]) is None:
+                favorite = None  # the ⭐ is another product than the item's own
             if override is not None and override.get("retailer"):
                 target, reason = override, REASON_MANUAL
                 if override["id"] not in costs:
@@ -2777,7 +2896,16 @@ class StoresMixin:
             elif settings["mode"] == SPLIT_MAIN_EXCEPTIONS:
                 others = [b for b in [*candidates, *extras] if b["id"] != base["id"]]
                 best: tuple[dict[str, Any], dict[str, Any]] | None = None
-                if base_cost is None:
+                if base_cost is None and article:
+                    # only other stores sell the article: the cheapest (one with a price of
+                    # today first)
+                    sold = [(b, c) for b in others if (c := costs.get(b["id"])) is not None]
+                    if sold:
+                        target, cost = min(
+                            sold, key=lambda s: (not s[1].get("sure", True), s[1]["price"])
+                        )
+                        reason = REASON_OFFER if cost["offer"] else REASON_PRODUCT
+                elif base_cost is None:
                     # no price at the main store (e.g. Kaffee): an offer of the product
                     # itself elsewhere wins ("Eiskaffee" is no Kaffee), lowest price per
                     # kg / l / piece first (the packs differ)
@@ -2812,19 +2940,29 @@ class StoresMixin:
                 if best is not None:
                     target = best[0]
                     reason = REASON_OFFER if best[1]["offer"] else REASON_CHEAPER
+            if article and costs.get(target["id"]) is None:
+                costs[target["id"]] = self._article_elsewhere(item, day)
             used[id(item)] = self._set_store(item, target, reason, costs, base_cost, day)
+            if article and base_cost is None:
+                continue  # sold nowhere else: worth the trip anyway
             if reason in (REASON_OFFER, REASON_CHEAPER):
                 moved.setdefault(target["id"], []).append((item, base_cost, base, base_reason))
         if settings["trip_min"] > 0:
             batch = {id(i) for i in items}
             # a store the user goes to anyway (own store choice, "immer hier", a ⭐ product,
-            # the drugstore for its items) is no extra trip
+            # the drugstore for its items, the only store with an article) is no extra trip
             visited = {
                 i.get("branch_id")
                 for i in [*items, *self.shopping]
                 if i.get("status") != "completed"
                 and i.get("store_reason")
-                in (REASON_MANUAL, REASON_PREFERRED, REASON_FAVORITE, REASON_DRUGSTORE)
+                in (
+                    REASON_MANUAL,
+                    REASON_PREFERRED,
+                    REASON_FAVORITE,
+                    REASON_DRUGSTORE,
+                    REASON_PRODUCT,
+                )
             }
             for branch_id, entries in moved.items():
                 if branch_id in visited:
@@ -3057,6 +3195,7 @@ class StoresMixin:
             _at_retailer,
             _store_of,
             choose_for_item,
+            offer_here,
             product_entry,
         )
 
@@ -3090,6 +3229,16 @@ class StoresMixin:
             "source": item.get("source"),
             "product_id": item.get("product_id") or chosen.get("product_id"),
         }
+        if (article := self._item_article(item)) is not None:
+            # 1.11: the item is this article at every store, with the price of price_at()
+            # (its own, its twin's or an offer of its brand line) – never another product
+            own = _at_retailer(store, article["id"], retailer) or article
+            chain, lead_days = retailer if branch_id else None, 0 if self.shopping_days else 3
+            sold = self._article_price(item, chain, branch_id, buy, offers, lead_days)
+            if sold is None:
+                return own, REASON_MANUAL, None  # keeps the price of _article_elsewhere()
+            new = counted(item, item_cost(amounts, key, sold.entry, category, as_packs))
+            return own, REASON_MANUAL, (new, sold.entry) if new else None
         if moved:
             # moved there for a price (offer / cheaper): the item's own product, else the
             # product behind that price – a ⭐ or pick there would not have moved it
@@ -3098,14 +3247,15 @@ class StoresMixin:
                 if cost is _UNSET:
                     cost = self.price_at(item, retailer, branch_id, day)
                 return self._product_behind(item, retailer, branch_id, cost, day)
-            entry = product_entry(own, buy, branch_id, offers)
+            entry = product_entry(own, buy, None, offers and offer_here(self, own, branch_id))
             new = (
                 counted(item, item_cost(amounts, key, entry, category, as_packs)) if entry else None
             )
             return own, REASON_MANUAL, (new, entry) if new and entry else None
         product, reason = choose_for_item(self, view, retailer, branch_id, buy, offers)
         if product is not None and reason not in (REASON_OFFER, REASON_CHEAPEST):
-            entry = product_entry(product, buy, branch_id, offers)
+            here = offers and offer_here(self, product, branch_id)
+            entry = product_entry(product, buy, None, here)
             new = (
                 counted(item, item_cost(amounts, key, entry, category, as_packs)) if entry else None
             )
@@ -3131,7 +3281,14 @@ class StoresMixin:
         (products.best_for(), or the given one) when it is cheaper than the price (only with
         cheaper), the price is no real price (an estimate) or it costs the same (then
         without a new cost)."""
-        from .products import REASON_CHEAPEST, REASON_OFFER, _store_of, best_for, product_entry
+        from .products import (
+            REASON_CHEAPEST,
+            REASON_OFFER,
+            _store_of,
+            best_for,
+            offer_here,
+            product_entry,
+        )
 
         store = _store_of(self)
         key = item.get("key")
@@ -3155,7 +3312,8 @@ class StoresMixin:
             product, reason = cheapest
         if product is None:
             return None, None, None
-        entry = product_entry(product, buy, branch_id, offers)
+        here = offers and offer_here(self, product, branch_id)
+        entry = product_entry(product, buy, None, here)
         new = counted(item, item_cost(amounts, key, entry, category, as_packs)) if entry else None
         if new is None or entry is None:
             if cost is None and entry is not None:
@@ -3224,8 +3382,7 @@ class StoresMixin:
         for item in items:
             if item.get("status") == "completed":
                 continue
-            for field in PRODUCT_FIELDS:
-                item.pop(field, None)
+            before = {field: item.pop(field) for field in PRODUCT_FIELDS if field in item}
             if store is None:
                 continue
             chosen = item.get("chosen") if isinstance(item.get("chosen"), dict) else {}
@@ -3235,7 +3392,10 @@ class StoresMixin:
             )
             cost = costs[id(item)] if costs is not None and id(item) in costs else _UNSET
             moved = bool(branch_id) and item.get("store_reason") in (REASON_OFFER, REASON_CHEAPER)
+            item.update(before)
             product, reason, new = self._product_choice(item, retailer, branch_id, cost, day, moved)
+            for field in before:
+                item.pop(field, None)
             if product is None:
                 continue
             if new is not None:
@@ -3256,12 +3416,13 @@ class StoresMixin:
         product, else the product's own on the day it is bought (1.9.0: shopping days)."""
         if new is not None:
             return new[1], day
-        if day is None or not self.shopping_days:
-            return None, day
-        from .products import product_entry
+        if day is None:
+            return None, None
+        from .products import offer_here, product_entry
 
-        buy, offers = self.item_buy_day(item, day)
-        return product_entry(product, buy, None, offers), None
+        buy, offers = self.item_buy_day(item, day) if self.shopping_days else (day, True)
+        here = offers and offer_here(self, product, item.get("branch_id"))
+        return product_entry(product, buy, None, here), None
 
     def _reprice_item(
         self: EssensplanerManager,
@@ -3753,29 +3914,28 @@ class StoresMixin:
                 same_product=drugstore_food,
                 prefer_specific=True,
             )
-            if cost is None or (drugstore_food and not cost["specific"]):
+            if drugstore_food and (cost is None or not cost["specific"]):
                 continue
-            entry: PriceEntry = cost["entry"]
-            price, packs, real, offer = (
-                cost["price"],
-                cost["packs"],
-                cost["specific"],
-                cost["offer"],
-            )
             # 1.5: the product behind the price there (product database); a real price of
-            # the chain's product replaces an estimate
+            # the chain's product replaces an estimate, or none (1.11: ready food has none)
             found, _reason, new = self._product_behind(
                 item,
                 retailer,
                 branch["id"] if branch else None,
-                {**cost, "real": cost["specific"]},
+                {**cost, "real": cost["specific"]} if cost else None,
                 today,
                 cheaper=False,
             )
+            entry: PriceEntry
             if new is not None:
                 (price, packs), entry = new
                 real = True
                 offer = _offer_short(entry.offer) if entry.offer else None
+            elif cost is not None:
+                price, packs, entry = cost["price"], cost["packs"], cost["entry"]
+                real, offer = cost["specific"], cost["offer"]
+            else:
+                continue
             per = unit_price(entry)
             result = {
                 "branch_id": branch["id"] if branch else None,

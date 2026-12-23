@@ -179,6 +179,16 @@
   ]
  },
  {
+  "name": "Kräuterbaguette",
+  "amount": 175,
+  "unit": "g",
+  "price": 0.89,
+  "aliases": [
+   "Kräuterbutterbaguette",
+   "Knoblauchbaguette"
+  ]
+ },
+ {
   "name": "Brötchen",
   "amount": 1,
   "unit": "Stück",
@@ -584,6 +594,25 @@
   ]
  },
  {
+  "name": "Fruchtjoghurt",
+  "amount": 500,
+  "unit": "g",
+  "price": 1.19,
+  "aliases": [
+   "Erdbeerjoghurt",
+   "Vanillejoghurt",
+   "Kirschjoghurt",
+   "Pfirsichjoghurt",
+   "Himbeerjoghurt"
+  ]
+ },
+ {
+  "name": "Trinkjoghurt",
+  "amount": 500,
+  "unit": "g",
+  "price": 0.99
+ },
+ {
   "name": "Griechischer Joghurt",
   "amount": 500,
   "unit": "g",
@@ -607,6 +636,15 @@
   "amount": 200,
   "unit": "g",
   "price": 0.99
+ },
+ {
+  "name": "Fruchtquark",
+  "amount": 500,
+  "unit": "g",
+  "price": 1.69,
+  "aliases": [
+   "Früchtequark"
+  ]
  },
  {
   "name": "Frischkäse",
@@ -1521,6 +1559,7 @@
    "Paprika edelsüß",
    "Paprika rosenscharf",
    "Paprikapulver edelsüß",
+   "Paprikagewürz",
    "geräuchertes Paprikapulver"
   ],
   "spice": true
@@ -2389,7 +2428,9 @@
    "Pizza Tonno",
    "Steinofenpizza",
    "TK-Pizza",
-   "Tiefkühl-Pizza"
+   "Tiefkühl-Pizza",
+   "Salamipizza",
+   "Thunfischpizza"
   ]
  },
  {
@@ -2490,6 +2531,15 @@
   "amount": 800,
   "unit": "ml",
   "price": 1.99
+ },
+ {
+  "name": "Tomatensuppe",
+  "amount": 400,
+  "unit": "ml",
+  "price": 1.29,
+  "aliases": [
+   "Tomatencremesuppe"
+  ]
  },
  {
   "name": "Chili sin Carne",
@@ -2998,6 +3048,7 @@
    "Teebeutel",
    "Schwarztee",
    "Früchtetee",
+   "Kamillentee",
    "Pfefferminztee",
    "Kräutertee",
    "Grüner Tee"

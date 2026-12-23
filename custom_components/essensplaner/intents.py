@@ -661,8 +661,11 @@ class ImportRecipeIntent(_EssensplanerIntent):
         recipe, created = manager.upsert_imported_recipe(data)
         count = len(recipe["ingredients"])
         verb = "importiert" if created else "aktualisiert"
+        # 1.11.0: a new one may wait for approval first (review.py)
+        waits = " Schau es dir im Essensplaner unter „Neue Rezepte prüfen“ an und gib es frei."
         return (
-            f"Ich habe das Rezept {recipe['name']} mit {count} Zutaten {verb}.",
+            f"Ich habe das Rezept {recipe['name']} mit {count} Zutaten {verb}."
+            + (waits if recipe.get("review") else ""),
             {"recipe": manager.recipe_summary(recipe), "created": created},
         )
 

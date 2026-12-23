@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.11.0
+
+- **🆕 Neue Rezepte prüfen:** Nichts kommt mehr ungeprüft ins Rezeptbuch. Rezepte aus dem Internet
+  (auch per Sprache) und Vorschläge aus deinen Artikeln warten oben bei den Rezepten, bis du sie
+  freigibst, änderst oder ablehnst. Art und Portionen lassen sich gleich dort antippen; was du
+  ablehnst, kommt nicht wieder. Beides lässt sich dort abschalten; was du schon geändert hast, bleibt
+  dabei liegen. Selbst eingetippte Rezepte kommen wie bisher direkt ins Rezeptbuch.
+- **🍕 Artikel als Essen:** Tiefkühlpizza, Bistro-Baguette, Joghurt, Pudding oder Eis erkennt der
+  Essensplaner jetzt selbst als Mahlzeit, Snack oder Dessert – mit den Portionen einer Packung, ganz
+  ohne KI. Fertiges Essen lässt sich aus dem Artikel und aus dem Vorrat **direkt einplanen**
+  (🍽️ Einplanen). Stimmt etwas nicht: Artikel → 🗂️ Einordnung → „Als Essen“. Ein Tipp auf ein
+  Angebot öffnet jetzt seinen Artikel – so kommt die Pizza vom Prospekt direkt auf den Plan.
+- **💶 Der richtige Preis:** Ein Rezept aus einem Artikel kostet, was genau dieser Artikel kostet – sein
+  Angebot, sein normaler oder letzter bekannter Preis. Der Preis bleibt von selbst aktuell, durch
+  Angebote, Onlinepreise und Kassenzettel. Was du selbst als Preis oder Angebot einträgst, geht vor.
+  Beim Bearbeiten geht die Verbindung nicht mehr verloren.
+- **Kein Essen für 0 €:** Fehlt ein Preis, wird er grob geschätzt und so gekennzeichnet. Nichts extra
+  kostet ein Essen nur, wenn alles da ist – dann steht im Plan und im Rezept „🏠 im Vorrat“, sonst
+  zeigt das Rezept, was fehlt. „Budget und Kosten“ sagt dazu, wie viele Sachen noch keinen Preis haben.
+- **Einkaufsliste:** Zwei verschiedene Pizzen mit gleichem Namen sind jetzt zwei Artikel. „Produkt
+  wechseln“ bleibt, auch wenn die Liste neu erstellt wird. − / + an einem Artikel mit mehreren
+  Packungen rechnet den richtigen Preis.
+- **Falsche Angebote behoben:** „Baguette“ bekommt nicht mehr den Preis eines Bistro-Baguettes und
+  umgekehrt. Tee mit Zitrone ist keine Zitrone, Schokolade mit Ingwer kein Ingwer, und Knallerbsen
+  sind keine Erbsen. Manche Rezepte kosten dadurch mehr oder weniger als bisher.
+- **Falsche Mengen behoben:** „1 Pck. Lasagne“ kostet, was auf dem Kassenzettel stand, und nicht
+  13 Cent. Vier Löffel Öl aus einem Angebot „je Stück“ kosten nicht mehr so viel wie 48 Flaschen,
+  und ein Löffel Paprikagewürz keine 8 €.
+- **Kochmodus am Handy:** „Weiter“, „Fertig“ und „Zutaten“ rutschen bei langen Rezeptnamen nicht mehr
+  aus dem Bild. Ein neu gespeichertes Rezept öffnet sich jetzt zuverlässig.
+- **Automatisch korrigiert:** Schon gespeicherte Rezepte aus Artikeln bekommen einmalig ihren
+  Artikel und die passenden Portionen zurück. Was geändert wurde, steht bei „Neue Rezepte prüfen“.
+- **Für Automationen:** `import_recipe` legt neue Rezepte jetzt zur Prüfung ab. Mit `review: false`
+  kommen sie direkt ins Rezeptbuch; `add_recipe` kennt dafür `review: true`.
+
 ## 1.10.0
 
 - **🧭 Neue Menüführung:** fünf Bereiche – Plan, Rezepte, Einkauf, Angebote und Profil. Am Handy
