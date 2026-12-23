@@ -32,6 +32,7 @@ from custom_components.essensplaner.const import (
     AI_FEATURE_SEASON,
     CONF_BUDGET,
     CONF_COOK_DAYS,
+    CONF_EXCLUDED,
     CONF_MEAT,
     CONF_STRATEGY,
     DEFAULT_AI_FEATURES,
@@ -338,6 +339,55 @@ async def test_the_limit_of_flexitarians_wins(
     assert manager.meat_factor(MONDAY + timedelta(days=5), DINNER) == 1.0
 
 
+async def test_flexitarians_from_wednesday_on(
+    manager: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Seven days in two calendar weeks: two dishes with meat, not two in each of them – and
+    no more fish than without the wish."""
+    _options(monkeypatch, manager, diet="flexitarisch")
+    assert planner.meat_share(manager, [DINNER]) == pytest.approx(2 / 7)
+    assert planner.meat_share(manager, [LUNCH, DINNER]) == pytest.approx(2 / 14)
+    assert planner.meat_share(manager, ["fruehstueck"]) == 0.0
+    counts = [_meat(week) for week in _weeks(manager, 6)]
+    assert statistics.mean(counts) <= 2.5 and max(counts) <= 3, counts
+
+    def fish(choice: str) -> float:
+        request = planner.Request(TODAY, 7, (DINNER,), meat=choice)
+        problem = planner.build_problem(manager, request, random.Random(1))
+        return sum(d.points for d in problem.dishes if d.features.protein == "fisch")
+
+    assert fish(MEAT_OFTEN) == fish(MEAT_ANY)
+
+
+async def test_meat_that_is_never_cooked(manager: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ "Fleisch" under "Nie vorschlagen" (or somebody does not like it): the default does not
+    fill the week with chicken and sausages instead. One kind of meat is no such wish."""
+    _options(monkeypatch, manager, **{CONF_EXCLUDED: "Pilze, Hackfleisch"})
+    assert manager.meat_wish == MEAT_OFTEN
+    _options(monkeypatch, manager, **{CONF_EXCLUDED: "Pilze, Fleisch"})
+    assert manager.meat_wish == MEAT_ANY and planner.meat_text(manager, [DINNER]) == ""
+    assert proposals.default_options(manager)["meat"] is None
+    counts = [_meat(week) for week in _weeks(manager, 4)]
+    assert statistics.mean(counts) <= 3, counts
+    _options(monkeypatch, manager, **{CONF_EXCLUDED: ""})
+    sam = people.add_person(manager, "Sam")
+    people.save_person(manager, sam, {"dislikes": ["Fleisch"]})
+    assert manager.meat_wish == MEAT_ANY
+
+
+async def test_own_dishes_with_an_unknown_kind_of_meat(manager: Any) -> None:
+    """Kebab, liver and rabbit are not the same kind only because nobody knows it."""
+    names = {"Leber mit Apfel": "Kalbsleber", "Kaninchen in Senf": "Kaninchen"}
+    names |= {"Döner": "Dönerfleisch", "Wildragout": "Wildfleisch", "Gyros": "Gyrosfleisch"}
+    for name, meat in names.items():
+        recipe = manager.add_recipe({"name": name, "ingredients": [f"400 g {meat}"]})
+        assert has_meat(recipe) and planner.features_of(recipe).protein == "", name
+    request = planner.Request(MONDAY, 7, (DINNER,), meat=MEAT_OFTEN)
+    problem = planner.build_problem(manager, request, random.Random(1))
+    chosen = [i for i, d in enumerate(problem.dishes) if d.name in names]
+    assert planner._Rater(problem).meat_missing([*chosen, -1, -1], {}) == 0
+
+
 async def test_no_dish_with_meat_in_the_book(manager: Any) -> None:
     """Nothing to choose from: the week is full anyway."""
     for rid in [r["id"] for r in manager.recipes.values() if is_meat(r)]:
@@ -450,6 +500,36 @@ async def test_one_new_suggestion(manager: Any, monkeypatch: pytest.MonkeyPatch)
     assert result["entry"]["recipe_id"] != meat[0]["id"]
 
 
+async def test_one_new_suggestion_rescues_food(
+    manager: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The missing meat does not push back the dishes with what has to go tomorrow."""
+    inventory.add(
+        manager, "Feta", amount=200, unit="g", best_before="2026-11-05", location="Kühlschrank"
+    )
+
+    def weights(choice: str) -> dict[str, float]:
+        _options(monkeypatch, manager, **{CONF_MEAT: choice})
+        ctx = manager._suggest_context(TODAY, meal=DINNER)
+        ctx["meat"] = manager.meat_factor(TODAY, DINNER)
+        return {
+            name: manager._suggest_weight(manager.get_recipe_by_name(name), ctx)
+            for name in ("Lasagne", feta, "Kürbissuppe")
+        }
+
+    feta = next(
+        r["name"]
+        for r in manager.recipes.values()
+        if manager._fits_meal(r, DINNER)
+        and recipe_diet(r) == "vegetarisch"
+        and any(i["name"] == "Feta" and (i["amount"] or 0) >= 100 for i in r["ingredients"])
+    )
+    before, now = weights(MEAT_ANY), weights(MEAT_OFTEN)
+    assert now["Lasagne"] / now[feta] == pytest.approx(before["Lasagne"] / before[feta])
+    assert now["Kürbissuppe"] == pytest.approx(before["Kürbissuppe"])
+    assert now["Lasagne"] > 2 * before["Lasagne"]
+
+
 # ----------------------------------------------------------------------
 # The setting, the preview and the service
 # ----------------------------------------------------------------------
@@ -541,7 +621,7 @@ async def test_the_note_about_the_budget(
         "weniger Fleisch."
     )
     assert "Fleisch" not in proposals._budget_note(28.0, 34.0, 30.0, 7)
-    # and it is looked for without the wish
+    # and it is looked for without the wish – what the note says has to be true
     _options(monkeypatch, manager, **{CONF_BUDGET: 30})
     seen: list[str | None] = []
     build = planner.build_problem
@@ -551,8 +631,15 @@ async def test_the_note_about_the_budget(
         return build(manager, request, rng)
 
     monkeypatch.setattr(planner, "build_problem", spy)
-    await proposals.async_propose(hass, manager, USER, start=MONDAY)
+    view = await proposals.async_propose(hass, manager, USER, start=MONDAY)
     assert seen == [MEAT_OFTEN, MEAT_ANY]
+    assert view["meat"]["count"] >= 3 and manager.proposals[USER].less_meat
+    for rid in [r["id"] for r in manager.recipes.values() if is_meat(r)]:
+        manager.recipes.pop(rid)
+    _options(monkeypatch, manager, **{CONF_BUDGET: 10})
+    view = await proposals.async_propose(hass, manager, USER, start=MONDAY)
+    assert view["meat"]["count"] == 0 and view["cheapest"] is not None
+    assert not manager.proposals[USER].less_meat
 
 
 async def test_the_service(hass: HomeAssistant, manager: Any) -> None:
@@ -610,6 +697,18 @@ async def test_the_week_plan_of_the_ai(
         assert not re.search(rf"\b{secret}\b", prompt), secret
 
 
+async def test_breakfast_for_the_ai(manager: Any) -> None:
+    """The dishes with meat do not take the place of what there is for breakfast."""
+    meals = ["fruehstueck", DINNER]
+
+    def breakfast(choice: str) -> int:
+        found = season.ai_candidates(manager, MONDAY, 7, meals, None, None, meat=choice)
+        return sum(manager._fits_meal(recipe, "fruehstueck") for recipe in found)
+
+    assert breakfast(MEAT_ANY) > 0
+    assert all(breakfast(choice) >= breakfast(MEAT_ANY) for choice in MEAT_CHOICES)
+
+
 async def test_the_ai_without_a_wish(manager: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """ "Egal" and vegetarians: not a word about meat in the data."""
     for options in ({CONF_MEAT: MEAT_ANY}, {CONF_MEAT: MEAT_MOSTLY, "diet": "vegetarisch"}):
@@ -663,6 +762,8 @@ async def test_variants_keep_the_meat(manager: Any, monkeypatch: pytest.MonkeyPa
     ):
         _options(monkeypatch, manager, **{CONF_MEAT: choice})
         assert ("Linsen" in names()) is expected, choice
-    _options(monkeypatch, manager, **{CONF_MEAT: MEAT_MOSTLY})
+    _options(monkeypatch, manager, diet="flexitarisch", **{CONF_MEAT: MEAT_OFTEN})
+    assert "Linsen" in names()  # they are glad about a day without meat
+    _options(monkeypatch, manager, diet="alles", **{CONF_MEAT: MEAT_MOSTLY})
     inventory.add(manager, "500 g Linsen", best_before="2026-11-06")
     assert "Linsen" in names()

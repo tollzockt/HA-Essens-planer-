@@ -891,6 +891,8 @@ def ai_candidates(
     """What the AI may choose from (1.9.0): the rules' best – but always the dishes that use
     food that has to go in these days, some that were not cooked for a while and (1.10.0) as
     many with meat as the household wants."""
+    from .planner import MAIN_MEALS, meat_share
+
     ranked = rank_candidates(
         manager, start, days, meals, tag, max_time, strategy, servings, exclude, limit=10_000
     )
@@ -920,21 +922,17 @@ def ai_candidates(
         and ((ago := _days_ago(today, r.get("last_cooked"))) is None or ago >= AI_LONG_AGO)
     ]
     chosen.update(rare[:AI_DISCOVER])
-    share = _meat_share(manager, meals, meat)
+    if share := meat_share(manager, meals, meat):
+        # (the best for breakfast do not make room for it)
+        main = MAIN_MEALS & set(meals)
+        chosen.update(
+            r["id"] for r in ranked[:CANDIDATES] if not any(manager._fits_meal(r, m) for m in main)
+        )
     for recipe in _with_meat(ranked, share, CANDIDATES, chosen):
         if len(chosen) >= CANDIDATES:
             break
         chosen.add(recipe["id"])
     return [r for r in ranked if r["id"] in chosen]
-
-
-def _meat_share(manager: EssensplanerManager, meals: list[str], meat: str | None) -> float:
-    """The share of dishes with meat (1.10.0, "Fleisch auf dem Plan"; 0: no wish)."""
-    from .planner import MAIN_MEALS, MEAT_SHARE, meat_wish
-    from .profile import DIET_FLEXI, FLEXI_MEAT_PER_WEEK
-
-    share = MEAT_SHARE[meat_wish(manager, meat)] if MAIN_MEALS & set(meals) else 0.0
-    return min(share, FLEXI_MEAT_PER_WEEK / 7) if manager.profile.diet == DIET_FLEXI else share
 
 
 def _with_meat(
@@ -964,6 +962,8 @@ def day_candidates(
 ) -> list[str]:
     """The ids of the candidates the rules rank best on one day (its own weights: budget,
     offers valid that day, the neighbouring days, the season)."""
+    from .planner import meat_share
+
     ctx = manager._suggest_context(day, strategy=strategy, servings=servings)
     scored = [
         (manager._suggest_weight(r, ctx), r)
@@ -971,7 +971,7 @@ def day_candidates(
         if any(manager._fits_meal(r, m) for m in meals)
     ]
     scored.sort(key=lambda s: (-s[0], fold(s[1]["name"])))
-    share = _meat_share(manager, meals, meat)
+    share = meat_share(manager, meals, meat)
     return [r["id"] for r in _with_meat([r for _, r in scored], share, limit)[: max(1, limit)]]
 
 
